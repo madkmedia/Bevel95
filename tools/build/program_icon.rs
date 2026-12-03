@@ -6,6 +6,7 @@ use bevel_core::calculator;
 use bevel_core::fb::Icon;
 use bevel_core::icons::{WIN95_HELP, WIN95_SMALL_HELP};
 use bevel_core::minefield::art;
+use bevel_core::hearts;
 use bevel_core::solitaire;
 use bevel_core::theme::Era;
 use std::{env, fs, path::PathBuf};
@@ -24,6 +25,7 @@ fn main() {
         "bevel95" => (bevel_icon::icon(16), bevel_icon::icon(32)),
         "bevel-help" => (WIN95_SMALL_HELP.icon(), WIN95_HELP.icon()),
         "minefield" => (art::icon(Era::Win95, 16), art::icon(Era::Win95, 32)),
+        "hearts" => (hearts::art::icon(Era::Win95, 16), hearts::art::icon(Era::Win95, 32)),
         "solitaire" => (solitaire::art::icon(Era::Win95, 16), solitaire::art::icon(Era::Win95, 32)),
         "calculator" => (calculator::art::icon(Era::Win95, 16), calculator::art::icon(Era::Win95, 32)),
         "folders" => (

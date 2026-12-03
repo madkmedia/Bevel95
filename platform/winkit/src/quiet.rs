@@ -11,16 +11,20 @@
 //! Only `std` is used here: the build script includes this file as it is (`#[path]`).
 
 use std::ffi::OsStr;
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 
 /// CREATE_NO_WINDOW: a console program is given a console without a window. For a
 /// CreateProcessW of a test's own, in its creation flags.
+#[cfg(windows)]
 pub const NO_WINDOW: u32 = 0x0800_0000;
 
 /// `Command::new(program)`, started without a window.
 pub fn command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
+    // Windows alone has console windows to suppress (Linux has no such burst).
+    #[cfg(windows)]
     command.creation_flags(NO_WINDOW);
     command
 }

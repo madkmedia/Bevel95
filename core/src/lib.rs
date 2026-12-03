@@ -46,6 +46,7 @@ pub mod icons;
 pub mod kit;
 pub mod layout;
 pub mod mail;
+pub mod hearts;
 pub mod minefield;
 pub mod monitor_lines;
 pub mod notepad;
