@@ -14,6 +14,7 @@ pub const MENUS: [&str; 2] = ["&Game", "&Help"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    NewGame,
     Options,
     Sound,
     Score,
@@ -27,6 +28,7 @@ impl Command {
     /// The text at the left of the status bar while this entry is highlighted.
     pub fn status(self) -> &'static str {
         match self {
+            Self::NewGame => "Press F2 to begin with current players.",
             Self::Options => "Change Hearts options",
             Self::Sound => "Turn the card sounds on or off",
             Self::Score => "Show the score sheet",
@@ -39,6 +41,12 @@ impl Command {
 
     fn label(self) -> &'static str {
         match self {
+            // The networked game's own item, inserted at the top of the
+            // Game menu at run time (the resource lacks it): "New Game"
+            // with its F2 shortcut in line with the others, enabled here
+            // because Bevel95 ships the networking components the
+            // original gated it on.
+            Self::NewGame => "&New Game\t F2",
             Self::Options => "&Options...\t F7",
             Self::Sound => "&Sound\t F8",
             Self::Score => "S&core...\t F9",
@@ -53,7 +61,7 @@ impl Command {
 use Command::*;
 
 const GAME: &[Option<Command>] =
-    &[Some(Options), Some(Sound), Some(Score), None, Some(Exit)];
+    &[Some(NewGame), None, Some(Options), Some(Sound), Some(Score), None, Some(Exit)];
 const HELP: &[Option<Command>] = &[Some(HelpTopics), None, Some(Quote), Some(About)];
 
 fn entries(menu: usize) -> &'static [Option<Command>] {
@@ -249,22 +257,26 @@ mod tests {
     #[test]
     fn the_menus_match_the_originals_resource() {
         let bar = MenuBar::default();
-        assert_eq!(command_at(0, 0), Some(Options));
-        assert_eq!(command_at(0, 1), Some(Sound));
-        assert_eq!(command_at(0, 2), Some(Score));
-        assert_eq!(command_at(0, 3), None);
-        assert_eq!(command_at(0, 4), Some(Exit));
+        // the networked game's F2 item leads the menu (inserted at run
+        // time, enabled here)
+        assert_eq!(command_at(0, 0), Some(NewGame));
+        assert_eq!(command_at(0, 1), None);
+        assert_eq!(command_at(0, 2), Some(Options));
+        assert_eq!(command_at(0, 3), Some(Sound));
+        assert_eq!(command_at(0, 4), Some(Score));
         assert_eq!(command_at(0, 5), None);
+        assert_eq!(command_at(0, 6), Some(Exit));
         assert_eq!(command_at(1, 0), Some(HelpTopics));
         assert_eq!(command_at(1, 1), None);
         assert_eq!(command_at(1, 2), Some(Quote));
         assert_eq!(command_at(1, 3), Some(About));
         // the labels carry the shortcuts as the resource writes them
         let menu = bar.menu(0, true);
-        assert_eq!(menu.entries[0].label, "&Options...\t F7");
-        assert_eq!(menu.entries[1].label, "&Sound\t F8");
+        assert_eq!(menu.entries[0].label, "&New Game\t F2");
+        assert_eq!(menu.entries[2].label, "&Options...\t F7");
+        assert_eq!(menu.entries[3].label, "&Sound\t F8");
         // Sound carries a checkmark while sound is on, none while off
-        assert!(bar.menu(0, true).entries[1].mark.is_some());
-        assert!(bar.menu(0, false).entries[1].mark.is_none());
+        assert!(bar.menu(0, true).entries[3].mark.is_some());
+        assert!(bar.menu(0, false).entries[3].mark.is_none());
     }
 }

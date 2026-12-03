@@ -69,6 +69,8 @@ pub enum TablePhase<'a> {
     Play,
     /// the hand is over: the point piles lie face-up at the seats.
     HandEnd,
+    /// the welcome dialog stands: bare felt, no seat names, no cards.
+    Welcome,
 }
 
 impl<'a> Table<'a> {
@@ -133,8 +135,9 @@ impl<'a> Table<'a> {
             art::face(fb, x, y, c, picked);
         }
         // the trick: cards pop onto their fixed slots in play order, later
-        // plays on top (the original shows no slide, measured).
-        for (c, seat) in self.trick.plays.iter() {
+        // plays on top (the original shows no slide, measured). At hand end
+        // the table clears and only the piles show.
+        for (c, seat) in self.trick.plays.iter().filter(|_| !matches!(self.phase, TablePhase::HandEnd)) {
             let (tx, ty) = TRICK_ORIGIN[*seat];
             art::face(fb, tx, ty, *c, false);
         }
@@ -165,9 +168,12 @@ impl<'a> Table<'a> {
             }
         }
         // the names beside the stacks: bold, at the measured ink positions
-        // minus the three rows the cap sits below the font cell's top.
-        for (seat, &(x, y)) in LABEL_ORIGIN.iter().enumerate() {
-            fonts.bold.draw(fb, x, y - 3, &self.names[seat], 0xFF000000);
+        // minus the three rows the cap sits below the font cell's top. The
+        // welcome's bare felt shows none of them (the wine capture).
+        if !matches!(self.phase, TablePhase::Welcome) {
+            for (seat, &(x, y)) in LABEL_ORIGIN.iter().enumerate() {
+                fonts.bold.draw(fb, x, y - 3, &self.names[seat], 0xFF000000);
+            }
         }
         // the piles, shown face-up between hands: the pile's own card count
         // at a 15-pixel stride, drawn forward so the newest card is fully

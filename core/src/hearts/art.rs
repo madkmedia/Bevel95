@@ -94,25 +94,26 @@ fn suit_code(suit: Suit) -> usize {
     }
 }
 
+/// The heart, spade, club and diamond of this project's own drawing, from
+/// art's registry ('#' ink): the heart is the app icon and the score
+/// sheet's game-over heart, the suits make the four-suits icon of the
+/// About and Quote dialogs.
+pub(crate) fn heart() -> &'static crate::art::Rows {
+    const { crate::art::rows("hearts/heart", crate::art::ANY) }
+}
 
-/// The large heart of this project's own drawing, for the app icon.
-const HEART_LARGE: [&str; 11] = [
-    ".####...####..",
-    "######.######.",
-    "##############",
-    "##############",
-    "##############",
-    ".############.",
-    "..##########..",
-    "...########...",
-    "....######....",
-    ".....####.....",
-    "......##......",
-];
+fn suit(suit: Suit) -> &'static crate::art::Rows {
+    match suit {
+        Suit::Clubs => const { crate::art::rows("hearts/club", crate::art::ANY) },
+        Suit::Diamonds => const { crate::art::rows("hearts/diamond", crate::art::ANY) },
+        Suit::Hearts => const { crate::art::rows("hearts/heart", crate::art::ANY) },
+        Suit::Spades => const { crate::art::rows("hearts/spade", crate::art::ANY) },
+    }
+}
 
 /// The program icon: the drawn heart, doubled for 32, on a transparent field.
 pub fn icon(_era: crate::theme::Era, size: i32) -> crate::fb::Icon {
-    let bm = &HEART_LARGE;
+    let bm = heart().rows;
     // the 32-pixel icon doubles the heart; the 16-pixel one draws it as is
     let double = usize::try_from(size).map(|s| s >= 28).unwrap_or(true);
     let factor = if double { 2 } else { 1 };
@@ -129,6 +130,31 @@ pub fn icon(_era: crate::theme::Era, size: i32) -> crate::fb::Icon {
         }
     }
     crate::fb::Icon { width: size, height: size, pixels }
+}
+
+fn draw_suit(pixels: &mut [u32], size: usize, bm: &[&str], color: u32, gx: usize, gy: usize) {
+    for (dy, row) in bm.iter().enumerate() {
+        for (dx, b) in row.bytes().enumerate() {
+            if b == b'#' {
+                pixels[(gy + dy) * size + (gx + dx)] = color;
+            }
+        }
+    }
+}
+
+/// The four-suits icon of the About and Quote dialogs: spade and heart
+/// above, club and diamond below, on a transparent field.
+pub fn suits_icon(size: i32) -> crate::fb::Icon {
+    let size = size as usize;
+    let mut pixels = vec![0u32; size * size];
+    let black = rgb(0x000000);
+    let red = rgb(0xFF0000);
+    let g = (size - 28) / 2;
+    draw_suit(&mut pixels, size, suit(Suit::Spades).rows, black, g, g);
+    draw_suit(&mut pixels, size, suit(Suit::Hearts).rows, red, g + 14 + 2, g);
+    draw_suit(&mut pixels, size, suit(Suit::Clubs).rows, black, g, g + 11 + 2);
+    draw_suit(&mut pixels, size, suit(Suit::Diamonds).rows, red, g + 14 + 2, g + 11 + 2);
+    crate::fb::Icon { width: size as i32, height: size as i32, pixels }
 }
 
 /// The back: the classic red weave, drawn from a measurement of the

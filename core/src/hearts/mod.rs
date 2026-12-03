@@ -11,7 +11,14 @@
 
 pub mod ai;
 pub mod art;
+pub mod audio;
 pub mod board;
 pub mod form;
 pub mod menu;
+pub mod options;
+pub mod quote;
+pub mod welcome;
+pub mod sheet;
+pub mod state;
 pub mod game;
+pub mod help_catalog;

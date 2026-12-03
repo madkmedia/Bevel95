@@ -105,7 +105,7 @@ pub struct OwnProgram {
 
 /// Bevel95's own programs as the Programs menu lists them (the Help viewer is not one: it is
 /// opened from Help).
-pub const OWN_PROGRAMS: [OwnProgram; 8] = [
+pub const OWN_PROGRAMS: [OwnProgram; 9] = [
     OwnProgram {
         name: crate::minefield::form::TITLE,
         file: "minefield.exe",
@@ -117,6 +117,12 @@ pub const OWN_PROGRAMS: [OwnProgram; 8] = [
         file: "solitaire.exe",
         folder: |_| &[ACCESSORIES, "Games"],
         icon: |era| crate::solitaire::art::icon(era, 16),
+    },
+    OwnProgram {
+        name: crate::hearts::form::TITLE,
+        file: "hearts.exe",
+        folder: |_| &[ACCESSORIES, "Games"],
+        icon: |era| crate::hearts::art::icon(era, 16),
     },
     OwnProgram {
         name: crate::calculator::form::TITLE,

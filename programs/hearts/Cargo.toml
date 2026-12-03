@@ -25,6 +25,7 @@ bevel-winkit = { path = "../../platform/winkit" }
 windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
     "Win32_Security",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",

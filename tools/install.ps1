@@ -29,7 +29,7 @@ $built = Join-Path $release "bevel95.exe"
 $dir = Join-Path $env:LOCALAPPDATA "Bevel95"
 $installed = Join-Path $dir "bevel95.exe"
 $programDir = Join-Path $dir "programs"
-$programs = @("bevel-help.exe", "folders.exe", "minefield.exe", "solitaire.exe", "calculator.exe", "explorer-web.exe", "paint.exe", "notepad.exe", "mail.exe")
+$programs = @("bevel-help.exe", "folders.exe", "minefield.exe", "solitaire.exe", "hearts.exe", "calculator.exe", "explorer-web.exe", "paint.exe", "notepad.exe", "mail.exe")
 foreach ($file in @("bevel95.exe") + $programs) {
     if (!(Test-Path -LiteralPath (Join-Path $release $file) -PathType Leaf)) { throw "Build did not produce $file." }
 }

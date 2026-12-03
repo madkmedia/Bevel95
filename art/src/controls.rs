@@ -197,12 +197,84 @@ const DIALOG_ICON: Rows = Rows {
     ],
 };
 
+/// Hearts' drawn pictures (the port's own drawing; '#' ink): the app's
+/// heart — also the score sheet's game-over heart — and the four suits
+/// of the About and Quote dialogs.
 #[rustfmt::skip]
+pub(crate) const HEARTS_HEART: Rows = Rows { w: 14, h: 11, palette: &[], rows: &[
+    ".####...####..",
+    "######.######.",
+    "##############",
+    "##############",
+    "##############",
+    ".############.",
+    "..##########..",
+    "...########...",
+    "....######....",
+    ".....####.....",
+    "......##......",
+] };
+
+#[rustfmt::skip]
+pub(crate) const HEARTS_SPADE: Rows = Rows { w: 14, h: 13, palette: &[], rows: &[
+    "......##......",
+    ".....####.....",
+    "....######....",
+    "...########...",
+    "..##########..",
+    ".############.",
+    "##############",
+    "##############",
+    ".############.",
+    "..###....###..",
+    ".....####.....",
+    ".....####.....",
+    "....######....",
+] };
+
+#[rustfmt::skip]
+pub(crate) const HEARTS_CLUB: Rows = Rows { w: 14, h: 13, palette: &[], rows: &[
+    "....######....",
+    "...########...",
+    "..##########..",
+    "..##########..",
+    ".############.",
+    "##############",
+    "##############",
+    "##############",
+    ".############.",
+    "..##########..",
+    ".....####.....",
+    ".....####.....",
+    "....######....",
+] };
+
+#[rustfmt::skip]
+pub(crate) const HEARTS_DIAMOND: Rows = Rows { w: 14, h: 13, palette: &[], rows: &[
+    "......##......",
+    ".....####.....",
+    "....######....",
+    "...########...",
+    "..##########..",
+    ".############.",
+    "##############",
+    "##############",
+    ".############.",
+    "..##########..",
+    "...########...",
+    "....######....",
+    ".....####.....",
+] };
+
 pub(crate) const ENTRIES: &[Entry] = &[
     Entry { what: "window/help-glyph", looks: crate::EVERY_LOOK, depth: Depth::TrueColor, art: Art::Rows(&HELP_GLYPH) },
     Entry { what: "window/close-glyph", looks: crate::EVERY_LOOK, depth: Depth::TrueColor, art: Art::Rows(&CLOSE_GLYPH) },
     Entry { what: "window/minimize-glyph", looks: crate::EVERY_LOOK, depth: Depth::TrueColor, art: Art::Rows(&MINIMIZE_GLYPH) },
     Entry { what: "window/maximize-glyph", looks: crate::EVERY_LOOK, depth: Depth::TrueColor, art: Art::Rows(&MAXIMIZE_GLYPH) },
+    Entry { what: "hearts/heart", looks: crate::EVERY_LOOK, depth: Depth::TrueColor, art: Art::Rows(&HEARTS_HEART) },
+    Entry { what: "hearts/spade", looks: crate::EVERY_LOOK, depth: Depth::TrueColor, art: Art::Rows(&HEARTS_SPADE) },
+    Entry { what: "hearts/club", looks: crate::EVERY_LOOK, depth: Depth::TrueColor, art: Art::Rows(&HEARTS_CLUB) },
+    Entry { what: "hearts/diamond", looks: crate::EVERY_LOOK, depth: Depth::TrueColor, art: Art::Rows(&HEARTS_DIAMOND) },
     Entry { what: "dialog/option-on", looks: &[Look::Win95], depth: Depth::TrueColor, art: Art::Rows(&OPTION_ON) },
     Entry { what: "dialog/option-off", looks: &[Look::Win95], depth: Depth::TrueColor, art: Art::Rows(&OPTION_OFF) },
     Entry { what: "message-box/error", looks: crate::EVERY_LOOK, depth: Depth::TrueColor, art: Art::Rows(&ERROR) },

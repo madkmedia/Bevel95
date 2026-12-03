@@ -62,7 +62,7 @@ if (-not $Rehearsal) {
     if ((Get-Differences).Count -gt 0) { throw "Refused: the working tree changed while the programs were built; run the release again." }
 }
 $release = Join-Path $meta.target_directory "release"
-$companions = @("bevel-help.exe", "folders.exe", "minefield.exe", "solitaire.exe", "calculator.exe", "explorer-web.exe", "paint.exe", "notepad.exe", "mail.exe")
+$companions = @("bevel-help.exe", "folders.exe", "minefield.exe", "solitaire.exe", "hearts.exe", "calculator.exe", "explorer-web.exe", "paint.exe", "notepad.exe", "mail.exe")
 $files = @("bevel95.exe") + $companions | ForEach-Object { Join-Path $release $_ }
 foreach ($file in $files) { if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "The build did not produce $file." } }
 # Never a program built by cargo test (the third safety review of 2026-11-18, suspected 1); the

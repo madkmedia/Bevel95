@@ -4,6 +4,7 @@ use super::Game;
 use super::run;
 use bevel_core::hearts::form::{HeartsWindow, Part};
 use bevel_core::hearts::menu::{self, MENUS};
+use bevel_winkit::kit;
 use bevel_winkit::menu as native;
 
 pub use bevel_core::hearts::menu::Command;
@@ -24,7 +25,11 @@ pub(super) fn bar(first: usize) {
             }
         }),
     };
-    if let Some(choice) = native::track_bar::<Game>(first, tracker)
+    let choice = native::track_bar::<Game>(first, tracker);
+    // the native popup is gone: the bar's open state clears, or every key
+    // afterwards looks like it belongs to a menu that no longer exists
+    kit::update::<Game>(|game| game.form.menu_closed());
+    if let Some(choice) = choice
         && let Some(command) = menu::command_at(choice.title, choice.row)
     {
         run(command, choice.keyboard);

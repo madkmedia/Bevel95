@@ -44,6 +44,9 @@ pub enum Part {
 /// A hand's progress, driven by the host's timer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
+    /// The welcome dialog stands; the table behind is bare felt, as the
+    /// original's first moments show (measured against the wine capture).
+    Welcome,
     Dealing,
     PassSelect,
     PassAccept,
@@ -84,6 +87,8 @@ pub struct HeartsWindow {
     pub selected: Vec<bool>,
     /// The cards received, raised until the OK.
     pub incoming: Vec<Card>,
+    /// The running totals after each played hand, oldest first.
+    pub history: Vec<[i32; NUM_PLAYERS]>,
     /// Each opponent's pass, chosen at the deal (the white dots mark them).
     pub ai_picks: Vec<Vec<Card>>,
     /// The dots' board positions, from the picks' slots (measured).
@@ -95,6 +100,14 @@ pub struct HeartsWindow {
     /// Ticks of the 70 ms beat into the trick's one-second hold.
     pub clear_ticks: u32,
     pub sound_on: bool,
+    /// The card sound waiting for the host's beat (the heart or the queen).
+    cue: Option<crate::hearts::audio::Cue>,
+    /// The animation speed from the Options dialog (the registry's "speed").
+    pub speed: crate::hearts::options::Speed,
+    /// The Options dialog's edits, handed over when it closes.
+    pub pending_speed: crate::hearts::options::Speed,
+    pub pending_names: [String; 3],
+    pub options_accepted: bool,
     pub status: String,
     /// Sticky evidence for the scripted game (self-test).
     pub ever_passed: bool,
@@ -130,12 +143,18 @@ impl HeartsWindow {
             moon: ai::MoonState { possible: true, candidate: None, candidate_is_human: false },
             selected: vec![],
             incoming: vec![],
+            history: vec![],
             ai_picks: vec![],
             dots: vec![],
             client_origin: (0, crate::window::MENU_BAR_Y + crate::window::MENU_BAR_H),
             beat: 0,
             clear_ticks: 0,
             sound_on: true,
+            cue: None,
+            speed: crate::hearts::options::Speed::Normal,
+            pending_speed: crate::hearts::options::Speed::Normal,
+            pending_names: ["Pauline".into(), "Michele".into(), "Ben".into()],
+            options_accepted: false,
             status: String::new(),
             ever_passed: false,
             pass_log: vec![],
@@ -143,8 +162,22 @@ impl HeartsWindow {
             total_played: 0,
             ever_over: false,
         };
-        window.deal(seed);
+        // The welcome dialog stands until its OK: the first deal follows
+        // it (welcome_ok), the table behind showing bare felt with the
+        // greeting in the status line, as the original's start shows.
+        window.phase = Phase::Welcome;
+        window.status = "Welcome to the Microsoft Hearts Network.".to_string();
         window
+    }
+
+    /// The welcome dialog's OK: the typed name becomes the person's, and
+    /// the first deal follows at once.
+    pub fn welcome_ok(&mut self, name: String) {
+        let name = name.trim().to_string();
+        if !name.is_empty() {
+            self.names[0] = name;
+        }
+        self.deal(self.seed);
     }
 
     /// FUN_01007f89's deal: the seed's thirteen consecutive picks per seat,
@@ -255,6 +288,10 @@ impl HeartsWindow {
             }
         }
         self.incoming = picks[Self::pass_receiver(HUMAN, self.pass_dir)].clone();
+        // the hands sort into their suits once the cards have changed places
+        for hand in self.hands.iter_mut() {
+            crate::hearts::game::sort_hand(hand);
+        }
         for s in 0..NUM_PLAYERS {
             self.seen[s] = ai::seen_init(&self.hands[s]);
         }
@@ -348,13 +385,24 @@ impl HeartsWindow {
     /// FUN_010076e4 + FUN_01003b26: a card leaves its slot onto the trick.
     pub fn play_card(&mut self, seat: usize, card: Card) {
         // FUN_010079cd: the first heart breaks hearts; the queen plays her
-        // own sound
+        // own sound. The cue rides to the host on the beat (take_cue).
         self.hands[seat].iter_mut().for_each(|h| if *h == Some(card) { *h = None });
         self.trick.plays.push((card, seat));
         self.total_played += 1;
-        if !self.hearts_broken && card.suit == crate::solitaire::game::Suit::Hearts {
+        // FUN_010079cd: the first heart of the hand breaks hearts and plays
+        // the resource 401 sound; the queen plays her own (402) every time.
+        // The cue rides to the host on the beat (take_cue).
+        let broke = !self.hearts_broken && card.suit == crate::solitaire::game::Suit::Hearts;
+        if broke {
             self.hearts_broken = true;
         }
+        self.cue = if card.value() == 47 {
+            Some(crate::hearts::audio::Cue::Queen)
+        } else if broke {
+            Some(crate::hearts::audio::Cue::Heart)
+        } else {
+            self.cue
+        };
         if card.value() == 47 {
             self.queen_played = true;
         }
@@ -367,7 +415,12 @@ impl HeartsWindow {
             self.status = format!("{} takes the trick.", self.names[self.trick_winner()]);
         } else {
             self.beat = 0;
-            self.status = format!("Waiting for {} to move...", self.names[self.trick_leader_next()]);
+            let next = self.trick_leader_next();
+            self.status = if next == HUMAN {
+                "Select a card to play.".to_string()
+            } else {
+                format!("Waiting for {} to move...", self.names[next])
+            };
         }
     }
 
@@ -456,11 +509,7 @@ impl HeartsWindow {
             self.trick_leader = winner;
             self.trick = Trick::new(winner, false);
             self.beat = 0;
-            self.status = if winner == HUMAN {
-                self.names[HUMAN].clone() + " takes the trick."
-            } else {
-                "Select a card to play.".to_string()
-            };
+            self.status = format!("{} takes the trick.", self.names[winner]);
             self.phase = Phase::Play;
         }
     }
@@ -479,11 +528,56 @@ impl HeartsWindow {
         for (s, a) in add.iter().enumerate() {
             self.scores[s] += a;
         }
+        // The sheet's rows are the running totals, as a person keeping
+        // score on paper writes them (each row the total so far, each
+        // previous one crossed out) — FUN_010050a6 keeps the last twelve.
+        self.history.push(self.scores);
+        if self.history.len() > 12 {
+            self.history.remove(0);
+        }
+    }
+
+    /// The sound cue the last played card earned (the heart or the queen),
+    /// taken once by the host, which plays it on the beat.
+    pub fn take_cue(&mut self) -> Option<crate::hearts::audio::Cue> {
+        self.cue.take()
     }
 
     /// F2 (the HEARTSACCEL resource): a new game from a fresh seed, totals
     /// kept until the hundred-point end.
     pub fn new_game(&mut self, seed: u32) {
+        self.deal(seed);
+    }
+
+    /// The host reads these when the Options dialog closes with OK.
+    pub fn options_edited(&self) -> (crate::hearts::options::Speed, [String; 3]) {
+        (self.pending_speed, self.pending_names.clone())
+    }
+
+    /// Whether the Options dialog closed through OK.
+    pub fn options_form_accepted(&self) -> bool {
+        self.options_accepted
+    }
+
+    /// The Options dialog hands its edits over before closing.
+    pub fn set_options_edits(&mut self, speed: crate::hearts::options::Speed, names: [String; 3], accepted: bool) {
+        self.pending_speed = speed;
+        self.pending_names = names;
+        self.options_accepted = accepted;
+    }
+
+    /// FUN_0100a0a0: after the game's sheet closes, the totals reset and a
+    /// fresh game deals at once, seeded from the clock as at any deal.
+    pub fn restart_after_game_over(&mut self) {
+        self.scores = [0; NUM_PLAYERS];
+        self.history = vec![];
+        self.hand_no = 0;
+        self.deal(crate::hearts::game::time_seed());
+    }
+
+    /// The score sheet's OK at a hand's end (not the game's): the next
+    /// hand deals at once, totals and history kept — the sheet showed them.
+    pub fn continue_after_scores(&mut self, seed: u32) {
         self.deal(seed);
     }
 
@@ -542,6 +636,12 @@ impl HeartsWindow {
         self.menus.reached_by_keyboard(keyboard);
     }
 
+    /// The native popup has closed (by pick or by Escape): the bar's state
+    /// clears, so the function keys work again.
+    pub fn menu_closed(&mut self) {
+        self.menus.leave();
+    }
+
     /// The board snapshot the painter draws.
     pub fn table(&self) -> Table<'_> {
         Table {
@@ -550,6 +650,7 @@ impl HeartsWindow {
             piles: &self.piles,
             phase: match &self.phase {
                 Phase::Dealing => TablePhase::Dealing,
+                Phase::Welcome => TablePhase::Welcome,
                 Phase::PassSelect => {
                     TablePhase::PassSelect { selection: &self.selected }
                 }
@@ -599,11 +700,12 @@ impl kit::Form for HeartsWindow {
     }
 
     fn paint(&self, fb: &mut Framebuffer, theme: &crate::theme::Theme, fonts: &Fonts) {
+        let icon = crate::hearts::art::icon(self.era, 16);
         let buttons = self.title_buttons();
         let frame = crate::window::Frame {
             era: self.era,
             title: TITLE,
-            icon: None,
+            icon: Some(&icon),
             active: self.active,
             buttons: &buttons,
         };
@@ -679,6 +781,18 @@ impl kit::Form for HeartsWindow {
     }
 
     fn key(&mut self, key: Key, mods: Mods) -> Option<Vec<Effect<Self::Part>>> {
+        if std::env::var("HEARTS_LOG_KEYS").is_ok() {
+            let code = match key {
+                Key::Other(v) => format!("vk {v:#x}"),
+                k => format!("{k:?}"),
+            };
+            let _ = std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open("hearts-keys.log")
+                .and_then(|mut f| std::io::Write::write_all(&mut f, format!("Hearts: key {code} shift {} ctrl {}
+", mods.shift, mods.ctrl).as_bytes()));
+        }
         if let Some(action) = self.menus.key(key, mods) {
             return Some(self.menu_action(action));
         }
@@ -687,8 +801,8 @@ impl kit::Form for HeartsWindow {
         }
         match key {
             // F2 (HEARTSACCEL): a new game
-            Key::Other(0x70) => {
-                self.new_game(crate::hearts::game::MsvcRand::new(0x1234).rand());
+            Key::Other(0x71) => {
+                self.new_game(crate::hearts::game::time_seed());
                 Some(vec![])
             }
             // F7 options, F9 score: program-owned windows
@@ -792,6 +906,12 @@ impl HeartsWindow {
             MenuAction::SystemMenu => vec![Effect::Activate(Part::Icon)],
             MenuAction::Run(command) => {
                 match command {
+                    // the networked game's F2 item: a new game from a fresh
+                    // seed, as the F2 key deals
+                    Command::NewGame => {
+                        self.new_game(crate::hearts::game::time_seed());
+                        vec![]
+                    }
                     Command::Options | Command::Score | Command::HelpTopics | Command::Quote
                     | Command::About => {
                         vec![Effect::Activate(Part::Ask(command))]
@@ -847,6 +967,7 @@ mod preview {
     fn paint_the_states() {
         // 1. the pass prompt: the dealt hands, dots beside the stacks
         let mut w = HeartsWindow::new(9, names());
+        w.welcome_ok("Matt".into());
         {
             let regular = stored("MS Sans Serif", 11, false).unwrap();
             let bold = stored("MS Sans Serif", 11, true).unwrap();

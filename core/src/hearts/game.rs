@@ -84,6 +84,16 @@ impl MsvcRand {
     }
 }
 
+/// Every deal in the 2001 game seeds from time(0) — a fresh hand each
+/// time, on F2, at a hand's end and at the game's restart alike. Tests
+/// pass their own seeds to `deal_hands` and stay deterministic.
+pub fn time_seed() -> u32 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as u32)
+        .unwrap_or(0)
+}
+
 /// The deal of FUN_01007f89: deck[i] = i; for each dealt card 0..52,
 /// j = rand() % remaining, card = deck[j], deck[j] = deck[remaining-1];
 /// seat (dealt/13 - dealer + 4) % 4 takes slot dealt % 13. The hand then

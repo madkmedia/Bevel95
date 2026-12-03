@@ -114,6 +114,11 @@ pub(crate) const ENTRIES: &[Entry] = &[
     file!("minesweeper/sound-tick", &[Win2000], TrueColor, "minefield/win2000-tick.pcm"),
     file!("minesweeper/sound-win", &[Win2000], TrueColor, "minefield/win2000-win.pcm"),
     file!("minesweeper/sound-lose", &[Win2000], TrueColor, "minefield/win2000-lose.pcm"),
+    // Hearts: mshearts.exe's own two sounds (RT_WAVE 401, a heart was played; 402, the queen
+    // was played), the raw 8-bit 22,050 Hz samples of the owner's reference copy (CREDITS.md
+    // cites the offsets in mshearts.exe).
+    file!("hearts/sound-heart", EVERY_LOOK, TrueColor, "hearts/mshearts-heart.pcm"),
+    file!("hearts/sound-queen", EVERY_LOOK, TrueColor, "hearts/mshearts-queen.pcm"),
     // Solitaire: the cards (spots, court cards, backs, empty places, the backs' animations), the
     // program's icons, the System font of its status line.
     file!("solitaire/spots", EVERY_LOOK, TrueColor, "solitaire/spots.bits"),
