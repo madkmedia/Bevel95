@@ -101,6 +101,10 @@ pub struct OwnProgram {
     pub file: &'static str,
     pub folder: fn(Era) -> &'static [&'static str],
     pub icon: fn(Era) -> Icon,
+    /// Whether that Windows kept the program at all (Windows 2000 never
+    /// carried Hearts; when Bevel95 grows the XP look, Hearts belongs
+    /// there too — it shipped with XP).
+    pub kept: fn(Era) -> bool,
 }
 
 /// Bevel95's own programs as the Programs menu lists them (the Help viewer is not one: it is
@@ -111,24 +115,28 @@ pub const OWN_PROGRAMS: [OwnProgram; 9] = [
         file: "minefield.exe",
         folder: |_| &[ACCESSORIES, "Games"],
         icon: |era| crate::minefield::art::icon(era, 16),
+        kept: |_| true,
     },
     OwnProgram {
         name: "Solitaire",
         file: "solitaire.exe",
         folder: |_| &[ACCESSORIES, "Games"],
         icon: |era| crate::solitaire::art::icon(era, 16),
+        kept: |_| true,
     },
     OwnProgram {
         name: crate::hearts::form::TITLE,
         file: "hearts.exe",
         folder: |_| &[ACCESSORIES, "Games"],
         icon: |era| crate::hearts::art::icon(era, 16),
+        kept: |era| era != Era::Win2000,
     },
     OwnProgram {
         name: crate::calculator::form::TITLE,
         file: "calculator.exe",
         folder: |_| &[ACCESSORIES],
         icon: |era| crate::calculator::art::icon(era, 16),
+        kept: |_| true,
     },
     // The folder windows' program started without a folder is Windows Explorer: in Programs
     // itself in 95 and 98, under Accessories in 2000 (`*-truecolor-explorer-programs-menu`).
@@ -137,6 +145,7 @@ pub const OWN_PROGRAMS: [OwnProgram; 9] = [
         file: "folders.exe",
         folder: |era| if era == Era::Win2000 { &[ACCESSORIES] } else { &[] },
         icon: crate::folder::tree_art::explorer,
+        kept: |_| true,
     },
     // Internet Explorer (brief 124, `programs/explorer-web`): 98's Programs > Internet Explorer >
     // Internet Explorer, 2000's Programs > Internet Explorer (`*-truecolor-explorer-programs-menu`);
@@ -148,6 +157,7 @@ pub const OWN_PROGRAMS: [OwnProgram; 9] = [
         file: "explorer-web.exe",
         folder: |era| if era == Era::Win2000 { &[] } else { &["Internet Explorer"] },
         icon: crate::web::art::program_picture,
+        kept: |_| true,
     },
     // Outlook Express (`programs/mail`, Windows 98's OE 4, the look over a play mailbox): in Programs
     // itself, as 98 with Internet Explorer 4 had it (the survey, `private/probes/outlook-express/
@@ -158,6 +168,7 @@ pub const OWN_PROGRAMS: [OwnProgram; 9] = [
         file: "mail.exe",
         folder: |_| &[],
         icon: |_| crate::mail::file_icon(16),
+        kept: |_| true,
     },
     // Notepad (`programs/notepad`): under Accessories just before Paint, as in 95, 98 and 2000 (and
     // XP: `later_place`), each look's own Notepad (decisions.md, "Notepad in the 95, 2000 and XP looks")
@@ -168,6 +179,7 @@ pub const OWN_PROGRAMS: [OwnProgram; 9] = [
         file: "notepad.exe",
         folder: |_| &[ACCESSORIES],
         icon: |era| crate::notepad::icon_in(era, 16),
+        kept: |_| true,
     },
     // Paint (`programs/paint`, Windows 98's MSPAINT): under Accessories in 95, 98 and 2000 alike,
     // with 98's pencil cup; the 95 and 2000 looks show the 98 version for now (PROVISIONAL, as
@@ -177,6 +189,7 @@ pub const OWN_PROGRAMS: [OwnProgram; 9] = [
         file: "paint.exe",
         folder: |_| &[ACCESSORIES],
         icon: |era| crate::paint_app::art::icon_in(era, 16),
+        kept: |_| true,
     },
 ];
 
@@ -232,6 +245,9 @@ pub fn add_own_programs_later(root: &mut Folder, style: crate::theme::BarStyle, 
 /// missing (then it is left out).
 pub fn add_own_programs(root: &mut Folder, era: Era, mut target: impl FnMut(&OwnProgram) -> Option<String>) {
     for program in &OWN_PROGRAMS {
+        if !(program.kept)(era) {
+            continue;
+        }
         if let Some(target) = target(program) {
             root.add((program.folder)(era), Item { name: program.name.to_string(), target });
         }
