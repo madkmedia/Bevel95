@@ -1672,6 +1672,60 @@ fn paint_scene(theme: &Theme, era: Era, fonts: &Fonts, which: &str) -> Framebuff
     out
 }
 
+fn hearts_scene(theme: &Theme, era: Era, fonts: &Fonts, which: &str) -> Framebuffer {
+    use bevel_core::hearts::board::HAND_ORIGIN;
+    use bevel_core::hearts::form::HeartsWindow;
+    use bevel_core::hearts::game::HUMAN;
+    use bevel_core::hearts::options::{Options, Speed};
+    use bevel_core::hearts::sheet::ScoreSheet;
+    use bevel_core::hearts::welcome::Welcome;
+    use bevel_core::kit::Form;
+    fn image<F: Form>(form: &mut F, theme: &Theme, fonts: &Fonts) -> Framebuffer {
+        form.layout(fonts);
+        let (w, h) = form.size();
+        let mut fb = Framebuffer::new(w, h, 0);
+        form.paint(&mut fb, theme, fonts);
+        fb
+    }
+    let names = ["Matt".to_string(), "Pauline".to_string(), "Michele".to_string(), "Ben".to_string()];
+    match which {
+        // Seed 9's deal at the pass prompt: three cards picked, the
+        // opponents' passing dots beside their stacks.
+        "table" => {
+            let mut w = HeartsWindow::new(9, names.clone());
+            w.welcome_ok("Matt".into());
+            for slot in 0..3 {
+                w.board_click(HAND_ORIGIN[HUMAN].0 + slot * 15 + 5, HAND_ORIGIN[HUMAN].1 + 40);
+            }
+            image(&mut w, theme, fonts)
+        }
+        "sheet" => {
+            // Three hands of running totals, as the 98 guest's sheet had.
+            let mut w = ScoreSheet::new(
+                era,
+                names.clone(),
+                vec![[0, 21, 1, 4], [6, 24, 5, 17], [9, 24, 25, 20]],
+                false,
+            );
+            w.set_active(false);
+            image(&mut w, theme, fonts)
+        }
+        "options" => {
+            let mut w = Options::new(
+                era,
+                Speed::Normal,
+                [names[1].clone(), names[2].clone(), names[3].clone()],
+            );
+            image(&mut w, theme, fonts)
+        }
+        "welcome" => {
+            let mut w = Welcome::new(era, "Matt".into());
+            image(&mut w, theme, fonts)
+        }
+        _ => panic!("unknown hearts scene {which}"),
+    }
+}
+
 fn minefield_scene(theme: &Theme, era: Era, fonts: &Fonts, which: &str) -> Framebuffer {
     use bevel_core::kit::{Controller, Form};
     use bevel_core::minefield::board::SQUARE;
@@ -2465,6 +2519,26 @@ fn scenes() -> Vec<Scene> {
         );
         add("minefield-custom", "Minesweeper's Custom Field dialog", minefield_scene(theme, era, &fonts, "custom"));
         add("minefield-best-times", "Minesweeper's best times", minefield_scene(theme, era, &fonts, "best"));
+        add(
+            "hearts-table",
+            "Hearts: seed 9's deal at the pass prompt, three cards picked and the passing dots",
+            hearts_scene(theme, era, &fonts, "table"),
+        );
+        add(
+            "hearts-sheet",
+            "Hearts: the score sheet after three hands — running totals, past rows struck out, the leader's column blue",
+            hearts_scene(theme, era, &fonts, "sheet"),
+        );
+        add(
+            "hearts-options",
+            "Hearts: the Options dialog — animation speed and the computer players' names",
+            hearts_scene(theme, era, &fonts, "options"),
+        );
+        add(
+            "hearts-welcome",
+            "Hearts: the welcome dialog, the name selected as it arrives",
+            hearts_scene(theme, era, &fonts, "welcome"),
+        );
         add(
             "calculator",
             "Calculator: 1 ÷ 3 = with a number in memory, the 7 held down with the mouse",
