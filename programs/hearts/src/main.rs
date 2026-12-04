@@ -6,21 +6,18 @@ mod instance;
 mod menu;
 mod sound;
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use bevel_core::calculator::dialogs::{About, Part as AboutPart};
 use bevel_core::hearts::form::{HeartsWindow, Part};
 use bevel_core::hearts::menu::Command;
 use bevel_core::theme::Era;
 use bevel_winkit::help::{HelpViewer, Target};
-use bevel_winkit::kit::{self, Hosted, Kind, Look};
-use bevel_winkit::log::{data_dir, log, log_win32};
+use bevel_winkit::kit::{self, Hosted, Kind};
+use bevel_winkit::log::{data_dir, log};
 use bevel_winkit::look;
-use bevel_winkit::util::wide;
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::System::SystemInformation::{GetTickCount, GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetGuiResources};
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, KillTimer, SW_MINIMIZE, ShowWindow};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, SW_MINIMIZE, ShowWindow};
 
 const BEAT: usize = 2;
 
@@ -33,7 +30,6 @@ struct Game {
     /// The help book, as Minesweeper's Game keeps.
     help: HelpViewer,
     minimized: bool,
-    scale: bevel_core::scale::Scale,
 }
 
 impl Game {
@@ -173,7 +169,7 @@ fn run(command: Command, _keyboard: bool) {
             else {
                 return;
             };
-            dialogs::open_options(era, owner);
+            let _ = dialogs::open_options(era, owner);
         }
         Command::HelpTopics => {
             let (Some(owner), Some(look)) = (kit::hwnd::<Game>(), kit::look_of::<Game>()) else {
@@ -349,7 +345,7 @@ fn main() {
         small: Some(bevel_core::hearts::art::icon(era, 16)),
         big: Some(bevel_core::hearts::art::icon(era, 32)),
     };
-    let game = Game { form, look: paints.clone(), help: HelpViewer::default(), minimized: false, scale: paints.scale };
+    let game = Game { form, look: paints.clone(), help: HelpViewer::default(), minimized: false };
     let welcome_look = paints.clone();
     let Some(hwnd) = kit::open_as(kind, game, paints, |w, h| on_screen(0, 0, w, h)) else {
         log("Hearts: could not open its main window");

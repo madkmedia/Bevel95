@@ -6,7 +6,7 @@
 use bevel_core::fb::Framebuffer;
 use bevel_core::hearts::sheet::ScoreSheet;
 use bevel_core::kit::Form;
-use bevel_core::text::{stored, Fonts};
+use bevel_core::text::{Fonts, stored};
 
 const FACE: u32 = 0xFFF5F5F5;
 

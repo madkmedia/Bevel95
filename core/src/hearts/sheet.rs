@@ -37,15 +37,8 @@ pub struct ScoreSheet {
 }
 
 impl ScoreSheet {
-    pub fn new(
-        era: Era,
-        names: [String; 4],
-        rows: Vec<[i32; 4]>,
-        game_over: bool,
-    ) -> Self {
-        let won = game_over
-            && then_won(&rows)
-            .unwrap_or(false);
+    pub fn new(era: Era, names: [String; 4], rows: Vec<[i32; 4]>, game_over: bool) -> Self {
+        let won = game_over && then_won(&rows).unwrap_or(false);
         ScoreSheet { era, names, rows, game_over, won, pressed: None }
     }
 
@@ -95,7 +88,6 @@ impl ScoreSheet {
     }
 }
 
-
 fn place_of(score: i32, scores: &[i32]) -> usize {
     let mut sorted: Vec<i32> = scores.to_vec();
     sorted.sort();
@@ -123,21 +115,13 @@ impl crate::kit::Form for ScoreSheet {
     fn layout(&mut self, _fonts: &Fonts) {}
 
     fn paint(&self, fb: &mut Framebuffer, theme: &crate::theme::Theme, fonts: &Fonts) {
-        let buttons = [
-            crate::window::ButtonLook {
-                button: TitleButton::Close,
-                rect: window::title_button_rect(SIZE.0, TitleButton::Close),
-                pressed: self.pressed == Some(Part::Ok),
-                enabled: true,
-            },
-        ];
-        let frame = Frame {
-            era: self.era,
-            title: &self.title(),
-            icon: None,
-            active: true,
-            buttons: &buttons,
-        };
+        let buttons = [crate::window::ButtonLook {
+            button: TitleButton::Close,
+            rect: window::title_button_rect(SIZE.0, TitleButton::Close),
+            pressed: self.pressed == Some(Part::Ok),
+            enabled: true,
+        }];
+        let frame = Frame { era: self.era, title: &self.title(), icon: None, active: true, buttons: &buttons };
         window::paint_frame(fb, theme, fonts, &frame);
         // the client: the light sheet the original shows
         let oy = window::CLIENT_Y;

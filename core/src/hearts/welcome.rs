@@ -45,15 +45,7 @@ pub struct Welcome {
 
 impl Welcome {
     pub fn new(era: Era, name: String) -> Self {
-        Welcome {
-            era,
-            name,
-            accepted: false,
-            focus: Some(Part::Name),
-            pressed: None,
-            caret: true,
-            selected: true,
-        }
+        Welcome { era, name, accepted: false, focus: Some(Part::Name), pressed: None, caret: true, selected: true }
     }
 }
 
@@ -84,14 +76,12 @@ impl crate::kit::Form for Welcome {
         // the welcome carries the app's heart in its title bar, as the 98
         // and wine captures show (unlike most dialogs, which have none)
         let icon = crate::hearts::art::icon(self.era, 16);
-        let buttons = [
-            crate::window::ButtonLook {
-                button: TitleButton::Close,
-                rect: window::title_button_rect(SIZE.0, TitleButton::Close),
-                pressed: self.pressed == Some(Part::TitleClose),
-                enabled: true,
-            },
-        ];
+        let buttons = [crate::window::ButtonLook {
+            button: TitleButton::Close,
+            rect: window::title_button_rect(SIZE.0, TitleButton::Close),
+            pressed: self.pressed == Some(Part::TitleClose),
+            enabled: true,
+        }];
         let frame = Frame {
             era: self.era,
             title: "The Microsoft Hearts Network",
@@ -102,10 +92,7 @@ impl crate::kit::Form for Welcome {
         window::paint_frame(fb, theme, fonts, &frame);
         let oy = window::CLIENT_Y;
         let face = theme.colors.face;
-        fb.fill(
-            Rect { x: window::FRAME, y: oy, w: SIZE.0 - 2 * window::FRAME, h: SIZE.1 - oy - window::FRAME },
-            face,
-        );
+        fb.fill(Rect { x: window::FRAME, y: oy, w: SIZE.0 - 2 * window::FRAME, h: SIZE.1 - oy - window::FRAME }, face);
         let c = &theme.colors;
         // the greeting and the prompt, at the measured ink positions
         fonts.regular.draw(fb, 24, oy + 23, "Welcome to the Microsoft Hearts Network.", c.text);
@@ -123,8 +110,30 @@ impl crate::kit::Form for Welcome {
             fonts.regular.draw(fb, wr.x + 5, wr.y + (wr.h - 13) / 2, &format!("{}{}", self.name, caret), c.text);
         }
         // OK (the default, carrying the focus) and Quit
-        push_button(fb, theme, fonts.regular, shift(ok_rect(), oy), "OK", true, self.pressed == Some(Part::Ok), true, true, true);
-        push_button(fb, theme, fonts.regular, shift(quit_rect(), oy), "Quit", true, self.pressed == Some(Part::Quit), false, true, false);
+        push_button(
+            fb,
+            theme,
+            fonts.regular,
+            shift(ok_rect(), oy),
+            "OK",
+            true,
+            self.pressed == Some(Part::Ok),
+            true,
+            true,
+            true,
+        );
+        push_button(
+            fb,
+            theme,
+            fonts.regular,
+            shift(quit_rect(), oy),
+            "Quit",
+            true,
+            self.pressed == Some(Part::Quit),
+            false,
+            true,
+            false,
+        );
     }
 
     fn hit(&self, x: i32, y: i32) -> Option<Self::Part> {

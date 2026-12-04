@@ -21,19 +21,37 @@ pub fn catalog(_era: Era) -> Catalog {
             "The object of Hearts",
             &[
                 (Title, "The object of Hearts"),
-                (Bullet, "Hearts is a card game for four players. The winner is the one with the lowest score when the game ends."),
+                (
+                    Bullet,
+                    "Hearts is a card game for four players. The winner is the one with the lowest score when the game ends.",
+                ),
             ],
         ),
         Topic::from_paragraphs(
             "Playing Hearts",
             &[
                 (Title, "How a hand is played"),
-                (Step(1), "Thirteen cards go to each player. On most hands you pass three of yours to the player on your left; every fourth hand has no pass."),
-                (Step(2), "Click the three cards to pass, and press the button on the table. The cards that come back are raised; press the button again to take them."),
+                (
+                    Step(1),
+                    "Thirteen cards go to each player. On most hands you pass three of yours to the player on your left; every fourth hand has no pass.",
+                ),
+                (
+                    Step(2),
+                    "Click the three cards to pass, and press the button on the table. The cards that come back are raised; press the button again to take them.",
+                ),
                 (Step(3), "Whoever holds the two of clubs leads it."),
-                (Step(4), "Play moves clockwise. Follow suit when you can; otherwise any card goes, except that no heart and not the queen of spades may land on the first trick."),
-                (Step(5), "The highest card of the suit that was led takes the trick, and its taker leads the next one."),
-                (Note, "Hearts are broken when a heart is discarded on an earlier trick; until then no hand may lead with one."),
+                (
+                    Step(4),
+                    "Play moves clockwise. Follow suit when you can; otherwise any card goes, except that no heart and not the queen of spades may land on the first trick.",
+                ),
+                (
+                    Step(5),
+                    "The highest card of the suit that was led takes the trick, and its taker leads the next one.",
+                ),
+                (
+                    Note,
+                    "Hearts are broken when a heart is discarded on an earlier trick; until then no hand may lead with one.",
+                ),
                 (Related(vec![0, 2, 3]), "Related Topics"),
             ],
         ),
@@ -41,18 +59,33 @@ pub fn catalog(_era: Era) -> Catalog {
             "Scoring Hearts",
             &[
                 (Title, "How Hearts is scored"),
-                (Bullet, "Each heart in your pile is one point against you; the queen of spades is 13. Hands are scored until someone reaches 100 or more."),
-                (Bullet, "Take all the hearts and the queen of spades in one hand — Shooting the Moon — and you score nothing while every other player takes 26."),
+                (
+                    Bullet,
+                    "Each heart in your pile is one point against you; the queen of spades is 13. Hands are scored until someone reaches 100 or more.",
+                ),
+                (
+                    Bullet,
+                    "Take all the hearts and the queen of spades in one hand — Shooting the Moon — and you score nothing while every other player takes 26.",
+                ),
             ],
         ),
         Topic::from_paragraphs(
             "Strategies and tips",
             &[
                 (Title, "Strategies and tips"),
-                (Bullet, "Tricks with hearts or the queen of spades cost you; take them only to shoot the moon, or to stop somebody else from shooting it."),
+                (
+                    Bullet,
+                    "Tricks with hearts or the queen of spades cost you; take them only to shoot the moon, or to stop somebody else from shooting it.",
+                ),
                 (Bullet, "On passing hands, get rid of your highest cards — aces and face cards — first."),
-                (Bullet, "Play your high cards early, while every suit still has cards: later, rivals throw low hearts on your winners instead. A trick without points is free."),
-                (Bullet, "Watch what has been played — above all whether the queen of spades has fallen and whether hearts have been broken."),
+                (
+                    Bullet,
+                    "Play your high cards early, while every suit still has cards: later, rivals throw low hearts on your winners instead. A trick without points is free.",
+                ),
+                (
+                    Bullet,
+                    "Watch what has been played — above all whether the queen of spades has fallen and whether hearts have been broken.",
+                ),
                 (Related(vec![1, 2]), "Related Topics"),
             ],
         ),

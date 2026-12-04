@@ -7,8 +7,6 @@ use bevel_core::hearts::menu::{self, MENUS};
 use bevel_winkit::kit;
 use bevel_winkit::menu as native;
 
-pub use bevel_core::hearts::menu::Command;
-
 pub(super) fn bar(first: usize) {
     let tracker = native::MenuBar {
         count: MENUS.len(),

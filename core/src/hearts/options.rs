@@ -10,7 +10,7 @@ use crate::fb::{Framebuffer, Rect};
 use crate::theme::Era;
 use crate::window::{self, Frame, TitleButton};
 
-use crate::dialog::{push_button, OPTION_OFF, OPTION_ON};
+use crate::dialog::{OPTION_OFF, OPTION_ON, push_button};
 use crate::text::Fonts;
 
 /// The Options client is the measured 270x241 (wine capture of the real
@@ -137,37 +137,22 @@ impl crate::kit::Form for Options {
     fn layout(&mut self, _fonts: &Fonts) {}
 
     fn paint(&self, fb: &mut Framebuffer, theme: &crate::theme::Theme, fonts: &Fonts) {
-        let buttons = [
-            crate::window::ButtonLook {
-                button: TitleButton::Close,
-                rect: window::title_button_rect(SIZE.0, TitleButton::Close),
-                pressed: self.pressed == Some(Part::Cancel),
-                enabled: true,
-            },
-        ];
-        let frame = Frame {
-            era: self.era,
-            title: "Hearts Options",
-            icon: None,
-            active: true,
-            buttons: &buttons,
-        };
+        let buttons = [crate::window::ButtonLook {
+            button: TitleButton::Close,
+            rect: window::title_button_rect(SIZE.0, TitleButton::Close),
+            pressed: self.pressed == Some(Part::Cancel),
+            enabled: true,
+        }];
+        let frame = Frame { era: self.era, title: "Hearts Options", icon: None, active: true, buttons: &buttons };
         window::paint_frame(fb, theme, fonts, &frame);
         let oy = window::CLIENT_Y;
         // the dialog's face, from the theme (the real 9x grey)
         let face = theme.colors.face;
-        fb.fill(
-            Rect { x: window::FRAME, y: oy, w: SIZE.0 - 2 * window::FRAME, h: SIZE.1 - oy - window::FRAME },
-            face,
-        );
+        fb.fill(Rect { x: window::FRAME, y: oy, w: SIZE.0 - 2 * window::FRAME, h: SIZE.1 - oy - window::FRAME }, face);
         let c = &theme.colors;
         // group 1: Animation speed, an etched border whose top line breaks
         // where the caption sits (the MFC group box's own look)
-        fb.frame(
-            Rect { x: GROUP_1.x, y: GROUP_1.y + oy, w: GROUP_1.w, h: GROUP_1.h },
-            c.highlight,
-            c.shadow,
-        );
+        fb.frame(Rect { x: GROUP_1.x, y: GROUP_1.y + oy, w: GROUP_1.w, h: GROUP_1.h }, c.highlight, c.shadow);
         group_title(fb, face, 5, GROUP_1.y + oy - 6, "Animation speed", fonts.regular, c.text);
         // the radios: the kit's own Win95 radio art, as notepad's and
         // paint's dialogs draw it (the real one: a 13px grey ring, white
@@ -186,11 +171,7 @@ impl crate::kit::Form for Options {
             fonts.regular.draw_label(fb, (32, cy - 6), speed.label(), 90, c.text, true);
         }
         // group 2: Computer player names, three sunken edit fields
-        fb.frame(
-            Rect { x: GROUP_2.x, y: GROUP_2.y + oy, w: GROUP_2.w, h: GROUP_2.h },
-            c.highlight,
-            c.shadow,
-        );
+        fb.frame(Rect { x: GROUP_2.x, y: GROUP_2.y + oy, w: GROUP_2.w, h: GROUP_2.h }, c.highlight, c.shadow);
         group_title(fb, face, 5, GROUP_2.y + oy - 6, "Computer player names", fonts.regular, c.text);
         for i in 0..3u8 {
             let r = name_rect(i);
@@ -208,8 +189,30 @@ impl crate::kit::Form for Options {
             );
         }
         // OK (the default, carrying the focus ring as captured) and Cancel
-        push_button(fb, theme, fonts.regular, shift(ok_rect(), oy), "OK", true, self.pressed == Some(Part::Ok), true, true, true);
-        push_button(fb, theme, fonts.regular, shift(cancel_rect(), oy), "Cancel", true, self.pressed == Some(Part::Cancel), false, true, false);
+        push_button(
+            fb,
+            theme,
+            fonts.regular,
+            shift(ok_rect(), oy),
+            "OK",
+            true,
+            self.pressed == Some(Part::Ok),
+            true,
+            true,
+            true,
+        );
+        push_button(
+            fb,
+            theme,
+            fonts.regular,
+            shift(cancel_rect(), oy),
+            "Cancel",
+            true,
+            self.pressed == Some(Part::Cancel),
+            false,
+            true,
+            false,
+        );
     }
 
     fn hit(&self, x: i32, y: i32) -> Option<Self::Part> {
@@ -262,16 +265,7 @@ impl crate::kit::Form for Options {
     }
 
     fn tab_stops(&self) -> Vec<Self::Part> {
-        vec![
-            Part::Slow,
-            Part::Normal,
-            Part::Fast,
-            Part::Name(0),
-            Part::Name(1),
-            Part::Name(2),
-            Part::Ok,
-            Part::Cancel,
-        ]
+        vec![Part::Slow, Part::Normal, Part::Fast, Part::Name(0), Part::Name(1), Part::Name(2), Part::Ok, Part::Cancel]
     }
 
     fn set_pressed(&mut self, part: Option<Self::Part>) {
@@ -371,15 +365,7 @@ fn shift(r: Rect, oy: i32) -> Rect {
 /// A group box's caption, sitting in a break of the border: the face
 /// behind the text is filled in first, so the etched line stops at the
 /// caption's edges as the original's group boxes show.
-fn group_title(
-    fb: &mut Framebuffer,
-    face: u32,
-    x: i32,
-    y: i32,
-    text: &str,
-    font: &crate::text::Font,
-    color: u32,
-) {
+fn group_title(fb: &mut Framebuffer, face: u32, x: i32, y: i32, text: &str, font: &crate::text::Font, color: u32) {
     let w = font.measure(text);
     fb.fill(Rect { x: x - 2, y: y - 2, w: w + 4, h: font.height + 4 }, face);
     font.draw(fb, x, y, text, color);

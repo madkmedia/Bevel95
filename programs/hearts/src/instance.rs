@@ -13,14 +13,13 @@ use bevel_winkit::log::{data_dir, log};
 use bevel_winkit::util::wide;
 use windows_sys::Win32::Foundation::{HWND, WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{
-    CreateMutexW, INFINITE, OpenMutexW, ReleaseMutex, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject,
+    CreateMutexW, INFINITE, ReleaseMutex, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetLastActivePopup, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE,
     SetForegroundWindow, ShowWindowAsync,
 };
 
-static SCOPE: OnceLock<String> = OnceLock::new();
 static WINDOW_MARKER: OnceLock<OwnedHandle> = OnceLock::new();
 thread_local! {
     // The UI thread keeps the startup mutex from the initial check until its window exists.
@@ -65,7 +64,7 @@ fn marker_name(scope: &str, pid: u32, window: HWND) -> String {
 
 // Each main window publishes a marker for its own process and handle. Window titles
 // alone cannot distinguish another program, a test run, or a separate portable copy.
-fn registered_window(scope: &str, class: &str) -> Option<HWND> {
+fn registered_window(_scope: &str, class: &str) -> Option<HWND> {
     let class = wide(class);
     let title = wide("The Microsoft Hearts Network");
     let mut after = null_mut();
@@ -116,7 +115,7 @@ pub fn existing(era: Era) -> bool {
     let Ok(scope) = scope(&data) else { return false };
     let Ok(startup) = Startup::acquire(&scope) else { return false };
     let _ = STARTING.with(|cell| cell.borrow_mut().replace(startup));
-    if let Some(window) = registered_window(&scope, KIT_CLASS) {
+    if let Some(_window) = registered_window(&scope, KIT_CLASS) {
         if !WINDOW_MARKER.get().is_some() {
             // the running copy came forward; this launch ends quietly
             return true;

@@ -35,8 +35,7 @@ impl Quote {
     }
 }
 
-const LINES: [(&str, i32); 2] =
-    [("I come not, friends, to steal away", 14), ("your hearts...", 29)];
+const LINES: [(&str, i32); 2] = [("I come not, friends, to steal away", 14), ("your hearts...", 29)];
 const ATTRIBUTION: &str = "- Julius Caesar, Act III, scene ii";
 
 const ICON: (i32, i32) = (25, 28);
@@ -75,10 +74,7 @@ impl crate::kit::Form for Quote {
         window::paint_frame(fb, theme, fonts, &frame);
         let oy = window::CLIENT_Y;
         let face = theme.colors.face;
-        fb.fill(
-            Rect { x: window::FRAME, y: oy, w: SIZE.0 - 2 * window::FRAME, h: SIZE.1 - oy - window::FRAME },
-            face,
-        );
+        fb.fill(Rect { x: window::FRAME, y: oy, w: SIZE.0 - 2 * window::FRAME, h: SIZE.1 - oy - window::FRAME }, face);
         let c = &theme.colors;
         fb.draw_icon(&crate::hearts::art::suits_icon(32), ICON.0, ICON.1 + oy);
         for (text, y) in LINES {
@@ -87,7 +83,18 @@ impl crate::kit::Form for Quote {
         }
         let x = CENTRE - fonts.regular.measure(ATTRIBUTION) / 2;
         fonts.regular.draw(fb, x, oy + 58, ATTRIBUTION, c.text);
-        push_button(fb, theme, fonts.regular, shift(OK, oy), "OK", true, self.pressed == Some(Part::Ok), self.active, true, true);
+        push_button(
+            fb,
+            theme,
+            fonts.regular,
+            shift(OK, oy),
+            "OK",
+            true,
+            self.pressed == Some(Part::Ok),
+            self.active,
+            true,
+            true,
+        );
     }
 
     fn rect(&self, part: Self::Part) -> Option<Rect> {

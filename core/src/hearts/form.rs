@@ -793,18 +793,6 @@ impl kit::Form for HeartsWindow {
     }
 
     fn key(&mut self, key: Key, mods: Mods) -> Option<Vec<Effect<Self::Part>>> {
-        if std::env::var("HEARTS_LOG_KEYS").is_ok() {
-            let code = match key {
-                Key::Other(v) => format!("vk {v:#x}"),
-                k => format!("{k:?}"),
-            };
-            let _ = std::fs::OpenOptions::new()
-                .append(true)
-                .create(true)
-                .open("hearts-keys.log")
-                .and_then(|mut f| std::io::Write::write_all(&mut f, format!("Hearts: key {code} shift {} ctrl {}
-", mods.shift, mods.ctrl).as_bytes()));
-        }
         if let Some(action) = self.menus.key(key, mods) {
             return Some(self.menu_action(action));
         }

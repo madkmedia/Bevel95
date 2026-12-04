@@ -74,10 +74,7 @@ mod tests {
             assert_eq!(&wave[8..12], b"WAVE");
             assert_eq!(u32::from_le_bytes(wave[24..28].try_into().unwrap()), 22_050);
             assert_eq!(wave[34], 8, "eight bits per sample");
-            assert_eq!(
-                u32::from_le_bytes(wave[40..44].try_into().unwrap()) as usize,
-                samples,
-            );
+            assert_eq!(u32::from_le_bytes(wave[40..44].try_into().unwrap()) as usize, samples,);
             assert_eq!(wave.len(), 44 + samples + usize::from(with_pad));
         }
     }

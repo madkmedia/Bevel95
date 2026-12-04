@@ -47,12 +47,6 @@ pub fn is_open() -> bool {
     kit::hwnd::<SheetWindow>().is_some()
 }
 
-pub fn close() {
-    if kit::hwnd::<SheetWindow>().is_some() {
-        kit::close::<SheetWindow>();
-    }
-}
-
 /// Presents a dialog window, centred on the game's window. The look comes
 /// from the caller: the beat timer runs with the game itself lifted out of
 /// the kit's registry, where `look_of` cannot reach, so the timer hands the
@@ -71,8 +65,6 @@ fn present<H: Hosted>(look: Look, window: H) {
     });
     if placed.is_none() {
         log("Hearts: a dialog could not open");
-    } else {
-        log("Hearts: a dialog opened");
     }
 }
 
@@ -165,7 +157,7 @@ pub fn open_welcome(look: Look, era: Era, _owner: HWND) {
         Kind::Dialog { owner: kit::hwnd::<Game>().unwrap_or(std::ptr::null_mut()) },
         WelcomeWindow { welcome: bevel_core::hearts::welcome::Welcome::new(era, name) },
         look,
-        |w, _h| {
+        |_w, _h| {
             let Some(owner) = kit::hwnd::<Game>() else { return (0, 0) };
             let mut r = RECT::default();
             // SAFETY: queries our own window and writes to a local rectangle.
@@ -220,14 +212,7 @@ impl Hosted for QuoteWindow {
 /// Opens the score sheet with its data handed in by the caller, so the
 /// beat timer (which runs with the game lifted out of the registry) can
 /// call it as well as the Game menu.
-pub fn open_score(
-    look: Look,
-    era: Era,
-    _owner: HWND,
-    names: [String; 4],
-    rows: Vec<[i32; 4]>,
-    game_over: bool,
-) {
+pub fn open_score(look: Look, era: Era, _owner: HWND, names: [String; 4], rows: Vec<[i32; 4]>, game_over: bool) {
     if is_open() {
         return;
     }
@@ -248,27 +233,16 @@ pub fn sheet_data() -> Option<(Look, Era, [String; 4], Vec<[i32; 4]>, bool)> {
     .map(|(era, names, rows, game_over)| (look, era, names, rows, game_over))
 }
 
-pub fn open_options(era: Era, _owner: HWND) {
-    log("Hearts: open_options begins");
+pub fn open_options(era: Era, _owner: HWND) -> Option<()> {
     if kit::hwnd::<OptionsWindow>().is_some() {
-        log("Hearts: open_options: already open");
-        return;
+        return None;
     }
-    let Some(owner) = kit::hwnd::<Game>() else {
-        log("Hearts: open_options: no owner window");
-        return;
-    };
-    let Some(look) = kit::look_of::<Game>() else {
-        log("Hearts: open_options: no look");
-        return;
-    };
+    kit::hwnd::<Game>()?;
+    let look = kit::look_of::<Game>()?;
     let (speed, names) = kit::with::<Game, _>(|game| {
         (game.form.speed, [game.form.names[1].clone(), game.form.names[2].clone(), game.form.names[3].clone()])
     })
-    .unwrap_or((
-        bevel_core::hearts::options::Speed::Normal,
-        ["Pauline".into(), "Michele".into(), "Ben".into()],
-    ));
-    log("Hearts: open_options: presenting");
+    .unwrap_or((bevel_core::hearts::options::Speed::Normal, ["Pauline".into(), "Michele".into(), "Ben".into()]));
     present(look, OptionsWindow { options: Options::new(era, speed, names) });
+    Some(())
 }

@@ -16,11 +16,7 @@ pub struct State {
 impl State {
     /// The names the original's registry holds as its defaults.
     pub fn defaults() -> State {
-        State {
-            name: String::new(),
-            names: ["Pauline".into(), "Michele".into(), "Ben".into()],
-            speed: Speed::Normal,
-        }
+        State { name: String::new(), names: ["Pauline".into(), "Michele".into(), "Ben".into()], speed: Speed::Normal }
     }
 
     /// The file's `key = value` lines, as the other programs' state files
