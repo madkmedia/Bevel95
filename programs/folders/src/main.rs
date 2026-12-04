@@ -12,7 +12,7 @@
 //! It keeps `folders.txt` beside Bevel95's settings (each folder's window place, `core::folder::saved`),
 //! writes its window resources into the log every ten minutes as the bar does, and gives back every
 //! window, icon and timer a folder window made when that window closes.
-#[cfg_attr(not(test), windows_subsystem = "windows")]
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod tab_tip;
 mod xp_links;

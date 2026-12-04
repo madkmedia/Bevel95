@@ -4,7 +4,7 @@
 //!
 //! It draws in the look and size Bevel95 is set to (settings.txt in Bevel95's folder) and
 //! follows the bar when either changes. It keeps what it remembers in minefield.txt next to it.
-#[cfg_attr(not(test), windows_subsystem = "windows")]
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod sound;
 

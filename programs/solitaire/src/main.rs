@@ -1,5 +1,5 @@
 //! The Windows host for the classic Solitaire table, its menus, dialogs and Help book.
-#[cfg_attr(not(test), windows_subsystem = "windows")]
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod dialogs;
 mod instance;

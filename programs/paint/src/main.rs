@@ -5,7 +5,7 @@
 //!
 //! It keeps what 98's kept in the registry (the window's place, the last picture's size, which
 //! bars show) in paint.txt next to settings.txt. Like the real one, several can be open at once.
-#[cfg_attr(not(test), windows_subsystem = "windows")]
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod boxes;
 mod files;

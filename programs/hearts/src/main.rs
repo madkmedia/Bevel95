@@ -1,5 +1,5 @@
 //! The Windows host for Hearts: the dealt table, its menus and dialogs.
-#[cfg_attr(not(test), windows_subsystem = "windows")]
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod dialogs;
 mod instance;

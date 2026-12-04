@@ -220,7 +220,11 @@ pub fn open_score(look: Look, era: Era, _owner: HWND, names: [String; 4], rows: 
 }
 
 /// The sheet's data as the menu path gathers it (outside any borrow).
-pub fn sheet_data() -> Option<(Look, Era, [String; 4], Vec<[i32; 4]>, bool)> {
+/// The score sheet's data as the Game menu gathers it: the look, the
+/// era, the four names, the running totals and whether the game ended.
+pub type SheetBundle = (Look, Era, [String; 4], Vec<[i32; 4]>, bool);
+
+pub fn sheet_data() -> Option<SheetBundle> {
     let look = kit::look_of::<Game>()?;
     kit::with::<Game, _>(|game| {
         (

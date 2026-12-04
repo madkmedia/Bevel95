@@ -115,13 +115,13 @@ pub fn existing(era: Era) -> bool {
     let Ok(scope) = scope(&data) else { return false };
     let Ok(startup) = Startup::acquire(&scope) else { return false };
     let _ = STARTING.with(|cell| cell.borrow_mut().replace(startup));
-    if let Some(_window) = registered_window(&scope, KIT_CLASS) {
-        if !WINDOW_MARKER.get().is_some() {
-            // the running copy came forward; this launch ends quietly
-            return true;
-        }
+    if let Some(_window) = registered_window(&scope, KIT_CLASS)
+        && !WINDOW_MARKER.get().is_some()
+    {
+        // the running copy came forward; this launch ends quietly
+        return true;
     }
-    let _ = log("Hearts: no earlier copy found; starting");
+    log("Hearts: no earlier copy found; starting");
     false
 }
 
