@@ -453,7 +453,7 @@ impl kit::Form for Sheet {
         if self.kind == Kind::About {
             crate::shell_about::paint(fb, self.era, theme, font, crate::shell_about::App {
                 name: "Minesweeper", credit: "by Robert Donner and Curt Johnson",
-                icon: &art::icon(self.era, 32), memory: &self.paragraphs[0],
+                icon: &art::icon(self.era, 32), memory: &self.paragraphs[0], resources: "N/A",
             });
         }
         for line in &self.lines {
@@ -867,13 +867,15 @@ mod tests {
         let (regular, bold) = fonts();
         let fonts = Fonts { regular: &regular, bold: &bold };
         for (era, size) in [(Era::Win95, (348, 283)), (Era::Win98, (348, 283)), (Era::Win2000, (419, 329))] {
-            let s = laid_out(Sheet::about(era, Some(1_234_567)));
+            // 50,588 KiB: the Windows 98 SE capture's own value (below the
+            // 1 GB line, so the row still counts KB).
+            let s = laid_out(Sheet::about(era, Some(50_588)));
             assert_eq!(s.size(), size);
             let colors = &crate::theme::theme(era).colors;
             let mut shown = Framebuffer::new(size.0, size.1, colors.face);
             s.paint(&mut shown, crate::theme::theme(era), &fonts);
             let (x, y) = if era == Era::Win2000 { (306, 253) } else { (279, 191) };
-            let text = "1,234,567 KB";
+            let text = "50,588 KB";
             let mut expected = Framebuffer::new(regular.measure(text), regular.height, colors.face);
             regular.draw(&mut expected, 0, 0, text, colors.text);
             for row in 0..expected.height {

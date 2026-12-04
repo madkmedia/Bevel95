@@ -21,9 +21,13 @@ pub(crate) fn button(era: Era) -> Rect {
     Rect::new(x, y, 75, 23)
 }
 
+/// The memory the About row reports: Windows 9x counted KiB, and past a
+/// gibibyte that number runs off the dialog — more than 1 GB of RAM is
+/// shown in MB instead (the owner's breaking change).
 pub(crate) fn memory_text(kib: Option<u64>) -> String {
     let Some(kib) = kib else { return "N/A".to_owned() };
-    let digits = kib.to_string();
+    let (value, unit) = if kib > 1_048_576 { (kib / 1024, " MB") } else { (kib, " KB") };
+    let digits = value.to_string();
     let mut memory = String::new();
     for (i, ch) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i).is_multiple_of(3) {
@@ -31,7 +35,7 @@ pub(crate) fn memory_text(kib: Option<u64>) -> String {
         }
         memory.push(ch);
     }
-    memory.push_str(" KB");
+    memory.push_str(unit);
     memory
 }
 
@@ -40,6 +44,11 @@ pub(crate) struct App<'a> {
     pub credit: &'a str,
     pub icon: &'a Icon,
     pub memory: &'a str,
+    /// The System Resources row's value. Windows 9x measured the free
+    /// share of the system's USER and GDI heaps (`SPI_GETFREESYSTEMRESOURCES`);
+    /// the modern system has no such heaps, so a program may generate its
+    /// own stand-in ("N/A" when it does not).
+    pub resources: &'a str,
 }
 
 pub(crate) fn paint(fb: &mut Framebuffer, era: Era, theme: &Theme, font: &Font, app: App<'_>) {
@@ -92,6 +101,23 @@ pub(crate) fn paint(fb: &mut Framebuffer, era: Era, theme: &Theme, font: &Font, 
     line(value_x, info_y, app.memory);
     if !modern {
         line(x, 117, if era == Era::Win95 { "System Resources:" } else { "System resources:" });
-        line(value_x, 117, "N/A");
+        line(value_x, 117, app.resources);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_memory_row_counts_kb_under_a_gib_and_mb_over() {
+        // The Windows 98 SE capture's own value: 50,588 KB.
+        assert_eq!(memory_text(Some(50_588)), "50,588 KB");
+        // A 64 GB machine: the KiB number would run off the dialog.
+        assert_eq!(memory_text(Some(67_108_864)), "65,536 MB");
+        // The 1 GB line itself still counts KB; the first byte over counts MB.
+        assert_eq!(memory_text(Some(1_048_576)), "1,048,576 KB");
+        assert_eq!(memory_text(Some(1_048_577)), "1,024 MB");
+        assert_eq!(memory_text(None), "N/A");
     }
 }

@@ -19,6 +19,8 @@ pub enum Part {
 pub struct About {
     pub era: Era,
     memory: String,
+    /// The System Resources row ("N/A" unless the program generates it).
+    resources: String,
     /// Another program's name, title and picture (Paint's About box is the same shell box).
     other: Option<(&'static str, &'static str, crate::fb::Icon)>,
     pressed: Option<Part>,
@@ -29,13 +31,28 @@ pub struct About {
 impl About {
     /// `physical_kib`: the memory Windows reports (None: "N/A").
     pub fn new(era: Era, physical_kib: Option<u64>) -> About {
-        About { era, memory: shell_about::memory_text(physical_kib), other: None, pressed: None, active: true, keys: era.always_shows_keys() }
+        About {
+            era,
+            memory: shell_about::memory_text(physical_kib),
+            resources: "N/A".into(),
+            other: None,
+            pressed: None,
+            active: true,
+            keys: era.always_shows_keys(),
+        }
     }
 
     /// The same shell About box for another of Bevel95's programs (no credit, as 98's passed none):
     /// its name, its title and its 32 x 32 picture.
-    pub fn for_program(era: Era, physical_kib: Option<u64>, name: &'static str, title: &'static str, icon: crate::fb::Icon) -> About {
-        About { other: Some((name, title, icon)), ..About::new(era, physical_kib) }
+    pub fn for_program(
+        era: Era,
+        physical_kib: Option<u64>,
+        name: &'static str,
+        title: &'static str,
+        icon: crate::fb::Icon,
+        resources: String,
+    ) -> About {
+        About { resources, other: Some((name, title, icon)), ..About::new(era, physical_kib) }
     }
 
     fn credit(&self) -> &'static str {
@@ -67,7 +84,7 @@ impl Form for About {
         window::paint_frame(fb, theme, fonts, &frame);
         let icon = self.other.as_ref().map_or_else(|| super::art::icon(self.era, 32), |o| o.2.clone());
         let name = self.other.as_ref().map_or("Calculator", |o| o.0);
-        let app = shell_about::App { name, credit: self.credit(), icon: &icon, memory: &self.memory };
+        let app = shell_about::App { name, credit: self.credit(), icon: &icon, memory: &self.memory, resources: &self.resources };
         shell_about::paint(fb, self.era, theme, fonts.regular, app);
         dialog::push_button(
             fb,

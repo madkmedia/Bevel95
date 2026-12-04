@@ -887,21 +887,19 @@ impl kit::Form for HeartsWindow {
 
 impl HeartsWindow {
     fn title_buttons(&self) -> [crate::window::ButtonLook; 3] {
-        let look = |button, part: Part| crate::window::ButtonLook {
+        let look = |button, part: Part, enabled| crate::window::ButtonLook {
             button,
             rect: window::title_button_rect(534, button),
             pressed: self.pressed == Some(part),
-            enabled: true,
+            enabled,
         };
         [
-            look(TitleButton::Minimize, Part::Minimize),
-            look(TitleButton::Close, Part::Close),
+            look(TitleButton::Minimize, Part::Minimize, true),
+            // The window does not resize: its maximize is grayed, as the
+            // original's is.
+            look(TitleButton::Maximize, Part::Close, false),
+            look(TitleButton::Close, Part::Close, true),
         ]
-        .into_iter()
-        .chain(std::iter::once(look(TitleButton::Maximize, Part::Close)))
-        .collect::<Vec<_>>()
-        .try_into()
-        .unwrap()
     }
 
     fn show_keys(&self) -> bool {

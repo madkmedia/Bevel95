@@ -19,6 +19,7 @@ use bevel_winkit::look;
 use bevel_winkit::util::wide;
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::System::SystemInformation::{GetTickCount, GlobalMemoryStatusEx, MEMORYSTATUSEX};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetGuiResources};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, KillTimer, SW_MINIMIZE, ShowWindow};
 
 const BEAT: usize = 2;
@@ -280,9 +281,32 @@ impl Hosted for AboutBox {
     }
 }
 
+/// The Win9x System Resources row, generated: Windows 9x measured the
+/// free share of the system's USER and GDI heaps; the modern stand-in is
+/// this process's GUI objects against Windows' per-process quota of ten
+/// thousand of each (the figure moves as dialogs and bitmaps open).
+fn resources_free_percent() -> u32 {
+    // winuser.h's GetGuiResources flags: GR_GDIOBJECTS 0, GR_USEROBJECTS 1.
+    const GR_GDIOBJECTS: u32 = 0;
+    const GR_USEROBJECTS: u32 = 1;
+    // SAFETY: plain queries with our own pseudo process handle.
+    let gdi = unsafe { GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) };
+    let user = unsafe { GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS) };
+    let used = gdi.max(user).min(10_000);
+    100 - used / 100
+}
+
 fn about(era: Era) {
     let (Some(owner), Some(look)) = (kit::hwnd::<Game>(), kit::look_of::<Game>()) else { return };
-    let about = About::for_program(era, physical_kib(), "Hearts Network", "About Hearts Network", bevel_core::hearts::art::suits_icon(32));
+    let resources = format!("{}% Free", resources_free_percent());
+    let about = About::for_program(
+        era,
+        physical_kib(),
+        "Hearts Network",
+        "About Hearts Network",
+        bevel_core::hearts::art::suits_icon(32),
+        resources,
+    );
     let look_for_place = look.clone();
     let placed = kit::open_as(Kind::Dialog { owner }, AboutBox { form: about }, look, |w, h| {
         let _ = look_for_place;

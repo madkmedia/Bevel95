@@ -91,6 +91,7 @@ impl Form for Sheet {
                     credit: "Developed for Microsoft by Wes Cherry",
                     icon: &super::art::icon(self.era, 32),
                     memory,
+                    resources: "N/A",
                 },
             ),
             Contents::DealAgain => {
