@@ -1,6 +1,7 @@
 //! The card table: painting the deal, the trick and the point piles into
 //! the play area, at the geometry measured from the original (client
-//! 534x448, felt rows 21..419). Every origin below cites its capture.
+//! 534x411, felt rows 0..380; the 98 SE capture, which wins over the
+//! earlier wine numbers). Every origin below cites its capture.
 //!
 //! The chrome around the felt (title bar, menu bar, status line) is drawn
 //! by the form with the window primitives, the way the other programs do.
@@ -15,8 +16,13 @@ pub const FELT: u32 = 0xFF00_7F00;
 
 /// Where each seat's hand begins (slot 0, the fully visible card), bitmap
 /// top-left corners, measured from captures of the original.
+// Felt-relative (the felt is the client's rows 0..380, the 98 SE
+// capture): the south hand's bottom sits one row above the felt's last
+// row (the 98 capture: the hand's outline at the felt's end), the west
+// and east stacks are centred on the felt's height, the north row a
+// card's height down.
 pub const HAND_ORIGIN: [(i32, i32); 4] =
-    [(141, 320), (11, 82), (141, 24), (452, 82)];
+    [(141, 283), (11, 50), (141, 3), (452, 50)];
 
 /// Which seats lay their hand out along a row (north) and which down a
 /// column (west and east).
@@ -26,14 +32,15 @@ pub fn hand_is_row(seat: usize) -> bool {
 
 /// The trick slot of each seat, measured bitmap top-left corners.
 pub const TRICK_ORIGIN: [(i32, i32); 4] =
-    [(227, 202), (202, 167), (237, 142), (262, 177)];
+    [(227, 181), (202, 146), (237, 121), (262, 156)];
 
 /// The player-name labels beside the stacks, measured ink positions
-/// (top-left of the text).
-pub const LABEL_ORIGIN: [(i32, i32); 4] = [(107, 398), (13, 68), (395, 26), (495, 359)];
+/// (top-left of the text; the 98 SE capture's own spots).
+pub const LABEL_ORIGIN: [(i32, i32); 4] = [(113, 365), (14, 39), (401, 9), (396, 331)];
 
-/// The pass button, measured: 105x28 at (215, 255), centred on the felt.
-pub const PASS_BUTTON: Rect = Rect { x: 215, y: 255, w: 105, h: 28 };
+/// The pass button, measured: 105x28 at (215, 216) — x centred on the
+/// felt, the bottom 137 above the status panel (the 98 SE capture).
+pub const PASS_BUTTON: Rect = Rect { x: 215, y: 216, w: 105, h: 28 };
 
 /// A snapshot of what the table shows. The form builds it each frame from
 /// its own state, so the painter stays free of input concerns.
@@ -85,14 +92,14 @@ impl<'a> Table<'a> {
     pub fn paint_offset(&self, fb: &mut Framebuffer, fonts: &Fonts, ox: i32, oy: i32) {
         if ox != 0 || oy != 0 {
             // paint into a local client-sized picture, then blit it in place
-            let mut client = Framebuffer::new(534, 448, FELT);
+            let mut client = Framebuffer::new(534, 411, FELT);
             self.paint(&mut client, fonts);
             fb.blit(&client, ox, oy);
             return;
         }
-        // the felt fills the play area; the form's chrome has drawn the
-        // menu bar above and the status line below.
-        for y in 21..419 {
+        // the felt fills the play area (rows 0..380); the form's chrome
+        // has drawn the menu bar above and the status line below.
+        for y in 0..381 {
             for x in 0..fb.width.min(534) {
                 fb.set(x, y, FELT);
             }
@@ -259,13 +266,13 @@ mod tests {
         let _ = theme(era);
         table.paint(&mut fb, &fonts);
         // felt at the play area's first row
-        assert_eq!(fb.get(267, 21), FELT);
+        assert_eq!(fb.get(267, 0), FELT);
         // the dealt hand packs from the left: with one card it sits in
         // slot 0; the paper left of the ace's pip is white, the pip red
-        assert_eq!(fb.get(141 + 3, 320 + 47), 0xFFFFFFFF);
-        assert_eq!(fb.get(141 + 34, 320 + 47), 0xFFFF0000);
+        assert_eq!(fb.get(141 + 3, 283 + 47), 0xFFFFFFFF);
+        assert_eq!(fb.get(141 + 34, 283 + 47), 0xFFFF0000);
         // north's back: the weave's white border frame at the stack origin
-        assert_ne!(fb.get(141 + 1, 24 + 1), FELT);
+        assert_ne!(fb.get(141 + 1, 3 + 1), FELT);
     }
 }
 

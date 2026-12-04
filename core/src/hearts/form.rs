@@ -8,7 +8,9 @@
 //! ones left and raises them until the OK, the computer players answer
 //! without delay one card at a time, a taken trick waits a second
 //! (FUN_01008a1f's SetTimer 1000), and the point piles lie face-up between
-//! hands. The window is 534x448 (measured under wine, provisional until a
+//! hands. The window is 534x411 (the 98 SE capture: menu 20, felt 381,
+//! status 30 with the sunken text well; the earlier wine numbers were
+//! wine's own chrome, provisional).
 //! real 9x guest confirms it) and cannot be resized.
 
 use crate::fb::{Framebuffer, Rect};
@@ -25,8 +27,10 @@ use crate::text::Fonts;
 use crate::window::{self, TitleButton};
 
 pub const TITLE: &str = "The Microsoft Hearts Network";
-/// The measured client: menu bar (21), felt (rows 21..419), status (28).
-pub const SIZE: (i32, i32) = (534, 448);
+/// The measured client: menu bar (20 rows where the kit's own band is 19,
+/// so the felt begins one row later), felt (rows 20..400 in the real
+/// window; here 0..380 under the kit's menu), status (30, with the well).
+pub const SIZE: (i32, i32) = (534, 411);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
@@ -715,18 +719,26 @@ impl kit::Form for HeartsWindow {
             fb, theme, fonts, self.era, &menu::MENUS, &self.titles, &looks, self.show_keys(), self.active,
         );
         // the felt and everything on it, offset by the menu bar's strip:
-        // the original's measured client (534x448) begins under the menu bar
+        // the client (534x411) begins under the menu bar, at the row the
+        // real window's felt begins (the 98 SE capture)
         let (ox, oy) = self.client_origin;
         // the client paints itself: felt, table, status line
-        let mut client = Framebuffer::new(534, 448, FELT);
+        let mut client = Framebuffer::new(534, 411, FELT);
         {
+            let c = theme.colors;
             let table = self.table();
             table.paint(&mut client, fonts);
-            let rule_y = 420;
-            client.fill(crate::fb::Rect { x: 0, y: rule_y, w: 534, h: 28 }, 0xFFF5F5F5);
-            client.fill(crate::fb::Rect { x: 0, y: rule_y, w: 534, h: 1 }, 0xFFAEAEAE);
-            client.fill(crate::fb::Rect { x: 0, y: rule_y + 26, w: 534, h: 1 }, 0xFFE3E3E3);
-            fonts.regular.draw(&mut client, 6, rule_y + 6, &self.status, 0xFF000000);
+            // the status panel (30 rows), as the 98 capture shows: three
+            // face rows, the sunken well the text sits in (dark top and
+            // left, white bottom and right), four face rows, then the
+            // panel's edge — shadow over black, against the frame.
+            let rule_y = 381;
+            client.fill(crate::fb::Rect { x: 0, y: rule_y, w: 534, h: 30 }, c.face);
+            let well = crate::fb::Rect { x: 6, y: rule_y + 3, w: 522, h: 21 };
+            client.frame(well, c.shadow, c.highlight);
+            fonts.regular.draw(&mut client, 17, rule_y + 7, &self.status, c.text);
+            client.fill(crate::fb::Rect { x: 0, y: rule_y + 28, w: 534, h: 1 }, c.shadow);
+            client.fill(crate::fb::Rect { x: 0, y: rule_y + 29, w: 534, h: 1 }, c.dark_shadow);
         }
         fb.blit(&client, ox, oy);
     }
@@ -745,7 +757,7 @@ impl kit::Form for HeartsWindow {
             Part::Minimize => window::title_button_rect(534, TitleButton::Minimize),
             Part::Close => window::title_button_rect(534, TitleButton::Close),
             Part::Menu(i) => return self.titles.get(i).copied(),
-            Part::Board => Rect::new(0, window::MENU_BAR_Y + window::MENU_BAR_H, 534, 398),
+            Part::Board => Rect::new(0, window::MENU_BAR_Y + window::MENU_BAR_H, 534, 381),
             Part::Ask(_) => return None,
         })
     }
@@ -946,8 +958,8 @@ mod preview {
         let bold = stored("MS Sans Serif", 11, true).unwrap();
         let fonts = Fonts { regular: &regular, bold: &bold };
         kit::Form::paint(window, &mut fb, theme, &fonts);
-        let mut ppm = "P6\n534 448\n255\n".to_string().into_bytes();
-        for y in 0..448i32 {
+        let mut ppm = "P6\n534 411\n255\n".to_string().into_bytes();
+        for y in 0..411i32 {
             for x in 0..534i32 {
                 let p = fb.get(x, y);
                 ppm.push((p >> 16) as u8);
