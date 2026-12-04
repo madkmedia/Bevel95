@@ -2,7 +2,7 @@
 //! Windows 98's NOTEPAD.EXE as measured on the owner's Reference PC; the window host, the menus and
 //! the look come from `bevel_winkit`, shared with the bar and the other programs (decisions.md,
 //! "Notepad"). Several can be open at once, as the real one.
-#![windows_subsystem = "windows"]
+#[cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod boxes;
 mod files;

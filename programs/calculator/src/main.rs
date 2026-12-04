@@ -5,7 +5,7 @@
 //! It draws in the look and size Bevel95 is set to and follows the bar when either changes. It
 //! keeps what the real one kept in WIN.INI (the view, Windows 2000's Digit grouping) in
 //! calculator.txt next to settings.txt. Like the real one, several can be open at once.
-#![windows_subsystem = "windows"]
+#[cfg_attr(not(test), windows_subsystem = "windows")]
 
 use std::ptr::null_mut;
 

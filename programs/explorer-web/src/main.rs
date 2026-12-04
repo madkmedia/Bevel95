@@ -12,7 +12,7 @@
 //! nothing of the pages: no history file, and the log never sees an address or a title. Windows a
 //! page opens by itself are refused; links that would start other programs too; downloads and
 //! permission questions are the engine's own.
-#![windows_subsystem = "windows"]
+#[cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod webview;
 

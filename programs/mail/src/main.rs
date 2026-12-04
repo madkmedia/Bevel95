@@ -7,7 +7,7 @@
 //! mailbox (`play.rs`), plain files in Bevel95's data folder. Every call to the store runs on a thread
 //! of its own (`winkit::off_thread`), one at a time in the order asked, so the window never waits and
 //! a read mark is never overtaken by the folder counts it changes.
-#![windows_subsystem = "windows"]
+#[cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod compose;
 mod play;

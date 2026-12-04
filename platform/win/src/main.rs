@@ -12,7 +12,7 @@
 //! - `--list-windows`        diagnosis: write the windows the bar would show to the log
 //! - `--list-programs`       diagnosis: write counts of the Start menu's programs to the log
 //! - `--list-status`         diagnosis: write what the network and battery icons would show
-#![windows_subsystem = "windows"]
+#[cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod about_window;
 mod add_shortcut;

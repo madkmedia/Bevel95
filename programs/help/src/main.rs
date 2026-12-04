@@ -1,6 +1,6 @@
 //! A Windows Help viewer for books supplied by Bevel95 programs over their private pipe.
 //! The executable has no built-in program catalog.
-#![windows_subsystem = "windows"]
+#[cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod actions;
 mod dialogs;
