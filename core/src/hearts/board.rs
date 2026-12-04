@@ -302,13 +302,13 @@ mod preview {
             dots: &dots,
             pass_dir: PassDir::Left,
         };
-        let mut fb = Framebuffer::new(534, 448, FELT);
+        let mut fb = Framebuffer::new(534, 411, FELT);
         let regular = stored("MS Sans Serif", 11, false).unwrap();
         let bold = stored("MS Sans Serif", 11, true).unwrap();
         table.paint(&mut fb, &crate::text::Fonts { regular: &regular, bold: &bold });
         // write a PPM (no image crate here), then convert outside
-        let mut ppm = format!("P6\n534 448\n255\n").into_bytes();
-        for y in 0..448i32 {
+        let mut ppm = "P6\n534 411\n255\n".to_string().into_bytes();
+        for y in 0..411i32 {
             for x in 0..534i32 {
                 let p = fb.get(x, y);
                 ppm.push((p >> 16) as u8);
