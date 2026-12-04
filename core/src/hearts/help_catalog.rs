@@ -1,9 +1,11 @@
-//! The Help book supplied by Hearts: four topics, as the Windows 98 SE
-//! reference machine's Hearts Help shows (the person's captures are the
-//! source; the text is the original's own). The viewer and styles come
-//! from `core::help`. PROVISIONAL: the Win95 era used the WinHelp book
-//! (mshearts.hlp with its .cnt); this catalog serves every era the HTML
-//! Help way until that is split out.
+//! The Help book supplied by Hearts: four topics, matching the Windows 98
+//! reference machine's table of contents (the person's captures give the
+//! topics, their order and what each page covers). The text is written
+//! for this implementation, as Minesweeper's Help is — the information is
+//! the game's own rules, not the original's words. The viewer and styles
+//! come from `core::help`. PROVISIONAL: the Win95 era used the WinHelp
+//! book (mshearts.hlp with its .cnt); this catalog serves every era the
+//! HTML Help way until that is split out.
 
 use crate::help::{Catalog, Entry, EntryIcon, Style, Topic};
 use crate::theme::Era;
@@ -19,39 +21,38 @@ pub fn catalog(_era: Era) -> Catalog {
             "The object of Hearts",
             &[
                 (Title, "The object of Hearts"),
-                (Bullet, "The object of Hearts is to have the lowest score at the end of the game."),
+                (Bullet, "Hearts is a card game for four players. The winner is the one with the lowest score when the game ends."),
             ],
         ),
         Topic::from_paragraphs(
             "Playing Hearts",
             &[
-                (Title, "To play Hearts"),
-                (Step(1), "To connect to a game that is already being played over a network, click I want to connect to another game."),
-                (Step(2), "To start a new game over a network, click I want to be dealer, and then wait for other players to join the game."),
-                (Step(3), "To play by yourself against your computer, click I want to be dealer, and then press F2."),
-                (Step(4), "Choose three cards to pass to an opponent (except for every fourth hand, when no cards are passed). To select a card to pass, click it. To cancel the selection of a card, click it again."),
-                (Step(5), "The player who has the two of clubs starts the play by leading with it."),
-                (Step(6), "Each player, moving clockwise, clicks a card to play. You must play a card in the same suit. If you do not have one, you can play any card, except that you cannot play a heart or the queen of spades on the first trick."),
-                (Note, "The person who plays the highest card of the same suit as the first card played takes the trick. That player starts the next trick by clicking a card to lead. You cannot lead with a heart until a heart has been played on a previous trick."),
+                (Title, "How a hand is played"),
+                (Step(1), "Thirteen cards go to each player. On most hands you pass three of yours to the player on your left; every fourth hand has no pass."),
+                (Step(2), "Click the three cards to pass, and press the button on the table. The cards that come back are raised; press the button again to take them."),
+                (Step(3), "Whoever holds the two of clubs leads it."),
+                (Step(4), "Play moves clockwise. Follow suit when you can; otherwise any card goes, except that no heart and not the queen of spades may land on the first trick."),
+                (Step(5), "The highest card of the suit that was led takes the trick, and its taker leads the next one."),
+                (Note, "Hearts are broken when a heart is discarded on an earlier trick; until then no hand may lead with one."),
                 (Related(vec![0, 2, 3]), "Related Topics"),
             ],
         ),
         Topic::from_paragraphs(
             "Scoring Hearts",
             &[
-                (Title, "To score Hearts"),
-                (Bullet, "At the end of each hand, you get one point for each heart in your hand and 13 points for the queen of spades. The game continues until one player gets 100 points or more, or until the dealer quits the game."),
-                (Bullet, "If you win all the hearts and the queen of spades in one hand (called Shooting the Moon), then you get zero points and each other player is penalized 26 points."),
+                (Title, "How Hearts is scored"),
+                (Bullet, "Each heart in your pile is one point against you; the queen of spades is 13. Hands are scored until someone reaches 100 or more."),
+                (Bullet, "Take all the hearts and the queen of spades in one hand — Shooting the Moon — and you score nothing while every other player takes 26."),
             ],
         ),
         Topic::from_paragraphs(
             "Strategies and tips",
             &[
                 (Title, "Strategies and tips"),
-                (Bullet, "Avoid taking a trick containing hearts or the queen of spades. The only time you will want to take such tricks is when you are trying to Shoot the Moon or trying to prevent someone else from successfully Shooting the Moon."),
-                (Bullet, "On hands that begin by passing cards to an opponent, pass cards with high values, such as aces or face cards."),
-                (Bullet, "Play your highest cards early in the game, while your opponents are likely to have some cards in each suit and will have to play those cards instead of hearts. Tricks that do not contain any hearts or the queen of spades do not add to your score."),
-                (Bullet, "Keep track of which cards have been played, particularly whether the queen of spades has been played and whether hearts have been broken (that is, whether a heart has been discarded on an earlier trick)."),
+                (Bullet, "Tricks with hearts or the queen of spades cost you; take them only to shoot the moon, or to stop somebody else from shooting it."),
+                (Bullet, "On passing hands, get rid of your highest cards — aces and face cards — first."),
+                (Bullet, "Play your high cards early, while every suit still has cards: later, rivals throw low hearts on your winners instead. A trick without points is free."),
+                (Bullet, "Watch what has been played — above all whether the queen of spades has fallen and whether hearts have been broken."),
                 (Related(vec![1, 2]), "Related Topics"),
             ],
         ),

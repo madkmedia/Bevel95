@@ -696,6 +696,34 @@ text pen +2, 95 +5; the chosen line in the menu highlight), RET LOAD CD CAD 42×
 171, y 116 (RET framed as the default), "n=N" centered at y 146 (one pixel left of center). Its
 picture: 95 and 98 one, 2000 another (`stats.rs`); 2000 has "?" beside the X.
 
+## Hearts
+
+The 2001 `MSHearts` (Windows ME era), the version whose decompile drove the rules
+(`~/Documents/Craft Anything/ms-hearts/app/MECHANICS.md`). Card faces come from Bevel95's own
+Solitaire deck (`art/assets/solitaire/spots.bits`, `court.idx4`); the card back and every icon
+are Bevel95's own drawing. Two sounds are the original's own, rebuilt byte for byte into
+`art/assets/hearts/` with their source named.
+
+| Measurement | Value | Source |
+|---|---|---|
+| Main window (client) | 534×448; menu bar 21 px, felt 21..419, status 420..448 | wine capture of mshearts.exe — PROVISIONAL until the 98 guest settles it |
+| Welcome dialog (client) | 353×81; heading ink (23,23), prompt ink (23,47), name edit (143,41) 97×20, OK (265,12) and Quit (265,40) 73×21; opened at (17,63) in the game's client, not centred | 98 SE guest, 2026-12-03 (the owner's captures) |
+| Welcome's networked group | "How do you want to play?" with two radios, in the dialog resource but left out of the port (no networking) | 98 SE guest, 2026-12-03 |
+| Options dialog (client) | 270×241; group borders x=8 and x=157, group 1's bottom y=100, group 2's y=226; radio rings centred x=21, rows y=35/59/83, labels x=32; name edits (16,138/165/193) 73×21; OK (187,16), Cancel (187,43) 73×21; group titles sit in a break of the border | wine capture, 2026-12-03 |
+| Score sheet (client) | 357×182; bold names on 71-pixel columns from x=36, first row y=21, 13-pixel pitch; every row but the current one struck out through the digits' middle; the leader's whole column pure blue; at 100 the winner's column dark red (7F0000) with the heart; OK (285,23) 60×22 | 98 SE guest (strike pattern) + wine captures |
+| Rows are running totals | Each row the cumulative score (like a paper pad), the last 12 kept (FUN_010050a6) | 98 SE guest, 2026-12-03 |
+| Quote dialog (client) | 250×124; four-suits icon 32×32 at (25,28); the one quotation centred at x=153, rows y=14/29; attribution y=58; OK (115,89) 73×21 | 98 SE guest, 2026-12-03 |
+| About | The shell's own box (`ShellAbout`), title "About Hearts Network", four-suits icon | 98 SE guest, 2026-12-03 |
+| Game menu | New Game F2 (runtime-inserted, network-gated in the original), Options… F7, Sound F8, Score… F9, Exit — from the resource, where the F2 item does not appear | 98 SE guest + the binary's resource |
+| Sounds | RT_WAVE 401 (a heart breaks hearts, 0.49 s) and 402 (the queen, 1.52 s), 22,050 Hz eight-bit mono; the odd data chunk carries its pad byte | mshearts.exe offsets 79128 and 90000 |
+| Animation speed | FUN_0100584e decodes 5/15/60 pixels per step (registry "speed") | MECHANICS.md; what wine does with it is not the measure |
+
+The Welcome sits at (17,63) in the client in both captures; the port keeps it modal (the
+original's is not) and centres nothing. The port shows Hearts in the Windows 95 and 98
+Programs menus only — it never shipped with Windows 2000, and Bevel95's XP and 7 styles
+keep the games out of Start (briefs 112/114; when the XP menu grows a Games folder, Hearts
+belongs there — it shipped with XP).
+
 ## Help viewer
 
 Windows 95 uses a WinHelp topic picker with Contents, Index and Find. Choosing a topic opens

@@ -115,8 +115,8 @@ pub(crate) const ENTRIES: &[Entry] = &[
     file!("minesweeper/sound-win", &[Win2000], TrueColor, "minefield/win2000-win.pcm"),
     file!("minesweeper/sound-lose", &[Win2000], TrueColor, "minefield/win2000-lose.pcm"),
     // Hearts: mshearts.exe's own two sounds (RT_WAVE 401, a heart was played; 402, the queen
-    // was played), the raw 8-bit 22,050 Hz samples of the owner's reference copy (CREDITS.md
-    // cites the offsets in mshearts.exe).
+    // was played), the raw 8-bit 22,050 Hz samples cut from the owner's reference copy of
+    // mshearts.exe (resource offsets 79128 and 90000; NOTES.md cites them).
     file!("hearts/sound-heart", EVERY_LOOK, TrueColor, "hearts/mshearts-heart.pcm"),
     file!("hearts/sound-queen", EVERY_LOOK, TrueColor, "hearts/mshearts-queen.pcm"),
     // Solitaire: the cards (spots, court cards, backs, empty places, the backs' animations), the

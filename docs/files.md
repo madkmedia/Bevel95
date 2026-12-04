@@ -55,7 +55,7 @@ so does the folder then.
   next start then shows the classic look until you choose a look again, and the file goes.
 - `quick-launch.txt`: the built-in Quick Launch icons you took off the band (your own shortcuts
   stay in Windows' own Quick Launch folder), and the band's width once you have dragged it.
-- `minefield.txt`, `solitaire.txt`, `calculator.txt`: the games' and the Calculator's options
+- `minefield.txt`, `solitaire.txt`, `calculator.txt`, `hearts.txt`: the games' and the Calculator's options
   and scores.
 - `paint.txt`: where Paint's window was, how big, and whether maximized; the size of the last
   picture (a new picture takes it); which of the tool box, color box and status bar show; the

@@ -12902,3 +12902,54 @@ into the box its arrow opens, with a "Customize..." line and dragging between th
   again stood first among the "Shell_TrayWnd" windows, and the test icon reached Windows' instead of the
   stand-in: the message found 0 test icons at each step, nothing was hidden or written (no
   notification-icons.txt was created). Still not tried with the screen on.
+
+## Hearts (2026-12-03; the owner: "I want Microsoft Hearts — the 2001 one, the one that came with Windows ME", "pixel-perfect")
+
+The 2001 `MSHearts`, rebuilt from the owner's own decompile notes
+(`MECHANICS.md`, kept with the reference app) and measured against the
+original: wine captures of mshearts.exe at 1×, then the owner's Windows 98
+SE guest (Virt-Manager), which settled the welcome, Options, Quote, About,
+the Help book's shape, the score sheet's way of keeping score and the Game
+menu. Everything measured is in `docs/theme-spec.md`, "Hearts", with its
+source named.
+
+- **The layers hold**: the rules, deal, players and painting are in
+  `core/src/hearts/` with no Windows types; the host is `programs/hearts/`.
+  The msvcrt deal, the pass rotation (left, right, across, hold), the
+  shooting-the-moon scoring and the computer players follow the decompile.
+- **Card faces come from Bevel95's own Solitaire deck**; the card back is
+  the owner's own drawn weave ("we'll just use the same Fonts they use
+  since it's 'art'" — Bevel95's letters, not the port's own). Two sounds
+  are the original's own, rebuilt byte for byte in `art/assets/hearts/`
+  with their source named, played through `PlaySoundW` from static memory
+  like Minesweeper's cues. The heart is played only when hearts break
+  (the first heart of a hand); the queen speaks for herself.
+- **The dialogs carry the captures' geometry**: welcome (353×81, at
+  (17,63) in the client, name selected on arrival, Enter accepts),
+  Options (270×241, the speed and the computer names, applied on OK),
+  the score sheet (357×182 — rows are running totals like a paper pad,
+  every past row struck out through the digits' middle, the leader's
+  column blue, the winner's dark red at 100), Quote (250×124, the one
+  quotation the resource carries) and About (the shell's own box).
+- **The Help book is written for this implementation**, as Minesweeper's
+  is: the four topics and their order follow the 98 guest, the words do
+  not (the original's help text is Microsoft's and stays out). The Win95
+  era's WinHelp book (mshearts.hlp) is a later split; the HTML-style book
+  serves every era meanwhile (marked provisional).
+- **Era rules**: Hearts shows in the Windows 95 and 98 Programs menus —
+  it never shipped with 2000, and Bevel95's XP and 7 styles keep the
+  games out of Start; when the XP menu grows a Games folder, Hearts
+  belongs in it (it shipped with XP).
+- **Marked interpretations**: the Options speed (the decompile's 5/15/60
+  pixels per step) drives the beat between computer plays; the networked
+  "New Game F2" menu item (runtime-inserted in the original, gated on
+  networking) is enabled because Bevel95 ships the networking
+  components; the welcome stays modal; the welcome's networked radio
+  group is the one part not carried over (nothing to connect to).
+- **State**: `hearts.txt` next to the other programs' files, the keys the
+  original's registry held (name, p1name, p2name, p3name, speed); the
+  sound toggle is per-session, as in the original.
+- **Known wine quirks** (environment, not the port; see NOTES.md at the
+  repository root): keys never reach a ported window under wine, and
+  `PlaySoundW` stutters for the original too — the person's Windows host
+  and the 98 guest are the judges.
