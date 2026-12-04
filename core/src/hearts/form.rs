@@ -754,8 +754,8 @@ impl kit::Form for HeartsWindow {
     fn rect(&self, part: Part) -> Option<Rect> {
         Some(match part {
             Part::Icon => Rect::new(window::FRAME + 2, window::FRAME + 1, 16, 16),
-            Part::Minimize => window::title_button_rect(534, TitleButton::Minimize),
-            Part::Close => window::title_button_rect(534, TitleButton::Close),
+            Part::Minimize => game_title_button_rect(TitleButton::Minimize),
+            Part::Close => game_title_button_rect(TitleButton::Close),
             Part::Menu(i) => return self.titles.get(i).copied(),
             Part::Board => Rect::new(0, window::MENU_BAR_Y + window::MENU_BAR_H, 534, 381),
             Part::Ask(_) => return None,
@@ -885,11 +885,24 @@ impl kit::Form for HeartsWindow {
     }
 }
 
+/// The game's own title bar buttons, as the 98 SE capture measures them:
+/// 16x14 on the caption's fifth row, Close's right edge two pixels from
+/// the window's right, one pixel between the buttons (the fixed-window
+/// metrics; the kit's own are its dialogs').
+fn game_title_button_rect(button: TitleButton) -> Rect {
+    let x = match button {
+        TitleButton::Close => 534 - 17,
+        TitleButton::Maximize | TitleButton::Help => 534 - 34,
+        TitleButton::Minimize => 534 - 51,
+    };
+    Rect::new(x, 5, window::TITLE_BUTTON.0, window::TITLE_BUTTON.1)
+}
+
 impl HeartsWindow {
     fn title_buttons(&self) -> [crate::window::ButtonLook; 3] {
         let look = |button, part: Part, enabled| crate::window::ButtonLook {
             button,
-            rect: window::title_button_rect(534, button),
+            rect: game_title_button_rect(button),
             pressed: self.pressed == Some(part),
             enabled,
         };
