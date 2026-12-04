@@ -125,7 +125,9 @@ pub const OWN_PROGRAMS: [OwnProgram; 9] = [
         kept: |_| true,
     },
     OwnProgram {
-        name: crate::hearts::form::TITLE,
+        // The menu says Hearts, as the shortcut should; the game's own
+        // window keeps its full title.
+        name: "Hearts",
         file: "hearts.exe",
         folder: |_| &[ACCESSORIES, "Games"],
         icon: |era| crate::hearts::art::icon(era, 16),

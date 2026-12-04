@@ -132,7 +132,9 @@ impl<'a> Table<'a> {
             if picked || incoming {
                 y -= 20;
             }
-            art::face(fb, x, y, c, picked);
+            // Picked cards only rise; the original's hand shows no inverted
+            // blit on them (the 98 capture: no highlight, no shadow).
+            art::face(fb, x, y, c, false);
         }
         // the trick: cards pop onto their fixed slots in play order, later
         // plays on top (the original shows no slide, measured). At hand end
