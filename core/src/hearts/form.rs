@@ -479,8 +479,8 @@ impl HeartsWindow {
                 self.piles[winner].push(*c);
             }
         }
-        for s in 0..NUM_PLAYERS {
-            ai::seen_clear_played(&mut self.seen[s], &cards);
+        for seen in &mut self.seen {
+            ai::seen_clear_played(seen, &cards);
         }
         let trick_has_points = cards.iter().any(|c| c.is_point());
         if self.moon.possible && trick_has_points {
