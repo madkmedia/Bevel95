@@ -188,7 +188,7 @@ pub fn about() {
     let mut status = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
     // SAFETY: the structure's size is set and the buffer is writable.
     let kib = (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.ullTotalPhys / 1024);
-    let form = About::for_program(era, kib, "Notepad", "About Notepad", bevel_core::notepad::icon_in(era, 32));
+    let form = About::for_program(era, kib, "Notepad", "About Notepad", bevel_core::notepad::icon_in(era, 32), "N/A".into());
     if kit::open_as(Kind::Dialog { owner }, AboutBox { form }, look, near_notepad).is_none() {
         log("Notepad: About could not be shown");
     }
