@@ -102,8 +102,8 @@ pub struct OwnProgram {
     pub folder: fn(Era) -> &'static [&'static str],
     pub icon: fn(Era) -> Icon,
     /// Whether that Windows kept the program at all (Windows 2000 never
-    /// carried Hearts; when Bevel95 grows the XP look, Hearts belongs
-    /// there too — it shipped with XP).
+    /// carried Hearts; the XP style lists it in its Games folder, as XP
+    /// did).
     pub kept: fn(Era) -> bool,
 }
 
@@ -224,7 +224,7 @@ pub fn later_place(style: crate::theme::BarStyle, file: &str) -> Option<&'static
         (BarStyle::Classic, _) => None,
         (_, "folders.exe") => Some(&[ACCESSORIES]),
         (BarStyle::Xp, "calculator.exe" | "notepad.exe" | "paint.exe") => Some(&[ACCESSORIES]),
-        (BarStyle::Xp, "minefield.exe" | "solitaire.exe") => Some(&["Games"]),
+        (BarStyle::Xp, "minefield.exe" | "solitaire.exe" | "hearts.exe") => Some(&["Games"]),
         _ => None,
     }
 }
@@ -821,7 +821,7 @@ mod tests {
     /// Explorer (the owner, 2026-12-02). Sorted as the Start menu sorts every folder (folders first,
     /// then by name: `winxp-truecolor-allprograms-accessories`).
     #[test]
-    fn xp_lists_the_three_classic_programs_in_xps_places() {
+    fn xp_lists_the_four_classic_programs_in_xps_places() {
         use crate::theme::BarStyle;
         let mut xp = Folder::default();
         add_own_programs_later(&mut xp, BarStyle::Xp, |p| Some(format!("C:\\B\\programs\\{}", p.file)));
@@ -834,7 +834,11 @@ mod tests {
             folder.items.iter().map(|i| i.name.clone()).collect()
         };
         assert_eq!(names(&xp, &[ACCESSORIES]), ["Calculator", "Notepad", "Paint", "Windows Explorer"]);
-        assert_eq!(names(&xp, &["Games"]), vec!["Minesweeper".to_string(), "Solitaire".to_string()]);
+        // Hearts among the games: it shipped with XP.
+        assert_eq!(
+            names(&xp, &["Games"]),
+            vec!["Hearts".to_string(), "Minesweeper".to_string(), "Solitaire".to_string()]
+        );
         assert!(xp.items.is_empty(), "nothing at the top: {:?}", xp.items.iter().map(|i| &i.name).collect::<Vec<_>>());
         for file in ["mail.exe", "explorer-web.exe"] {
             assert_eq!(later_place(BarStyle::Xp, file), None, "{file}");
