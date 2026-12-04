@@ -132,10 +132,12 @@ pub fn icon(_era: crate::theme::Era, size: i32) -> crate::fb::Icon {
     crate::fb::Icon { width: size, height: size, pixels }
 }
 
-fn draw_suit(pixels: &mut [u32], size: usize, bm: &[&str], color: u32, gx: usize, gy: usize) {
-    for (dy, row) in bm.iter().enumerate() {
-        for (dx, b) in row.bytes().enumerate() {
-            if b == b'#' {
+fn draw_suit(pixels: &mut [u32], size: usize, bm: &[&str], color: u32, gx: usize, gy: usize, step: usize) {
+    let h = bm.len().div_ceil(step);
+    let w = bm[0].len().div_ceil(step);
+    for dy in 0..h {
+        for dx in 0..w {
+            if bm[dy * step].as_bytes()[dx * step] == b'#' {
                 pixels[(gy + dy) * size + (gx + dx)] = color;
             }
         }
@@ -143,17 +145,23 @@ fn draw_suit(pixels: &mut [u32], size: usize, bm: &[&str], color: u32, gx: usize
 }
 
 /// The four-suits icon of the About and Quote dialogs: spade and heart
-/// above, club and diamond below, on a transparent field.
+/// above, club and diamond below, on a transparent field. The four suits
+/// at full size need 28 rows; a 16-pixel title-bar icon draws them
+/// half-scale, as the resource's own small icon is.
 pub fn suits_icon(size: i32) -> crate::fb::Icon {
     let size = size as usize;
     let mut pixels = vec![0u32; size * size];
     let black = rgb(0x000000);
     let red = rgb(0xFF0000);
-    let g = (size - 28) / 2;
-    draw_suit(&mut pixels, size, suit(Suit::Spades).rows, black, g, g);
-    draw_suit(&mut pixels, size, suit(Suit::Hearts).rows, red, g + 14 + 2, g);
-    draw_suit(&mut pixels, size, suit(Suit::Clubs).rows, black, g, g + 11 + 2);
-    draw_suit(&mut pixels, size, suit(Suit::Diamonds).rows, red, g + 14 + 2, g + 11 + 2);
+    let small = size < 28;
+    let step = if small { 2 } else { 1 };
+    let cell = if small { 7 } else { 14 };
+    let gap = if small { 1 } else { 2 };
+    let g = (size - cell * 2 - gap) / 2;
+    draw_suit(&mut pixels, size, suit(Suit::Spades).rows, black, g, g, step);
+    draw_suit(&mut pixels, size, suit(Suit::Hearts).rows, red, g + cell + gap, g, step);
+    draw_suit(&mut pixels, size, suit(Suit::Clubs).rows, black, g, g + cell + gap, step);
+    draw_suit(&mut pixels, size, suit(Suit::Diamonds).rows, red, g + cell + gap, g + cell + gap, step);
     crate::fb::Icon { width: size as i32, height: size as i32, pixels }
 }
 
