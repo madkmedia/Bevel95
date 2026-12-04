@@ -6,7 +6,7 @@
 #   - runs `cargo test --workspace` and Clippy as GitHub's check does, and refuses on a failure
 #   - builds every program in release mode
 #   - makes the shared art file bevel95.dat (core/examples/artfile.rs)
-#   - appends the nine companions and the art file to the bar's own program, each with its SHA-256
+#   - appends the ten companions and the art file to the bar's own program, each with its SHA-256
 #     fingerprint (core/src/package.rs says how; core/examples/pack.rs does it and reads the result back)
 #   - writes it to private\dist\<build>\Bevel95-<version>.exe and prints its size and SHA-256
 # Nothing is installed, started or published, and nothing that is already in private\ is changed:
@@ -94,7 +94,7 @@ Write-Host "  SHA-256 $hash"
 
 # The portable zip beside it (the owner, 2026-11-23: "Yes, add the zip"; since 2026-12-03 the only
 # way to a portable copy, Setup no longer makes one; docs/decisions.md, "Bevel95 Setup"): bevel95.exe
-# (the bar as a plain program), programs\ with the nine companions, and settings.txt with Bevel95's
+# (the bar as a plain program), programs\ with the ten companions, and settings.txt with Bevel95's
 # mark (Bevel95's defaults: `pack --settings`). Made with .NET's own zip classes, the
 # entries in a fixed order and dated with the commit's time, so the same commit gives the same zip.
 # It is written under a temporary name and gets its real name only once its own checks below

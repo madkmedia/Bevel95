@@ -700,7 +700,7 @@ impl Bundle {
         Ok(Bundle::beside(exe, dir, data))
     }
 
-    /// Whether this copy brings all nine companions and its art file (from the one file, or
+    /// Whether this copy brings all ten companions and its art file (from the one file, or
     /// beside a copy as built).
     fn complete(&self) -> bool {
         self.art.is_some() && start_menu::companions().all(|(_, file)| self.programs.iter().any(|p| p.file == file))
@@ -2651,10 +2651,10 @@ mod tests {
         let bundle = Bundle::of(&one, &to).unwrap();
         assert!(bundle.packed);
         assert_eq!(bundle.bar, b"MZ bar 1", "the bar is the front part only");
-        assert_eq!(bundle.programs.len(), 9, "all nine companions");
+        assert_eq!(bundle.programs.len(), 10, "all ten companions");
         assert_eq!(bundle.art.as_deref(), Some(test_art()), "and the shared art file");
         let staged = stage_all(&bundle, &to, true).unwrap();
-        assert_eq!(staged.len(), 11, "the bar, the art file and the nine companions");
+        assert_eq!(staged.len(), 12, "the bar, the art file and the ten companions");
         assert_eq!(staged.iter().filter(|s| s.shown == package::ART && s.target == to.join("bevel95.dat")).count(), 1);
         for s in &staged {
             s.commit().unwrap();
