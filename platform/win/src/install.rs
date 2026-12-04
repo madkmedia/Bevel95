@@ -151,6 +151,7 @@ const DATA_FILES: [&str; 27] = [
     "minefield.txt",
     "solitaire.txt",
     "calculator.txt",
+    "hearts.txt",
     "paint.txt",
     "notepad.txt",
     "mail.txt",
