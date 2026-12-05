@@ -23,6 +23,12 @@ pub fn open<H: Hosted>(hosted: H, place: impl FnOnce(i32, i32) -> (i32, i32)) ->
     open_as(Kind::Tool, hosted, bar_look()?, place)
 }
 
+/// Opens a window of kind `H` as a program's main window with what the bar paints with: a task
+/// button with `small` as its picture, not above every window (2000's Add/Remove Programs).
+pub fn open_program<H: Hosted>(hosted: H, small: bevel_core::fb::Icon, place: impl FnOnce(i32, i32) -> (i32, i32)) -> Option<HWND> {
+    open_as(Kind::Program { small: Some(small), big: None }, hosted, bar_look()?, place)
+}
+
 /// Opens a window of kind `H` as a dialog of `owner`, one of the bar's own windows: it stays
 /// above its owner, which cannot be used until the dialog is closed, and like its owner above
 /// every other window.

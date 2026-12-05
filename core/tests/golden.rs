@@ -688,6 +688,53 @@ fn appwiz_scene(theme: &Theme, era: Era, fonts: &Fonts, page: usize) -> Framebuf
     fb
 }
 
+/// Windows 2000's Add/Remove Programs: twelve made-up programs (some with a size, three Windows
+/// Installer ones with Change and Remove), the second selected with the keyboard in the list; or the
+/// Add New Programs page.
+fn appwiz2000_scene(theme: &Theme, fonts: &Fonts, add_page: bool) -> Framebuffer {
+    use bevel_core::appwiz::win2000::{AddRemove2000, Buttons, Page, Part, Row};
+    use bevel_core::kit::{Form, Key, Mods};
+    let names = ["Accounting Tool", "Big Game", "Chess Club", "Disk Doctor", "Easy Paint", "Fax Sender", "Garden Planner", "Home Budget", "Inbox Plus", "Jukebox", "Kids Atlas", "Letter Writer"];
+    let rows = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            let msi = i % 4 == 1;
+            Row {
+                id: format!("Machine\\{n}"),
+                name: n.to_string(),
+                size_kb: (i % 3 != 2).then_some(700 + 9_000 * i as u32),
+                picture: None,
+                buttons: if msi { Buttons::Pair { change: true, remove: true } } else { Buttons::Single { usable: true } },
+                support: msi,
+            }
+        })
+        .collect();
+    let mut s = AddRemove2000::new();
+    s.set_rows(rows);
+    s.key(Key::Down, Mods::default());
+    if add_page {
+        s.show_page(Page::AddNew);
+        s.set_focus(Part::Place(1));
+    }
+    s.layout(fonts);
+    let (w, h) = s.size();
+    let mut fb = Framebuffer::new(w, h, 0);
+    s.paint(&mut fb, theme, fonts);
+    fb
+}
+
+/// Windows 2000's question before Remove, about a made-up program.
+fn appwiz2000_question_scene(theme: &Theme, fonts: &Fonts) -> Framebuffer {
+    use bevel_core::kit::Form;
+    let mut q = bevel_core::appwiz::question::RemoveQuestion::new("Machine\\Big Game", "Big Game", 800, fonts.regular);
+    q.layout(fonts);
+    let (w, h) = q.size();
+    let mut fb = Framebuffer::new(w, h, 0);
+    q.paint(&mut fb, theme, fonts);
+    fb
+}
+
 /// Bevel95 Settings' Programs page with a small Programs menu as its tree (three programs have
 /// pictures of the core's own; the StartUp folder has nothing in it and so gets no row).
 /// `Everything`: as the page opens, every box ticked and the folders closed. `Classic`: that
@@ -2192,6 +2239,22 @@ fn scenes() -> Vec<Scene> {
                 appwiz_scene(theme, era, &fonts, 1),
             );
             add("appwiz-startup-disk", "Add/Remove Programs, Startup Disk: Create Disk... grayed", appwiz_scene(theme, era, &fonts, 2));
+        } else {
+            add(
+                "appwiz-change-remove",
+                "Add/Remove Programs (Quick Search): Change or Remove Programs, made-up programs, the second selected with the keyboard in the list (6 pixels differ from the Reference PC's, letters)",
+                appwiz2000_scene(theme, &fonts, false),
+            );
+            add(
+                "appwiz-add",
+                "Add/Remove Programs, Add New Programs: CD or Floppy opens the Run box, Windows Update Windows' own update settings",
+                appwiz2000_scene(theme, &fonts, true),
+            );
+            add(
+                "appwiz-remove-question",
+                "Add/Remove Programs: 2000's own question before Remove starts a Windows Installer program's uninstaller",
+                appwiz2000_question_scene(theme, &fonts),
+            );
         }
         add(
             "bevel95-settings",

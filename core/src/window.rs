@@ -194,6 +194,11 @@ fn title_button(fb: &mut Framebuffer, c: &Colors, b: &ButtonLook) {
     }
 }
 
+/// One title bar button as `title_button` paints it (2000's Add/Remove Programs grays its Maximize).
+pub(crate) fn paint_title_button(fb: &mut Framebuffer, c: &Colors, b: &ButtonLook) {
+    title_button(fb, c, b);
+}
+
 /// Paints a window's frame and title bar over the whole framebuffer (the rest is left in the
 /// face color for the caller's contents).
 pub fn paint_frame(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, f: &Frame) {

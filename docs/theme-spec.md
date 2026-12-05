@@ -2354,3 +2354,34 @@ Measured on the Reference PCs' captures (`vm/win95-` and `win98-truecolor-appwiz
   and the track's checkerboard, no thumb.
 - 0 pixels differ from the captures on the Install/Uninstall page (98 as it opens and with a program selected, 95
   as it opens) and on the other pages outside the parts that are Bevel95's on purpose (`core/tests/appwiz_pc.rs`).
+
+## Add/Remove Programs (2000)
+Measured on the 2000 Reference PC (Service Pack 4) with the disc's Support Tools installed and a made-up entry
+(`vm/win2000-truecolor-appwiz-*`); the layout follows APPWIZ.CPL's HTML application (DEFAULT.HTA, ARP.CSS,
+LISTBOX.HTC). Window coordinates, frame included:
+- The window 600 x 450 (the HTA's `resizeTo`), the 4-pixel sizing frame; the client from (4, 23) to (596, 446).
+- The Places bar: 87 wide, the button-shadow gray (808080). Buttons 83 wide at x 6, the first at y 25, each 40 +
+  13 per line of its label high (labels wrapped in 79 pixels), 13 apart. The picture (32 x 32) centered, 3 below the
+  button's top; the lines from 37 below it, centered, white. The current page's button sunken (404040 top and left,
+  white bottom and right; its picture and words one pixel down and right); the one under the pointer raised.
+- Change or Remove Programs: "Currently installed programs:" at (102, 40); the Sort by box 113 x 19 at (472, 36)
+  (a sunken well; its button 16 x 15 with a 5 x 3 arrow 5 in and 7 down; the choice 2 in; "Sort by:" ending where the
+  box starts); its open list right under it, as wide, a black line round four rows of 13, the chosen one in the
+  selection color with the focus rectangle's inverted dots.
+- The list: (102, 60), 483 x 373, a one-pixel face-colored line; the scroll bar always there (16 wide; grayed arrows
+  and the checkerboard while there is nothing to scroll); the rows 465 wide. Empty, a second face line inside and
+  "There are no programs installed on this computer" at (1, 1) in it.
+- A row: 22 high; the program's picture at (5, 4); the name at (26, 4); "Size" ending 75 from the row's right edge
+  (85 in the selected band), the size ending 7 from it ("19.1MB": three figures, cut, no space).
+- The selected band: 77 high, the selection color while the list has the keyboard, the face color otherwise; the
+  name bold; "Click here for  support information." at (26, 26), the link underlined on the line's last row; the
+  sentence from (26, 44) wrapped beside the 165-pixel button cell; Change and Remove 64 x 23, 6 apart, or
+  Change/Remove 123 x 23, ending 5 from the right edge, 46 below the band's top. The HTML buttons: raised, the access
+  key always underlined, the label one row above the middle; focused, a black frame and the focus rectangle 3 in at
+  the top left, 5 at the bottom right.
+- Add New Programs: the headers at (102, 36) and (102, 102); the pictures at (102, 54) and (102, 120); the sentences
+  from (150, 63) and (150, 123); CD or Floppy and Windows Update 96 x 23 at (489, 58) and (489, 124).
+- The question before Remove: a message box 482 x 119 for "Windows 2000 Support Tools" (the line's width + 75); the
+  question picture at (14, 33), the line from (65, 42); Yes and No 75 x 23, 6 apart, at y 82, one right of centered.
+- 6 pixels or fewer differ in each of the seven cases (`core/tests/appwiz2000_pc.rs`; 44 in all): letters where 2000's
+  Tahoma put a pixel of a "y" or "g" elsewhere than the stored letters.

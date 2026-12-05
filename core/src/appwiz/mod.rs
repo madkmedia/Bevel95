@@ -1,7 +1,8 @@
 //! Add/Remove Programs (2026-12-05, the owner: "add/remove programs, not full control panel yet"):
-//! Bevel95's own window in the look (`sheet`: 95's and 98's "Add/Remove Programs Properties"; 2000's
-//! window is not built yet), over the list Windows itself shows of installed desktop programs, and the
-//! rule by which a program's own uninstaller is started.
+//! Bevel95's own window in the look (`sheet`: 95's and 98's "Add/Remove Programs Properties";
+//! `win2000`: 2000's "Add/Remove Programs", with its question before Remove in `question`), over the
+//! list Windows itself shows of installed desktop programs, and the rule by which a program's own
+//! uninstaller is started.
 //!
 //! - **The list** (`Entry`, `shown`): the documented Uninstall keys
 //!   (`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`, its 32-bit view, and the same under
@@ -23,7 +24,9 @@
 //!   (CreateProcess would hand it to the command interpreter, which parses the line again).
 //!   `QuietUninstallString` is never used.
 
+pub mod question;
 pub mod sheet;
+pub mod win2000;
 
 /// Where an entry was read: the 64-bit machine-wide list, its 32-bit view, or the person's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -154,6 +157,12 @@ pub enum Action {
     Change,
     /// 2000's Remove: the stored uninstall command (Windows Installer: `/X`).
     Remove,
+    /// 2000's Remove of a Windows Installer entry after the window's own question ("Are you sure you
+    /// want to remove ... from your computer?") was answered Yes: `/X` with Windows Installer's basic
+    /// interface (`/qb`), its progress and Cancel only, as 2000 removed it (the Reference PC: after Yes
+    /// only "Please wait while Windows configures ...", no second question; the capture
+    /// `-remove-progress`). Any other entry: as `Remove`.
+    RemoveAsked,
 }
 
 /// What would be started: the program file (a whole path) and the command line given to it, and the
@@ -202,17 +211,18 @@ pub trait Files {
 pub fn plan(entry: &Entry, action: Action, files: &dyn Files) -> Plan {
     if entry.windows_installer {
         let Some(code) = product_code(&entry.key) else { return Plan::Refused(Refusal::NoProductCode) };
-        let switch = match action {
-            Action::Remove => "/X",
-            Action::Change | Action::ChangeRemove => "/I",
+        let (switch, after) = match action {
+            Action::Remove => ("/X", ""),
+            Action::RemoveAsked => ("/X", " /qb"),
+            Action::Change | Action::ChangeRemove => ("/I", ""),
         };
         let program = join(&files.system_folder(), "msiexec.exe");
-        let arguments = format!("{switch}{code}");
+        let arguments = format!("{switch}{code}{after}");
         return Plan::Start(Launch { command_line: format!("\"{program}\" {arguments}"), program, arguments });
     }
     let stored = match action {
         Action::Change => entry.modify_path.as_deref(),
-        Action::Remove | Action::ChangeRemove => entry.uninstall_string.as_deref(),
+        Action::Remove | Action::RemoveAsked | Action::ChangeRemove => entry.uninstall_string.as_deref(),
     };
     let Some(stored) = stored.map(str::trim).filter(|s| !s.is_empty()) else { return Plan::Refused(Refusal::NoCommand) };
     match program_of(stored, files) {

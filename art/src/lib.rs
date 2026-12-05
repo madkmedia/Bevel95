@@ -18,6 +18,7 @@
 mod assets;
 mod banner;
 mod appwiz;
+mod appwiz2000;
 mod calculator;
 mod colors16;
 mod colors256;
@@ -124,6 +125,7 @@ const GROUPS: &[&[Entry]] = &[
     display::ENTRIES,
     taskbar::ENTRIES,
     appwiz::ENTRIES,
+    appwiz2000::ENTRIES,
     quick_launch::ENTRIES,
     tray::ENTRIES,
     folder::ENTRIES,
