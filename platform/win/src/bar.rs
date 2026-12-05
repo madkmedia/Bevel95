@@ -1228,6 +1228,8 @@ pub fn run() -> u32 {
             crate::confirm_window::message("Bevel95", &crate::failsafe::message());
         }
     }
+    // A program of this copy that is missing (an antivirus may have taken it): named once.
+    crate::copy_check::tell_once_shown();
     // The first-launch welcome, once the bar's loop runs.
     if crate::welcome_window::held() {
         // SAFETY: posting to our own window.

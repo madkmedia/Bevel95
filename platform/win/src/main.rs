@@ -26,6 +26,7 @@ mod appwiz_window;
 mod audio;
 mod autostart;
 mod confirm_window;
+mod copy_check;
 mod bar;
 mod datetime_window;
 mod display_window;
@@ -121,6 +122,12 @@ fn main() {
         // Not known (the settings.txt beside this copy is held by another program): the message
         // was shown, nothing is written. No job but `--restore` gives the screen back, and none of
         // them has taken it: the bar has not started.
+        return;
+    }
+    // A copy started from inside a zip, or missing what it needs, says so and ends here, before the
+    // art file, Setup or anything of Windows' taskbar (`copy_check`). Only the person's starts of
+    // the bar ask: `--restore`, `--uninstall`, the watchdog and the installer's steps never do.
+    if copy_check::checks(args.first().map(String::as_str)) && !copy_check::at_start() {
         return;
     }
     // The shared art file beside this copy (decisions.md, "The shared art file"), read whole and

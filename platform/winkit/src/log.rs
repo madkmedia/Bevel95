@@ -33,6 +33,16 @@ pub fn data_dir() -> PathBuf {
     }
 }
 
+/// Whether this run's data folder is there already (nothing is made here): a start that is refused
+/// writes its line only into a log that exists (a first start leaves no folder behind).
+pub fn data_dir_exists() -> bool {
+    match home() {
+        Home::Portable(dir) => dir.is_dir(),
+        Home::Installed => installed_dir().is_dir(),
+        Home::NotKnown => false,
+    }
+}
+
 /// The mark that makes a settings.txt Bevel95's own: a line starting with it (the first line of
 /// every settings.txt Bevel95 has ever written, `config::DEFAULT_FILE`, which every save keeps).
 pub const SETTINGS_MARK: &str = "# Bevel95 settings";

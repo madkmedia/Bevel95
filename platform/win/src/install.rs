@@ -388,7 +388,7 @@ fn one_file_is_the_portable_bar(exe: &Path) -> bool {
 
 /// Whether the file `exe` is the released one file (a package's trailer at its end; only the
 /// last bytes are read).
-fn is_one_file(exe: &Path) -> bool {
+pub(crate) fn is_one_file(exe: &Path) -> bool {
     use std::io::{Read, Seek, SeekFrom};
     let Ok(mut f) = fs::File::open(exe) else { return false };
     let mut tail = [0u8; package::TRAILER];

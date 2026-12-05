@@ -67,6 +67,20 @@ pub fn failed(step: Step, error: Option<u32>, hidden: bool) {
     show(words::message(step, error, &log_place(), taskbar));
 }
 
+/// A start the copy check refused (`copy_check`: started from inside a zip, or a copy missing what
+/// it needs): nothing of Windows' taskbar was touched, nothing logged here (the caller decides), the
+/// one box with `text`, waited for before the process ends.
+pub fn refuse(text: &str) {
+    // Bevel95's test modes: no box, and no line either (`show` would log one, perhaps into a
+    // temporary folder).
+    #[cfg(not(test))]
+    if test_mode() {
+        return;
+    }
+    show(text.to_string());
+    wait();
+}
+
 /// The panic hook's part (`main::install_panic_hook`, and the hook before Setup): a panic before
 /// the bar showed gets the box, with only the thread and the place (never the panic's message).
 /// The hook has given the screen back already (`taskbar`). On the main thread the box is waited
