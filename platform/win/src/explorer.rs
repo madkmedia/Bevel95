@@ -19,7 +19,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, ShowWindowAsync,
 };
 
-use crate::log::{Home, data_dir, log};
+use crate::log::{Home, log};
 use crate::util::wide;
 
 /// A window property on Bevel95's own hidden "Shell_TrayWnd" (the notification area's stand-in,
@@ -30,59 +30,60 @@ pub const STAND_IN_MARK: &str = "Bevel95.StandIn";
 /// The record's file name.
 const STATE_FILE: &str = "windows-taskbar-state.txt";
 
+/// The per-user note of what Bevel95 found once (`SEEN_FILE`, part 3 of the 2026-12-06 job):
+/// Windows' taskbar set to hide itself at a start, with no record of Bevel95's.
+const SEEN_FILE: &str = "windows-taskbar-seen.txt";
+
 /// Where a record of the Windows taskbar's original auto-hide state can be (its existence means
-/// "Bevel95 changed the setting and has not put it back yet"): this copy's own data folder
-/// (written, removed), and for a portable copy also the installed copy's folder (only read: a
-/// portable copy writes nothing outside its own folder). The safety review of 2026-11-18, B2:
-/// a portable copy did not see the installed copy's record and took auto-hide, switched on by
-/// Bevel95, for the original.
+/// "Bevel95 changed the setting and has not put it back yet").
+///
+/// **One per-user place since 2026-12-06**: the record belongs to the signed-in person's Windows,
+/// not to a copy, so every copy (installed, portable, started from anywhere) writes, reads and
+/// removes it in the same place, `%LOCALAPPDATA%\Bevel95\windows-taskbar-state.txt`, under the
+/// one named lock (`RECORD_LOCK`). It is where the installed copy always kept it, so an installed
+/// copy's old record is the same file. Before, a portable copy wrote its record into its own
+/// folder, which could go away with the folder (a zip program's temporary folder, a USB stick):
+/// the next start then found auto-hide on with no record and took it for the person's own.
+/// A record an older portable copy left in its own folder is still read and honoured (the oldest
+/// understood record is the original, as before) and removed with the shared one once the setting
+/// was put back.
 fn places() -> Places {
     let home = crate::log::home();
     let exe = std::env::current_exe().ok();
     let exe_dir = exe.as_deref().and_then(Path::parent);
-    if home != Home::NotKnown {
-        // The installed folder is made here if it is missing (`data_dir`), as before.
-        let _ = data_dir();
-    }
     places_for(&home, exe_dir, &crate::log::installed_dir())
 }
 
 /// Where the records can be for a run whose data folder is `home` (`exe_dir`: the folder of this
-/// bevel95.exe), and whether this run may change them. Known: this copy's own data folder (written
-/// and removed), and for a portable copy also the installed folder (only read). **Not known** (a
-/// `--restore` while the settings.txt beside the copy is held: the fifth safety review of
-/// 2026-11-18, A1): both places where a record of this copy can be, beside the program and in the
-/// installed folder, only read for the setting. A restore in every mode retires what it restored
-/// from (the sixth review of 2026-11-18, B1: a kept record decided again later, over a setting the
-/// person had made since): the record beside the program (Bevel95's own file by its name) is
-/// removed, the installed copy's record is noted as used beside the program, as a portable copy
-/// notes it. Nothing else is written, and no log. Without a program folder (`current_exe` failed)
-/// nothing is retired: there is no place beside the program.
+/// bevel95.exe): the per-user place first (written and removed), then the old place of this
+/// copy's own folder when that is another folder (a portable copy's, or, while the data folder is
+/// not known, the folder beside the program: the fifth safety review of 2026-11-18, A1), read and
+/// removed. `known`: only then may `hide` write a record. The note of a used record (an older
+/// portable copy's, `USED_NOTE`) is read in the copy's own folder; it is no longer written.
 fn places_for(home: &Home, exe_dir: Option<&Path>, installed: &Path) -> Places {
-    let (own, known, retires) = match home {
-        Home::Installed => (installed.to_path_buf(), true, true),
-        Home::Portable(dir) => (dir.clone(), true, true),
-        Home::NotKnown => match exe_dir {
-            Some(dir) => (dir.to_path_buf(), false, true),
-            None => (installed.to_path_buf(), false, false),
-        },
-    };
-    let mut list = vec![Place { path: own.join(STATE_FILE), own: true }];
-    if !same_folder(&own, installed) {
-        list.push(Place { path: installed.join(STATE_FILE), own: false });
+    let own = match home {
+        Home::Installed => None,
+        Home::Portable(dir) => Some(dir.as_path()),
+        Home::NotKnown => exe_dir,
     }
-    Places { list, known, writes: retires }
+    .filter(|own| !same_folder(own, installed));
+    let mut list = vec![Place { path: installed.join(STATE_FILE), shared: true }];
+    if let Some(own) = own {
+        list.push(Place { path: own.join(STATE_FILE), shared: false });
+    }
+    Places { list, known: *home != Home::NotKnown, note: own.map(|own| own.join(USED_NOTE)) }
 }
 
 /// The places of one run's records (`places_for`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Places {
-    /// This copy's own place first.
+    /// The per-user place first, then an old place of the copy's own.
     list: Vec<Place>,
     /// Whether this run's data folder is known (only then is a record written: `hide`).
     known: bool,
-    /// Whether this run's restore retires the records it used (removes its own, notes the other's).
-    writes: bool,
+    /// An older portable copy's note of the installed copy's record it used, if this copy has a
+    /// folder of its own.
+    note: Option<PathBuf>,
 }
 
 fn same_folder(a: &Path, b: &Path) -> bool {
@@ -93,8 +94,9 @@ fn same_folder(a: &Path, b: &Path) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Place {
     path: PathBuf,
-    /// This copy's own (written and removed by it); else only read.
-    own: bool,
+    /// The per-user place (the one `hide` writes); else an old place of a copy's own folder, only
+    /// read until a restore removes it.
+    shared: bool,
 }
 
 /// What one record says.
@@ -135,9 +137,11 @@ fn find(places: &[Place]) -> Vec<Found> {
         .collect()
 }
 
-/// The note a portable copy keeps of the installed copy's record it has restored from (the
-/// second safety review of 2026-11-18, B2): the record's time and content. Kept in the portable
-/// folder; only ever read and written by a portable copy.
+/// The note a portable copy of 0.1.13 or before kept of the installed copy's record it had
+/// restored from (the second safety review of 2026-11-18, B2): the record's time and content, in
+/// the portable folder. Since the per-user record (2026-12-06) every copy removes the record it
+/// restored from, so no note is written any more; an old one is still read, so the record it names
+/// still does not count for that copy.
 const USED_NOTE: &str = "windows-taskbar-used.txt";
 
 /// The note's text for record `f`: when it was written (100-ns steps since 1970) and what it says.
@@ -146,22 +150,17 @@ fn used_note(f: &Found) -> String {
     format!("{at}\n{}\n", f.content)
 }
 
-/// The records that count: an installed copy's record that this portable copy has restored from
-/// already (its note says so: the same time and content) no longer does. A record the installed
-/// copy writes later (another time) counts again.
+/// The records that count: the per-user record that an older portable copy noted as restored from
+/// already (the same time and content) no longer does for that copy. A record written later
+/// (another time) counts again. A copy's own old record always counts.
 fn counted(found: Vec<Found>, note: Option<&str>) -> Vec<Found> {
-    found.into_iter().filter(|f| f.place.own || note.is_none_or(|n| n != used_note(f))).collect()
+    found.into_iter().filter(|f| !f.place.shared || note.is_none_or(|n| n != used_note(f))).collect()
 }
 
-/// The note's place: this copy's own folder, beside its own record (`places()[0]`).
-fn note_path(places: &[Place]) -> Option<PathBuf> {
-    places.first().map(|own| own.path.with_file_name(USED_NOTE))
-}
-
-/// The records that count at `places` (`find`, then `counted` with the note there).
-fn find_counted(places: &[Place]) -> Vec<Found> {
-    let note = note_path(places).and_then(|p| state_file::read(&p).text());
-    counted(find(places), note.as_deref())
+/// The records that count at `places` (`find`, then `counted` with the old note, if any).
+fn find_counted(places: &Places) -> Vec<Found> {
+    let note = places.note.as_deref().and_then(|p| state_file::read(p).text());
+    counted(find(&places.list), note.as_deref())
 }
 
 /// The original state the records know: the oldest understood one.
@@ -205,26 +204,27 @@ enum RestorePlan {
     Nothing,
     /// Put the setting back: to the recorded original, or, when only records that cannot be
     /// understood exist, to auto-hide off (Windows' own default: what cannot leave auto-hide on
-    /// by Bevel95's doing); then remove this copy's own records, and note the other copy's record
-    /// that was used (`used`: the note's text), which then no longer counts for this copy.
-    Restore { original: Option<u32>, remove: Vec<PathBuf>, used: Option<String> },
+    /// by Bevel95's doing); then remove every record that counted (the per-user one and an old one
+    /// of the copy's own folder), whichever copy wrote it: a record is spent once the setting it
+    /// names is back.
+    Restore { original: Option<u32>, remove: Vec<PathBuf> },
 }
 
-/// `writes`: this run retires the records it used (removes its own, notes the other's); when not
-/// (a not-known run without a program folder), the setting is still put back by the same rule, and
-/// the records stay as they are.
-fn restore_plan(found: &[Found], writes: bool) -> RestorePlan {
+fn restore_plan(found: &[Found]) -> RestorePlan {
     if found.is_empty() {
         return RestorePlan::Nothing;
     }
-    let remove = found.iter().filter(|f| writes && f.place.own).map(|f| f.place.path.clone()).collect();
-    let used = found.iter().find(|f| writes && !f.place.own).map(used_note);
-    RestorePlan::Restore { original: known_original(found), remove, used }
+    let remove = found.iter().map(|f| f.place.path.clone()).collect();
+    RestorePlan::Restore { original: known_original(found), remove }
 }
 
-/// Writes the record of `original` in `place` (the safe way, through to the disk) and reads
-/// it back: true only when it is there for certain.
+/// Writes the record of `original` in `place` (the safe way, through to the disk; its folder made
+/// when it is missing: a portable copy on a PC where Bevel95 was never installed) and reads it
+/// back: true only when it is there for certain.
 fn record(place: &Place, original: u32) -> Result<(), String> {
+    if let Some(folder) = place.path.parent() {
+        fs::create_dir_all(folder).map_err(|e| format!("its folder could not be made ({e})"))?;
+    }
     state_file::write_whole(&place.path, format!("{original}\n").as_bytes()).map_err(|e| e.to_string())?;
     match find(std::slice::from_ref(place)).first().map(|f| f.record) {
         Some(Record::Original(v)) if v == original => Ok(()),
@@ -418,8 +418,8 @@ pub fn hide() {
         log("hide: the Windows taskbar window was not found (is Explorer running?)");
         return;
     }
-    let Places { list: places, known, .. } = places();
-    if !known {
+    let places = places();
+    if !places.known {
         // Never: the bar runs only once its data folder is known. Nothing is hidden then.
         return;
     }
@@ -436,26 +436,54 @@ pub fn hide() {
 /// record left from an earlier run (a sign-out whose restore did not take, a power cut) counts as
 /// it is: the state Windows has now, perhaps auto-hide switched on by Bevel95, is never recorded
 /// as the person's own (the audit of 2026-12-02, finding 2). True when auto-hide may be on.
-fn hide_with(taskbar: &dyn Taskbar, places: &[Place]) -> bool {
+fn hide_with(taskbar: &dyn Taskbar, places: &Places) -> bool {
     let found = find_counted(places);
+    let shared = &places.list[0];
+    // Unrecorded, the setting could not be put back: it is left alone (the Windows taskbar then
+    // still reserves its strip of the screen; its windows are hidden all the same).
+    let not_saved = |e: String| {
+        log(&format!(
+            "could not save the Windows taskbar's state to {}: {e}; its auto-hide setting is left alone",
+            crate::log::path_kind(&shared.path)
+        ));
+        false
+    };
     let recorded = match hide_plan(&found) {
-        HidePlan::Recorded => true,
+        HidePlan::Recorded => {
+            // The original must be in the per-user place, which no folder takes away with it: an
+            // older portable copy's record in its own folder is copied there first.
+            let original = known_original(&found).unwrap_or_default();
+            if found.iter().any(|f| f.place.shared && f.record == Record::Original(original)) {
+                true
+            } else {
+                match record(shared, original) {
+                    Ok(()) => {
+                        log(&format!("the record of the Windows taskbar's original state ({original}) in this copy's folder is now kept in the per-user place too"));
+                        true
+                    }
+                    Err(e) => not_saved(e),
+                }
+            }
+        }
         HidePlan::Record => {
             let original = taskbar.state();
-            match record(&places[0], original) {
+            match record(shared, original) {
                 Ok(()) => {
-                    log(&format!("saved the Windows taskbar's original state ({original})"));
+                    if original & ABS_AUTOHIDE != 0 {
+                        // Set to hide itself already, and no record of Bevel95's: kept as the
+                        // person's own setting (it may be; no question is asked), said plainly, and
+                        // remembered once for a diagnosis (`SEEN_FILE`).
+                        log(&format!(
+                            "saved the Windows taskbar's original state ({original}): it was set to hide itself already, with no \
+                             record of Bevel95's; kept as the person's own setting"
+                        ));
+                        note_seen(shared);
+                    } else {
+                        log(&format!("saved the Windows taskbar's original state ({original})"));
+                    }
                     true
                 }
-                // Unrecorded, the setting could not be put back: it is left alone (the Windows
-                // taskbar then still reserves its strip of the screen).
-                Err(e) => {
-                    log(&format!(
-                        "could not save the Windows taskbar's state to {}: {e}; its auto-hide setting is left alone",
-                        crate::log::path_kind(&places[0].path)
-                    ));
-                    false
-                }
+                Err(e) => not_saved(e),
             }
         }
         HidePlan::LeaveAlone => {
@@ -470,6 +498,34 @@ fn hide_with(taskbar: &dyn Taskbar, places: &[Place]) -> bool {
         taskbar.set_state(ABS_AUTOHIDE);
     }
     recorded
+}
+
+/// The first time a start finds Windows' taskbar set to hide itself with no record of Bevel95's,
+/// one line in the per-user `SEEN_FILE` beside the record says so and when (written once; never
+/// changed or removed by Bevel95 but Remove), so the README and a diagnosis can tell: after a lost
+/// record (an older Bevel95's), auto-hide stays on until the person switches it off.
+fn note_seen(shared: &Place) {
+    let path = shared.path.with_file_name(SEEN_FILE);
+    if !matches!(state_file::read(&path), state_file::Read::Missing) {
+        return;
+    }
+    let mut t = windows_sys::Win32::Foundation::SYSTEMTIME::default();
+    // SAFETY: a valid out-pointer.
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
+    let date = format!("{:04}-{:02}-{:02} {:02}:{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute);
+    match state_file::write_whole(&path, seen_line(&date).as_bytes()) {
+        Ok(()) => log(&format!("noted once in {SEEN_FILE}: Windows' taskbar was set to hide itself with no record of Bevel95's")),
+        Err(e) => log(&format!("could not note in {SEEN_FILE} that Windows' taskbar was set to hide itself ({e})")),
+    }
+}
+
+/// `SEEN_FILE`'s one line.
+fn seen_line(date: &str) -> String {
+    format!(
+        "{date}: Windows' taskbar was set to hide itself (auto-hide) when Bevel95 started, with no record of Bevel95's; \
+         kept as your own setting. To show it always: Settings > Personalization > Taskbar > Taskbar behaviors, untick \
+         \"Automatically hide the taskbar\".\r\n"
+    )
 }
 
 /// What `restore` needs of Windows' taskbar: the seam the tests replace (the owner's own
@@ -560,8 +616,8 @@ const TRIES: usize = 3;
 /// already right (the audit of 2026-12-02, findings 1 and 2: the record was removed even when the
 /// call went nowhere). Through Bevel95's own stand-in the setting is asked for, but the record
 /// stays. Never panics.
-fn restore_with(taskbar: &dyn Taskbar, places: &[Place], writes: bool) -> Restored {
-    let RestorePlan::Restore { original, remove, used } = restore_plan(&find_counted(places), writes) else {
+fn restore_with(taskbar: &dyn Taskbar, places: &Places) -> Restored {
+    let RestorePlan::Restore { original, remove } = restore_plan(&find_counted(places)) else {
         return Restored::Nothing;
     };
     if !taskbar.present() {
@@ -599,20 +655,12 @@ fn restore_with(taskbar: &dyn Taskbar, places: &[Place], writes: bool) -> Restor
         None => log("restore: the record of the Windows taskbar's original state could not be understood; its auto-hide \
                      setting is switched off (Windows' default), and the record is removed"),
     }
+    // Every record that counted is spent now, the per-user one and an old one of the copy's own
+    // folder alike, whichever copy wrote it (also while this run's data folder is not known: they
+    // are Bevel95's own files by their name, the sixth safety review of 2026-11-18, B1).
     for path in remove {
         if let Err(e) = fs::remove_file(&path) && e.kind() != std::io::ErrorKind::NotFound {
             log(&format!("restore: could not remove the record ({e})"));
-        }
-    }
-    // The installed copy's record (which a portable copy may not remove) decides once:
-    // noted, it no longer counts for this copy (the second safety review of 2026-11-18,
-    // B2: it was used at the end of every portable run, over a setting made later).
-    // Also when this run's data folder is not known (the sixth review, B1): beside the
-    // program, the one file a not-known restore writes.
-    if let (Some(note), Some(path)) = (used, note_path(places)) {
-        match state_file::write_whole_even_if_not_known(&path, note.as_bytes()) {
-            Ok(()) => log("restore: the installed copy's record was used; noted, so it no longer counts for this portable copy"),
-            Err(e) => log(&format!("restore: could not note the installed copy's record as used ({e})")),
         }
     }
     Restored::PutBack
@@ -633,11 +681,11 @@ pub fn other_bar_running() -> bool {
 
 pub fn restore_before_remove(dir: &Path) -> Restored {
     let _held = hold(RECORD_LOCK, RECORD_WAIT);
-    let places = [Place { path: dir.join(STATE_FILE), own: true }];
+    let places = Places { list: vec![Place { path: dir.join(STATE_FILE), shared: true }], known: true, note: None };
     if std::env::var_os("BEVEL95_SETUP_TEST").is_some() {
-        return restore_with(&Pretend::default(), &places, true);
+        return restore_with(&Pretend::default(), &places);
     }
-    let done = restore_with(&Windows, &places, true);
+    let done = restore_with(&Windows, &places);
     show_trays();
     done
 }
@@ -678,8 +726,7 @@ pub fn restore() -> Restored {
     // Waits for a `hide` running on another thread (at most `RECORD_WAIT`, then goes on as
     // before); inside `hide` on this very thread (its panic) it goes on at once.
     let held = hold(RECORD_LOCK, RECORD_WAIT);
-    let Places { list: places, writes, .. } = places();
-    let done = restore_with(&Windows, &places, writes);
+    let done = restore_with(&Windows, &places());
     drop(held);
     show_trays();
     done
@@ -711,15 +758,21 @@ pub fn show_trays() {
 mod tests {
     use super::*;
 
-    /// A portable copy's two places in a scratch folder: its own, and the installed copy's.
+    /// A scratch folder with an installed folder (the per-user place) and a portable copy's folder:
+    /// the per-user place, and the portable copy's old place.
     fn scratch(name: &str) -> (PathBuf, [Place; 2]) {
         let dir = std::env::temp_dir().join(format!("bevel95-taskbar-record-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("portable")).unwrap();
         fs::create_dir_all(dir.join("installed")).unwrap();
-        let own = Place { path: dir.join("portable").join(STATE_FILE), own: true };
-        let other = Place { path: dir.join("installed").join(STATE_FILE), own: false };
-        (dir, [own, other])
+        let shared = Place { path: dir.join("installed").join(STATE_FILE), shared: true };
+        let old = Place { path: dir.join("portable").join(STATE_FILE), shared: false };
+        (dir, [shared, old])
+    }
+
+    /// The places of a run: `list`, known, and an old note beside the copy when `note`.
+    fn run_of(list: &[Place], note: Option<PathBuf>) -> Places {
+        Places { list: list.to_vec(), known: true, note }
     }
 
     /// A taskbar for the tests (the seam): whether Explorer's is there, whether Bevel95's stand-in is
@@ -763,38 +816,39 @@ mod tests {
     #[test]
     fn the_record_goes_only_once_the_setting_is_read_back() {
         let (dir, places) = scratch("readback");
+        let run = &run_of(&places[..1], None);
         let own = &places[..1];
         // Remove with no bar running: auto-hide still on (Bevel95's), the record says off.
         fs::write(&own[0].path, "0\n").unwrap();
         let taskbar = Fake::new(ABS_AUTOHIDE);
-        assert_eq!(restore_with(&taskbar, own, true), Restored::PutBack);
+        assert_eq!(restore_with(&taskbar, run), Restored::PutBack);
         assert_eq!(taskbar.state(), 0, "put back");
         assert!(!own[0].path.exists(), "the record goes after it took");
         // Nothing to do without a record.
-        assert_eq!(restore_with(&taskbar, own, true), Restored::Nothing);
+        assert_eq!(restore_with(&taskbar, run), Restored::Nothing);
         // A sign-out with the stand-in in the way (it did not answer in time): asked for, kept.
         fs::write(&own[0].path, "0\n").unwrap();
         let busy = Fake { stand_in: true, ..Fake::new(ABS_AUTOHIDE) };
-        assert_eq!(restore_with(&busy, own, true), Restored::Kept { why: Kept::StandIn, autohide: false });
+        assert_eq!(restore_with(&busy, run), Restored::Kept { why: Kept::StandIn, autohide: false });
         assert_eq!(busy.told.borrow().as_slice(), [0], "asked once through the stand-in");
         assert!(own[0].path.exists(), "the record stays");
         // A taskbar that does not take the change: tried three times, the record stays.
         let stubborn = Fake { takes: false, ..Fake::new(ABS_AUTOHIDE) };
-        assert_eq!(restore_with(&stubborn, own, true), Restored::Kept { why: Kept::NotTaken, autohide: false });
+        assert_eq!(restore_with(&stubborn, run), Restored::Kept { why: Kept::NotTaken, autohide: false });
         assert_eq!(stubborn.told.borrow().len(), TRIES);
         assert!(own[0].path.exists());
         // Explorer down: nothing asked, the record stays; back: put back, the record goes.
         let down = Fake::new(ABS_AUTOHIDE);
         down.present.set(false);
-        assert_eq!(restore_with(&down, own, true), Restored::Kept { why: Kept::NoTaskbar, autohide: false });
+        assert_eq!(restore_with(&down, run), Restored::Kept { why: Kept::NoTaskbar, autohide: false });
         assert!(down.told.borrow().is_empty());
         down.present.set(true);
-        assert_eq!(restore_with(&down, own, true), Restored::PutBack);
+        assert_eq!(restore_with(&down, run), Restored::PutBack);
         assert!(!own[0].path.exists());
         // The person's own auto-hide on (the record says so): put back as on, nothing to change.
         fs::write(&own[0].path, format!("{ABS_AUTOHIDE}\n")).unwrap();
         let already = Fake::new(ABS_AUTOHIDE);
-        assert_eq!(restore_with(&already, own, true), Restored::PutBack);
+        assert_eq!(restore_with(&already, run), Restored::PutBack);
         assert_eq!(already.state(), ABS_AUTOHIDE);
         fs::remove_dir_all(dir).unwrap();
     }
@@ -804,16 +858,17 @@ mod tests {
     #[test]
     fn a_leftover_record_is_kept_at_the_next_start() {
         let (dir, places) = scratch("leftover");
+        let run = &run_of(&places[..1], None);
         let own = &places[..1];
         fs::write(&own[0].path, "0\n").unwrap();
         let taskbar = Fake::new(ABS_AUTOHIDE);
-        assert!(hide_with(&taskbar, own), "auto-hide may be on: the original is recorded");
+        assert!(hide_with(&taskbar, run), "auto-hide may be on: the original is recorded");
         assert_eq!(fs::read_to_string(&own[0].path).unwrap(), "0\n", "the person's own setting, not today's");
         assert!(taskbar.told.borrow().is_empty(), "auto-hide is on already");
         // Without a record the state now is recorded first, then auto-hide switched on.
         fs::remove_file(&own[0].path).unwrap();
         let fresh = Fake::new(0);
-        assert!(hide_with(&fresh, own));
+        assert!(hide_with(&fresh, run));
         assert_eq!(fs::read_to_string(&own[0].path).unwrap(), "0\n");
         assert_eq!(fresh.state(), ABS_AUTOHIDE);
         fs::remove_dir_all(dir).unwrap();
@@ -825,7 +880,7 @@ mod tests {
     fn removes_restore_and_its_words() {
         let (dir, places) = scratch("remove");
         fs::write(&places[0].path, "0\n").unwrap();
-        assert_eq!(restore_with(&Pretend::default(), &places[..1], true), Restored::PutBack);
+        assert_eq!(restore_with(&Pretend::default(), &run_of(&places[..1], None)), Restored::PutBack);
         assert!(!places[0].path.exists());
         assert!(by_hand(false).contains("Taskbar behaviors and untick \"Automatically hide the taskbar\""));
         assert!(by_hand(true).contains("and tick"));
@@ -839,11 +894,8 @@ mod tests {
         record(&places[0], 2).unwrap();
         assert_eq!(fs::read_to_string(&places[0].path).unwrap(), "2\n");
         assert_eq!(hide_plan(&find(&places)), HidePlan::Recorded);
-        assert_eq!(
-            restore_plan(&find(&places), true),
-            RestorePlan::Restore { original: Some(2), remove: vec![places[0].path.clone()], used: None }
-        );
-        let left: Vec<_> = fs::read_dir(dir.join("portable")).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(restore_plan(&find(&places)), RestorePlan::Restore { original: Some(2), remove: vec![places[0].path.clone()] });
+        let left: Vec<_> = fs::read_dir(dir.join("installed")).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(left, [STATE_FILE], "no temporary file");
         // A record that cannot be written: nothing is recorded, so the setting is left alone.
         fs::remove_file(&places[0].path).unwrap();
@@ -866,87 +918,156 @@ mod tests {
             assert_eq!(found.len(), 1);
             assert_eq!(found[0].record, Record::NotUnderstood, "{bad:?}");
             assert_eq!(hide_plan(&found), HidePlan::LeaveAlone, "{bad:?}");
-            assert_eq!(restore_plan(&found, true), RestorePlan::Restore { original: None, remove: vec![places[0].path.clone()], used: None });
+            assert_eq!(restore_plan(&found), RestorePlan::Restore { original: None, remove: vec![places[0].path.clone()] });
         }
         fs::remove_dir_all(dir).unwrap();
     }
 
-    /// The installed copy's record is seen by a portable copy (and only read), so neither loses
-    /// the other's original; the oldest record is the original.
+    /// Sets a file's time back by `secs` seconds.
+    fn age(path: &Path, secs: u64) {
+        let f = fs::File::options().write(true).open(path).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(secs)).unwrap();
+    }
+
+    /// The record's one per-user place (2026-12-06): written once, by whichever copy hides; found
+    /// by the installed copy and by a portable one alike; still there when the portable copy's
+    /// folder is gone. Before, a portable copy wrote it into its own folder, and a folder that went
+    /// away (a zip program's temporary folder) took it along: the next start then found auto-hide
+    /// on with no record and kept it as the person's own setting.
     #[test]
-    fn two_copies_keep_each_others_record() {
-        let (dir, places) = scratch("two");
-        // The installed copy ended hard with auto-hide switched on: its record says off (0).
-        fs::write(&places[1].path, "0\n").unwrap();
-        let found = find(&places);
-        assert_eq!(hide_plan(&found), HidePlan::Recorded, "the portable copy records nothing new");
-        let used = Some(used_note(&found[0]));
-        assert_eq!(
-            restore_plan(&found, true),
-            RestorePlan::Restore { original: Some(0), remove: vec![], used: used.clone() },
-            "and removes nothing of the other's"
-        );
-        // Its own record cut short: the installed copy's original still counts.
-        fs::write(&places[0].path, "").unwrap();
-        let found = find(&places);
-        assert_eq!(hide_plan(&found), HidePlan::Recorded);
-        assert_eq!(restore_plan(&found, true), RestorePlan::Restore { original: Some(0), remove: vec![places[0].path.clone()], used });
-        // Two understood records (written by older builds): the older one is the original.
-        fs::write(&places[0].path, "1\n").unwrap();
-        let old = fs::File::options().write(true).open(&places[1].path).unwrap();
-        old.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600)).unwrap();
-        drop(old);
-        assert_eq!(known_original(&find(&places)), Some(0));
-        assert_eq!(fs::read_to_string(&places[1].path).unwrap(), "0\n", "the other's record is only read");
+    fn the_record_has_one_place_for_every_copy() {
+        let (dir, _) = scratch("one-place");
+        let (installed, portable) = (dir.join("installed"), dir.join("portable"));
+        let as_installed = places_for(&Home::Installed, Some(&installed), &installed);
+        let as_portable = places_for(&Home::Portable(portable.clone()), Some(&portable), &installed);
+        assert_eq!(as_installed.list[0], Place { path: installed.join(STATE_FILE), shared: true });
+        assert_eq!(as_portable.list[0], as_installed.list[0], "the same place for both copies");
+        // The portable copy hides: the record goes into the per-user place, nothing beside it.
+        let taskbar = Fake::new(0);
+        assert!(hide_with(&taskbar, &as_portable));
+        assert_eq!(fs::read_to_string(installed.join(STATE_FILE)).unwrap(), "0\n");
+        assert!(!portable.join(STATE_FILE).exists());
+        assert_eq!(taskbar.state(), ABS_AUTOHIDE);
+        // Written once: a second hide (the tick, Explorer restarted) keeps it as it is.
+        age(&installed.join(STATE_FILE), 600);
+        let written = fs::metadata(installed.join(STATE_FILE)).unwrap().modified().unwrap();
+        assert!(hide_with(&taskbar, &as_portable));
+        assert_eq!(fs::metadata(installed.join(STATE_FILE)).unwrap().modified().unwrap(), written, "not written again");
+        assert_eq!(fs::read_to_string(installed.join(STATE_FILE)).unwrap(), "0\n", "never today's auto-hide");
+        // The portable copy ended hard and its folder went away: the installed copy's restore (or
+        // its --restore, or the next start of any copy) still finds the record.
+        fs::remove_dir_all(&portable).unwrap();
+        assert_eq!(restore_with(&taskbar, &as_installed), Restored::PutBack);
+        assert_eq!(taskbar.state(), 0);
+        assert!(!installed.join(STATE_FILE).exists(), "spent, so removed");
+        // And the other way: the installed copy's record is found and removed by a portable copy.
+        fs::create_dir_all(&portable).unwrap();
+        let taskbar = Fake::new(0);
+        assert!(hide_with(&taskbar, &as_installed));
+        assert_eq!(restore_with(&taskbar, &as_portable), Restored::PutBack);
+        assert!(!installed.join(STATE_FILE).exists());
+        // A PC where Bevel95 was never installed: the per-user folder is made for the record.
+        fs::remove_dir_all(&installed).unwrap();
+        assert!(hide_with(&Fake::new(0), &as_portable));
+        assert_eq!(fs::read_to_string(installed.join(STATE_FILE)).unwrap(), "0\n");
         fs::remove_dir_all(dir).unwrap();
     }
 
-    /// The installed copy's record decides once for a portable copy (the second safety review of
-    /// 2026-11-18, B2): once the portable copy has restored from it (and noted it), it no longer
-    /// counts, so the next portable run records the state the person has now and puts that back;
-    /// a record the installed copy writes later counts again. Before, the old record was used at
-    /// the end of every portable run, switching off an auto-hide the person had switched on since.
+    /// A record an older portable copy (0.1.13 and before) left in its own folder is still
+    /// honoured: the oldest understood record is the original; the next hide copies it into the
+    /// per-user place, so the folder can no longer take it along; a restore removes both.
     #[test]
-    fn the_installed_copys_record_decides_once_for_a_portable_copy() {
-        let (dir, places) = scratch("once");
-        let note = places[0].path.with_file_name(USED_NOTE);
-        // The installed copy ended hard: its record says auto-hide was off (0).
-        fs::write(&places[1].path, "0\n").unwrap();
-        let old = fs::File::options().write(true).open(&places[1].path).unwrap();
-        old.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(7200)).unwrap();
-        drop(old);
-        // The first portable run: hides by it, restores from it, notes it.
-        let found = counted(find(&places), None);
-        assert_eq!(hide_plan(&found), HidePlan::Recorded);
-        let RestorePlan::Restore { original: Some(0), used: Some(used), .. } = restore_plan(&found, true) else { panic!("restores 0") };
-        fs::write(&note, &used).unwrap();
-        // The person switches auto-hide on. The next portable run: the old record no longer
-        // counts, so it records the state now (in its own place) and restores that.
-        let note_text = fs::read_to_string(&note).unwrap();
-        let found = counted(find(&places), Some(&note_text));
-        assert!(found.is_empty(), "the used record no longer counts");
-        assert_eq!(hide_plan(&found), HidePlan::Record);
-        assert_eq!(restore_plan(&found, true), RestorePlan::Nothing);
-        assert_eq!(fs::read_to_string(&places[1].path).unwrap(), "0\n", "the installed copy's record is only read");
-        record(&places[0], ABS_AUTOHIDE).unwrap();
-        let found = counted(find(&places), Some(&note_text));
-        assert_eq!(restore_plan(&found, true), RestorePlan::Restore { original: Some(ABS_AUTOHIDE), remove: vec![places[0].path.clone()], used: None });
+    fn an_old_record_in_a_copys_folder_is_still_honoured() {
+        let (dir, places) = scratch("old");
+        let [shared, old] = places.clone();
+        let run = run_of(&places, None);
+        // The old portable copy ended hard with auto-hide switched on: its record says off (0).
+        fs::write(&old.path, "0\n").unwrap();
+        let found = find_counted(&run);
+        assert_eq!(hide_plan(&found), HidePlan::Recorded, "nothing new is recorded");
+        let taskbar = Fake::new(ABS_AUTOHIDE);
+        assert!(hide_with(&taskbar, &run));
+        assert_eq!(fs::read_to_string(&shared.path).unwrap(), "0\n", "now in the per-user place too");
+        assert!(taskbar.told.borrow().is_empty(), "auto-hide on already");
+        // Its folder goes now: the per-user record is enough.
+        fs::remove_file(&old.path).unwrap();
+        assert_eq!(restore_with(&taskbar, &run_of(&places[..1], None)), Restored::PutBack);
+        assert_eq!(taskbar.state(), 0);
+        // Both there, the per-user one younger (another value): the oldest is the original, and a
+        // restore removes both.
+        fs::write(&old.path, "0\n").unwrap();
+        age(&old.path, 3600);
+        fs::write(&shared.path, "1\n").unwrap();
+        assert_eq!(known_original(&find_counted(&run)), Some(0));
+        assert_eq!(restore_plan(&find_counted(&run)), RestorePlan::Restore { original: Some(0), remove: vec![shared.path.clone(), old.path.clone()] });
+        let taskbar = Fake::new(ABS_AUTOHIDE);
+        assert!(hide_with(&taskbar, &run), "the per-user place is made to hold the original");
+        assert_eq!(fs::read_to_string(&shared.path).unwrap(), "0\n");
+        assert_eq!(restore_with(&taskbar, &run), Restored::PutBack);
+        assert!(!shared.path.exists() && !old.path.exists());
+        // An old record cut short beside the copy, an understood per-user one: that one counts.
+        fs::write(&old.path, "").unwrap();
+        fs::write(&shared.path, "2\n").unwrap();
+        assert_eq!(hide_plan(&find_counted(&run)), HidePlan::Recorded);
+        assert_eq!(known_original(&find_counted(&run)), Some(2));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The note an older portable copy kept of the installed copy's record it had used (the second
+    /// safety review of 2026-11-18, B2) is still read: that record does not count for that copy
+    /// (so it is neither used nor removed by it); a record written later counts again. No note is
+    /// written any more (every copy removes the record it restored from).
+    #[test]
+    fn an_old_note_of_a_used_record_is_still_read() {
+        let (dir, places) = scratch("note");
+        let [shared, old] = places.clone();
+        let note = old.path.with_file_name(USED_NOTE);
+        fs::write(&shared.path, "0\n").unwrap();
+        age(&shared.path, 7200);
+        let noted = used_note(&find(std::slice::from_ref(&shared))[0]);
+        fs::write(&note, &noted).unwrap();
+        let run = run_of(&places, Some(note.clone()));
+        assert!(find_counted(&run).is_empty(), "the used record no longer counts for this copy");
+        let taskbar = Fake::new(ABS_AUTOHIDE);
+        assert_eq!(restore_with(&taskbar, &run), Restored::Nothing);
+        assert!(shared.path.exists(), "left for the installed copy, as before");
+        // A record written later (another time) counts again.
+        fs::write(&shared.path, "0\n").unwrap();
+        assert_eq!(find_counted(&run).len(), 1);
+        assert_eq!(restore_with(&taskbar, &run), Restored::PutBack);
+        assert_eq!(fs::read_to_string(&note).unwrap(), noted, "the note is never written again");
+        // Without a folder of its own (the installed copy) no note is read.
+        let installed_run = places_for(&Home::Installed, None, &dir.join("installed"));
+        assert_eq!(installed_run.note, None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Part 3 of the 2026-12-06 job: a start that finds Windows' taskbar set to hide itself with no
+    /// record keeps that as the person's own setting (no question, no change), and notes it once in
+    /// the per-user `SEEN_FILE`.
+    #[test]
+    fn auto_hide_on_with_no_record_is_kept_and_noted_once() {
+        let (dir, places) = scratch("seen");
+        let run = run_of(&places[..1], None);
+        let seen = places[0].path.with_file_name(SEEN_FILE);
+        let taskbar = Fake::new(ABS_AUTOHIDE | 2);
+        assert!(hide_with(&taskbar, &run));
+        assert_eq!(fs::read_to_string(&places[0].path).unwrap(), format!("{}\n", ABS_AUTOHIDE | 2), "kept as the person's own");
+        assert!(taskbar.told.borrow().is_empty(), "nothing changed");
+        let line = fs::read_to_string(&seen).unwrap();
+        assert!(line.contains("set to hide itself (auto-hide) when Bevel95 started, with no record") && line.ends_with("\r\n"), "{line}");
+        assert_eq!(line.lines().count(), 1);
+        // Once only: the next such start leaves the line as it is.
         fs::remove_file(&places[0].path).unwrap();
-        // The installed copy writes a new record later (another time): it counts again.
-        fs::write(&places[1].path, "0\n").unwrap();
-        let fresh = fs::File::options().write(true).open(&places[1].path).unwrap();
-        fresh.set_modified(std::time::SystemTime::now()).unwrap();
-        drop(fresh);
-        let found = counted(find(&places), Some(&note_text));
-        assert_eq!(found.len(), 1, "a later record counts again");
-        assert_eq!(hide_plan(&found), HidePlan::Recorded);
-        // The same time but another content counts too (not the record that was used).
-        let old = fs::File::options().write(true).open(&places[1].path).unwrap();
-        old.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(7200)).unwrap();
-        drop(old);
-        let found_now = find(&places);
-        let note_of_other = format!("{}\n2\n", used_note(&found_now[0]).lines().next().unwrap());
-        assert_eq!(counted(found_now, Some(&note_of_other)).len(), 1);
+        fs::write(&seen, "the first one\r\n").unwrap();
+        assert!(hide_with(&Fake::new(ABS_AUTOHIDE), &run));
+        assert_eq!(fs::read_to_string(&seen).unwrap(), "the first one\r\n");
+        // Auto-hide off at the start: nothing noted.
+        fs::remove_file(&places[0].path).unwrap();
+        fs::remove_file(&seen).unwrap();
+        assert!(hide_with(&Fake::new(0), &run));
+        assert!(!seen.exists());
+        assert!(seen_line("2026-12-06 10:00").starts_with("2026-12-06 10:00: Windows' taskbar was set to hide itself"));
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1050,58 +1171,46 @@ mod tests {
 
     /// What `--restore` (and every restore) does with the record, for each state of the data
     /// folder (the fifth safety review of 2026-11-18, A1: a `--restore` that could not know its
-    /// folder only asked a running bar to close). Known: its own place written and removed, the
-    /// installed copy's only read. Not known: both places where a record of this copy can be are
-    /// read, the setting is put back by the same rules (the oldest understood original, or
-    /// auto-hide off), and what was used is retired (the sixth review of 2026-11-18, B1: it was
-    /// kept, so a later run took it for a live original and switched the person's auto-hide back):
-    /// the record beside the program removed, the installed copy's noted beside the program.
+    /// folder only asked a running bar to close). Every run: the per-user place first, written by
+    /// `hide` only when the data folder is known; a copy with a folder of its own (portable, or the
+    /// folder beside the program while it is not known) also reads its old place there. A restore
+    /// puts the setting back by the same rules (the oldest understood original, or auto-hide off)
+    /// and removes what it used (the sixth review of 2026-11-18, B1: a kept record decided again
+    /// later, over a setting the person had made since).
     #[test]
     fn a_restore_puts_the_setting_back_whatever_is_known_of_the_data_folder() {
         let (dir, _) = scratch("states");
         let (copy, installed) = (dir.join("portable"), dir.join("installed"));
         let record = |folder: &Path| folder.join(STATE_FILE);
-        // The installed copy: one place, its own.
+        let shared = Place { path: record(&installed), shared: true };
+        let old = Place { path: record(&copy), shared: false };
+        // The installed copy: the per-user place only.
         let p = places_for(&Home::Installed, Some(&copy), &installed);
-        assert_eq!(p.list, [Place { path: record(&installed), own: true }]);
-        assert!(p.writes && p.known);
-        // A portable copy: its own place, and the installed one only read.
+        assert_eq!((p.list.clone(), p.known, p.note.clone()), (vec![shared.clone()], true, None));
+        // A portable copy: the per-user place, then its old place (read, removed by a restore).
         let p = places_for(&Home::Portable(copy.clone()), Some(&copy), &installed);
-        assert_eq!(p.list, [Place { path: record(&copy), own: true }, Place { path: record(&installed), own: false }]);
-        assert!(p.writes && p.known);
-        // Not known: beside the program and in the installed folder; nothing is recorded (`hide`),
-        // and what a restore used is retired.
+        assert_eq!((p.list.clone(), p.known), (vec![shared.clone(), old.clone()], true));
+        assert_eq!(p.note, Some(copy.join(USED_NOTE)));
+        // Not known: the same two places; nothing is recorded (`hide`), what a restore used goes.
         let p = places_for(&Home::NotKnown, Some(&copy), &installed);
-        assert_eq!(p.list, [Place { path: record(&copy), own: true }, Place { path: record(&installed), own: false }]);
-        assert!(p.writes && !p.known);
-        assert_eq!(restore_plan(&find(&p.list), p.writes), RestorePlan::Nothing, "no record: nothing to put back");
+        assert_eq!((p.list.clone(), p.known), (vec![shared.clone(), old.clone()], false));
+        assert_eq!(restore_plan(&find_counted(&p)), RestorePlan::Nothing, "no record: nothing to put back");
         fs::write(record(&copy), "0\n").unwrap();
-        assert_eq!(
-            restore_plan(&find(&p.list), p.writes),
-            RestorePlan::Restore { original: Some(0), remove: vec![record(&copy)], used: None },
-            "the record beside the program is used, and removed"
-        );
+        assert_eq!(restore_plan(&find_counted(&p)), RestorePlan::Restore { original: Some(0), remove: vec![record(&copy)] });
         fs::remove_file(record(&copy)).unwrap();
         fs::write(record(&installed), "1\n").unwrap();
-        let found = find(&p.list);
-        let note = used_note(&found[0]);
-        assert_eq!(
-            restore_plan(&found, p.writes),
-            RestorePlan::Restore { original: Some(1), remove: vec![], used: Some(note.clone()) },
-            "the installed copy's record is noted as used, beside the program"
-        );
-        assert!(counted(find(&p.list), Some(&note)).is_empty(), "noted, it no longer counts for this copy");
+        assert_eq!(restore_plan(&find_counted(&p)), RestorePlan::Restore { original: Some(1), remove: vec![record(&installed)] });
         fs::write(record(&copy), "").unwrap();
         fs::write(record(&installed), "").unwrap();
-        let RestorePlan::Restore { original: None, remove, used: Some(_) } = restore_plan(&find(&p.list), p.writes) else {
-            panic!("records that cannot be understood: auto-hide off, retired")
-        };
-        assert_eq!(remove, [record(&copy)]);
-        // Not known and no program folder (current_exe failed): the installed folder, only read,
-        // nothing retired (there is no place beside the program).
+        assert_eq!(
+            restore_plan(&find_counted(&p)),
+            RestorePlan::Restore { original: None, remove: vec![record(&installed), record(&copy)] },
+            "records that cannot be understood: auto-hide off, both removed"
+        );
+        // A not-known `hide` writes nothing (`hide` returns before `hide_with`).
+        // Not known and no program folder (current_exe failed): the per-user place only.
         let p = places_for(&Home::NotKnown, None, &installed);
-        assert_eq!((p.list.clone(), p.writes, p.known), (vec![Place { path: record(&installed), own: true }], false, false));
-        assert_eq!(restore_plan(&find(&p.list), p.writes), RestorePlan::Restore { original: None, remove: vec![], used: None });
+        assert_eq!((p.list.clone(), p.known, p.note.clone()), (vec![shared], false, None));
         fs::remove_dir_all(dir).unwrap();
     }
 

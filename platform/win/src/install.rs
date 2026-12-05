@@ -139,7 +139,7 @@ const LEGACY_FILES: &str = include_str!("../../../tools/legacy-files.txt");
 /// The files Bevel95 and its programs write into the data folder, which Remove deletes (and
 /// with them gone, the folder itself goes; files the owner put there stay, and so does it).
 /// docs/files.md lists the same.
-const DATA_FILES: [&str; 28] = [
+const DATA_FILES: [&str; 29] = [
     "settings.txt",
     // Which notification icons show (GitHub issue 13, `bevel_core::tray_choice::FILE`).
     "notification-icons.txt",
@@ -170,6 +170,9 @@ const DATA_FILES: [&str; 28] = [
     "run-history.txt",
     "windows-taskbar-state.txt",
     "windows-taskbar-used.txt",
+    // The per-user note that a start once found Windows' taskbar hiding itself with no record
+    // (`explorer::SEEN_FILE`, 2026-12-06).
+    "windows-taskbar-seen.txt",
 ];
 
 /// The Bevel95 Setup window.

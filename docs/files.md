@@ -1,6 +1,8 @@
 # Files Bevel95 uses
 
-All in `%LOCALAPPDATA%\Bevel95` (a portable copy keeps them next to its `bevel95.exe`). Remove
+All in `%LOCALAPPDATA%\Bevel95` (a portable copy keeps them next to its `bevel95.exe`, except
+`windows-taskbar-state.txt` and `windows-taskbar-seen.txt`, which belong to your Windows and not to
+one copy). Remove
 (Windows' list of installed apps, or `bevel95.exe --setup`; installed copy only; a portable copy is never touched by it) deletes every one of them,
 and asks first about two folders, each kept unless you answer Yes: `Web data` (the web browser's
 data: sites you are signed in to) and `Mail` (Outlook Express's play mailbox). It also takes away
@@ -83,6 +85,15 @@ so does the folder then.
 - `bevel95.log` and `bevel95.old.log`: the log, the first thing to attach when you report a
   problem (it holds no window titles or file names, only what Bevel95 itself did).
 - `windows-taskbar-state.txt`: exists only while Bevel95 runs; it remembers how Windows' taskbar
-  was, so it can always be put back.
-- `windows-taskbar-used.txt`: only in a portable copy's folder; it notes that the copy has put
-  Windows' taskbar back from the installed copy's record once, so that old record is not used again.
+  was, so it can always be put back. It belongs to your Windows, not to one copy: every copy,
+  portable ones too, keeps it in `%LOCALAPPDATA%\Bevel95` (since the release after 0.1.13; that
+  folder is made for it if needed), so it is never lost with a portable folder. A portable copy of 0.1.13 or before
+  kept it in its own folder; such a file is still read there, and goes once the taskbar is back.
+- `windows-taskbar-seen.txt`: only in `%LOCALAPPDATA%\Bevel95`, one line, written once: the first
+  time Bevel95 started and found Windows' taskbar already set to hide itself (with no record of
+  Bevel95's), it kept that as your own setting and noted it here. If your taskbar keeps hiding
+  itself after you exit Bevel95, untick "Automatically hide the taskbar" in Settings >
+  Personalization > Taskbar > Taskbar behaviors.
+- `windows-taskbar-used.txt`: only in the folder of a portable copy of 0.1.13 or before (no longer
+  written); it notes that the copy had put Windows' taskbar back from the installed copy's record
+  once, so that old record is not used again by that copy.
