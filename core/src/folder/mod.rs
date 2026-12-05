@@ -21,6 +21,7 @@
 
 pub mod address;
 pub mod art;
+pub mod bin;
 pub mod explorer;
 pub mod explorer_art;
 pub mod history;
@@ -903,10 +904,18 @@ impl FolderWindow {
     pub fn set_web_place(&mut self, kind: web::Kind, art: Option<Icon>, guard: Option<web::Guard>, files_shown: bool, space: Option<Space>) {
         self.web.kind = kind;
         self.web.art = art;
+        self.web.art_full = None;
         self.web.guard = guard;
         self.web.files_shown = files_shown;
         self.web.space = space;
         self.fit();
+    }
+
+    /// The Recycle Bin's two pictures for its page: empty (`set_web_place`'s) and full; the page
+    /// then shows the one that fits the items the window holds, as they come and go.
+    pub fn set_web_bin_art(&mut self, empty: Option<Icon>, full: Option<Icon>) {
+        self.web.art = empty;
+        self.web.art_full = full;
     }
 
     /// Switches the web view on or off for this window.
@@ -1909,6 +1918,19 @@ impl FolderWindow {
         Rect::new(f + 2, f + 1, 16, 16)
     }
 
+    /// Whether an item's size counts in the status bar's sum: a file's; a folder's only in 2000's
+    /// Recycle Bin, whose status bar counted a deleted folder's size (`win2000-truecolor-recycle-
+    /// details-*`: "12.0 KB" for 5 items with Sub folder's 4 KB in it), as its panel's Total Size
+    /// did; 98's status bar left folders out while its panel counted them (21,024 bytes beside
+    /// 4.53KB for the same 3 items: the review of 2026-12-06, finding 8, checked on the captures).
+    pub fn sized(&self, i: &Item) -> bool {
+        if self.bin {
+            !i.folder || self.era == Era::Win2000
+        } else {
+            !i.folder && !matches!(i.picture, Picture::Art(_))
+        }
+    }
+
     /// The status bar's words now: what is shown or selected and how much (Windows 95's).
     pub fn status(&self) -> Status {
         let selection = self.view.selection();
@@ -1939,10 +1961,10 @@ impl FolderWindow {
             && let Some(space) = self.spaces.get(&one.id)
         {
             status::free_space(space.free, space.capacity)
-        } else if items.iter().any(|i| !i.folder && !matches!(i.picture, Picture::Art(_))) {
+        } else if items.iter().any(|i| self.sized(i)) {
             // The files' sizes, folders among them counting nothing (`*-view-v1-details-inactive`:
-            // two files and a folder, 40.9KB).
-            status::size_in(self.era, items.iter().filter(|i| !i.folder && !matches!(i.picture, Picture::Art(_))).map(|i| i.size).sum())
+            // two files and a folder, 40.9KB); in 2000's Recycle Bin its folders too (`sized`).
+            status::size_in(self.era, items.iter().filter(|i| self.sized(i)).map(|i| i.size).sum())
         } else {
             String::new()
         };
@@ -2005,7 +2027,12 @@ impl FolderWindow {
         let area = self.web_area();
         if let Some((p, laid)) = self.web_laid() {
             let mut panel = Framebuffer::new(p.w, p.h, 0);
-            web::paint(&mut panel, theme, fonts, &laid, self.web.art.as_ref(), self.web.scroll, self.link_hot);
+            // The Recycle Bin's picture full or empty as the window holds items now.
+            let art = match &self.web.art_full {
+                Some(full) if self.bin && !self.view.items.is_empty() => Some(full),
+                _ => self.web.art.as_ref(),
+            };
+            web::paint(&mut panel, theme, fonts, &laid, art, self.web.scroll, self.link_hot);
             fb.blit(&panel, p.x, p.y);
             if let Some((bar, total)) = self.web_bar() {
                 track(fb, theme, bar);

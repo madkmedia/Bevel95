@@ -1046,6 +1046,40 @@ fn restore(was: &[String], from: u64, until: u64) {
     }
 }
 
+/// Whether none of a Delete step's items (`was`, deleted between `from` and `until`) is among the
+/// Recycle Bin's records now (`records`: each item's original path and time deleted).
+fn delete_gone(was: &[String], from: u64, until: u64, records: &[(String, u64)]) -> bool {
+    !records.iter().any(|(orig, at)| wanted(orig, *at, was, from, until, &[]))
+}
+
+/// After the Recycle Bin's window restored items, deleted them for good or emptied it (the review
+/// of 2026-12-06, finding 9): when Undo's last step is a Delete none of whose items is in the
+/// Recycle Bin any more, the list is emptied, exactly as Undo itself does when it finds none of
+/// them (so Edit no longer offers "Undo Delete" for what cannot come back). Nothing is added and
+/// nothing older comes into reach: the list's rule (only what can be proven) is unchanged. A list
+/// whose last step changed meanwhile is left. On a file job's thread.
+pub fn after_bin_change() {
+    let path = file();
+    let Some(step @ Step::Delete(..)) = last() else { return };
+    let Step::Delete(was, from, until) = &step else { return };
+    let Some(items) = crate::recycle::read() else { return };
+    let records: Vec<(String, u64)> = items.iter().filter_map(|i| record_of(i.parsing_name())).collect();
+    if !delete_gone(was, *from, *until, &records) {
+        return;
+    }
+    let (emptied, _) = change_with(&path, write, true, |list| {
+        if list.last() == Some(&step) {
+            list.steps.clear();
+            (true, true)
+        } else {
+            (false, false)
+        }
+    });
+    if emptied == Some(true) {
+        log("undo: the last Delete's items are no longer in the Recycle Bin (restored or deleted from its window); the list was emptied");
+    }
+}
+
 /// The record beside a Recycle Bin item ("...\$Rxxxx.ext" has "...\$Ixxxx.ext"), read only.
 fn record_of(item: &str) -> Option<(String, u64)> {
     let p = Path::new(item);
@@ -1059,6 +1093,16 @@ fn record_of(item: &str) -> Option<(String, u64)> {
 pub(crate) mod tests {
     use super::*;
     use bevel_core::drag::Moved;
+
+    /// A Delete step is gone only when none of its items, from its own time, is in the Recycle Bin.
+    #[test]
+    fn a_delete_whose_items_left_the_bin_is_told() {
+        let was = vec!["C:\\a\\x.txt".to_string(), "C:\\a\\y.txt".to_string()];
+        assert!(delete_gone(&was, 100, 110, &[]));
+        assert!(!delete_gone(&was, 100, 110, &[("C:\\A\\Y.TXT".into(), 105)]), "one still there: Undo can restore it");
+        assert!(delete_gone(&was, 100, 110, &[("C:\\a\\y.txt".into(), 500)]), "the same path deleted again later is not its item");
+        assert!(delete_gone(&was, 100, 110, &[("C:\\a\\z.txt".into(), 105)]));
+    }
 
     #[test]
     fn recycle_bin_records_give_the_path_and_the_time() {

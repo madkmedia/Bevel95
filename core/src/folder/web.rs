@@ -130,6 +130,9 @@ pub struct Web {
     pub kind: Kind,
     /// The place's 32×32 picture.
     pub art: Option<Icon>,
+    /// The Recycle Bin's full picture beside `art` (its empty one): the page shows the one that
+    /// fits what the window holds now (the review of 2026-12-06, finding 7). None elsewhere.
+    pub art_full: Option<Icon>,
     pub fonts: Option<Arc<WebFonts>>,
     pub guard: Option<Guard>,
     /// "Show Files" was clicked (98 forgets it when the window leaves the folder; 2000 remembers).
@@ -565,7 +568,10 @@ fn flow_bin(era: Era, selected: &[Info], count: usize, empty: bool) -> Vec<Flow>
             out.extend([bold(one.name.clone()), Flow::Br, text(one.type_name.clone())]);
             out.extend([Flow::Br, Flow::Br, text("Original Location:"), Flow::Br, Flow::Text(one.origin.clone(), Style::Link(Link::Origin))]);
             out.extend([Flow::Br, Flow::Br, text("Date Deleted:"), Flow::Br, text(date_text(Era::Win98, one.modified))]);
-            let size = if one.size < 1000 { format!("Size: {}\u{a0}bytes", one.size) } else { format!("Size: {}", kb_text(Era::Win98, one.size)) };
+            // A deleted folder's size in KB as its Size column showed it (98's column and Properties
+            // gave a folder holding 9 bytes "16KB", its room on the disk: the notes), never
+            // "0 bytes" (the review of 2026-12-06, finding 8).
+            let size = if one.size < 1000 && one.what != What::Folder { format!("Size: {}\u{a0}bytes", one.size) } else { format!("Size: {}", kb_text(Era::Win98, one.size)) };
             out.extend([Flow::Br, Flow::Br, text(size)]);
             out.extend([Flow::Br, Flow::Br, link(Link::Restore), text(" this item back to its original location.")]);
         }

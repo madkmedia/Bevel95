@@ -263,7 +263,8 @@ fn bin_item(b: &recycle::BinItem, era: Era, kinds: &mut HashMap<(String, bool), 
 fn read_bin(era: Era, kinds: &mut HashMap<(String, bool), shell::Kind>) -> Option<Snapshot> {
     let bin = recycle::read()?;
     let origins = bin.iter().map(|b| (b.id.clone(), b.origin.clone())).collect();
-    let total_size = bin.iter().filter(|b| !b.folder).map(|b| b.size).sum();
+    // The status bar's sum: 2000's counted deleted folders, 98's did not (`FolderWindow::sized`).
+    let total_size = bin.iter().filter(|b| !b.folder || era == Era::Win2000).map(|b| b.size).sum();
     let items = bin.iter().map(|b| bin_item(b, era, kinds)).collect();
     Some(Snapshot { items, hidden: 0, total_size, spaces: HashMap::new(), free: None, attributes: HashMap::new(), origins })
 }
@@ -696,6 +697,9 @@ fn start_reader(id: usize, shows: Shows, era: Era, stop: Arc<AtomicBool>, hub: H
         let mut first_screen_told = false;
         let mut watch: Option<bevel_winkit::change_watch::ChangeWatch> = None;
         let mut watch_failed = false;
+        // The Recycle Bin: Windows' change notifications for it (`recycle::BinWatch`).
+        let mut bin_watch: Option<recycle::BinWatch> = None;
+        let mut bin_watch_failed = false;
         let mut pace = bevel_core::reread::Pace::default();
         let ms = || started.elapsed().as_millis() as u64;
         while !stop.load(Ordering::SeqCst) {
@@ -823,15 +827,24 @@ fn start_reader(id: usize, shows: Shows, era: Era, stop: Arc<AtomicBool>, hub: H
             pace.read_at(ms());
             // A folder Windows watches (a fixed drive's, while its window can be seen) is read
             // again when Windows says it changed, at most once a second (`bevel_core::reread`),
-            // else after `READ_BACKSTOP` (the audit of 2026-12-02, finding 8). Every other place
-            // (My Computer, the Desktop, a removable, optical or network drive, a watch that
-            // failed) by time: once a second while its window is in front, slower when it is not,
-            // slower still while it is minimized (the review of 2026-12-03, B1 and B2).
+            // else after `READ_BACKSTOP` (the audit of 2026-12-02, finding 8). The Recycle Bin the
+            // same way, by Windows' change notifications for it (the review of 2026-12-06, finding
+            // 10). Every other place (My Computer, the Desktop, a removable, optical or network
+            // drive, a watch that failed) by time: once a second while its window is in front,
+            // slower when it is not, slower still while it is minimized (the review of
+            // 2026-12-03, B1 and B2).
             while !stop.load(Ordering::SeqCst) {
                 let sight = sight(window);
                 if sight == Sight::Away {
                     // Minimized or hidden: nothing of the folder is held open.
                     watch = None;
+                    bin_watch = None;
+                } else if bin_watch.is_none() && !bin_watch_failed && shows == Shows::RecycleBin {
+                    bin_watch = recycle::BinWatch::new();
+                    if bin_watch.is_none() {
+                        log("folders: Windows gave no watch on the Recycle Bin; it is read by time");
+                        bin_watch_failed = true;
+                    }
                 } else if watch.is_none()
                     && !watch_failed
                     && let Shows::Folder(p) = &shows
@@ -850,7 +863,7 @@ fn start_reader(id: usize, shows: Shows, era: Era, stop: Arc<AtomicBool>, hub: H
                     }
                 }
                 let factor = (1 + items as u32 / 300).min(10);
-                let timed = match (watch.is_some(), sight) {
+                let timed = match (watch.is_some() || bin_watch.is_some(), sight) {
                     (true, _) => READ_BACKSTOP,
                     (false, Sight::Front) => READ_EVERY * factor,
                     (false, Sight::Shown) => READ_BEHIND * factor,
@@ -858,6 +871,15 @@ fn start_reader(id: usize, shows: Shows, era: Era, stop: Arc<AtomicBool>, hub: H
                 };
                 if pace.due(ms(), timed.as_millis() as u64) {
                     break;
+                }
+                if let Some(w) = bin_watch.as_mut() {
+                    // The thread sleeps until Windows says the Recycle Bin changed, waking only to
+                    // see whether its window is still seen and the reader still wanted (twice a
+                    // second; soon again while a change waits to be read).
+                    if w.wait(if pace.pending() { 50 } else { 500 }) {
+                        pace.changed_at(ms());
+                    }
+                    continue;
                 }
                 if pending.is_empty() {
                     std::thread::sleep(Duration::from_millis(50));
@@ -1541,6 +1563,12 @@ fn apply_web(h: &mut FolderHost, era: Era) {
     h.form.web.fonts = web_fonts(era);
     let (kind, art, space) = web_place(era, &h.shows, &h.facts);
     h.form.set_web_place(kind, art, guard_of(era, &h.shows), shown, space);
+    if h.shows == Shows::RecycleBin {
+        // Both of the Recycle Bin's pictures: the page shows the one that fits the items the
+        // window holds as they come and go (the review of 2026-12-06, finding 7).
+        let picture = |a| bevel_core::desktop_art::picture(era, a, false, 0);
+        h.form.set_web_bin_art(picture(Art::RecycleEmpty), picture(Art::RecycleFull));
+    }
     h.form.set_web(on && h.form.web.fonts.is_some());
 }
 
@@ -1621,13 +1649,57 @@ fn bin_restore(hwnd: HWND, ids: Vec<String>) {
     if ids.is_empty() {
         return;
     }
-    let _ = hwnd;
-    file_ops::on_thread("recycle bin restore", move || {
-        let outcome = recycle::restore(&ids);
-        if let recycle::Outcome::Gone { .. } = outcome {
-            log("Recycle Bin: Restore refused: an item was restored or deleted elsewhere meanwhile");
+    // Windows' own windows of the command (Confirm File Replace, errors) belong to this window.
+    let owner = hwnd as usize;
+    file_ops::on_thread_then(
+        "recycle bin restore",
+        move || {
+            let outcome = recycle::restore(&ids, owner);
+            bin_after(outcome);
+            outcome
+        },
+        move |outcome| bin_told(hwnd, outcome, bevel_core::folder::bin::Verb::Restore),
+    );
+}
+
+/// After a command on the Recycle Bin's items (on its file job's thread): Undo's last Delete is
+/// forgotten when none of its items is in the Recycle Bin any more (`undo::after_bin_change`).
+fn bin_after(outcome: recycle::Outcome) {
+    if !matches!(outcome, recycle::Outcome::Gone { .. } | recycle::Outcome::Nothing) {
+        bevel_winkit::undo::after_bin_change();
+    }
+}
+
+/// What a command on the Recycle Bin's items did, told in the window `hwnd` (back on its thread):
+/// a refusal because an item went meanwhile in the look's words, and the Recycle Bin read again (the
+/// review of 2026-12-06, finding 5); Windows' error in the look's words (finding 4); nothing for a
+/// cancel (the person chose it) or for what was done.
+fn bin_told(hwnd: HWND, outcome: recycle::Outcome, verb: bevel_core::folder::bin::Verb) {
+    use bevel_core::folder::bin;
+    use recycle::Outcome;
+    if !kit::windows::<FolderHost>().contains(&hwnd) {
+        return;
+    }
+    let Some(era) = the_look().map(|(e, _)| e) else { return };
+    let message = match outcome {
+        Outcome::Gone { asked, found } => {
+            log(&format!("Recycle Bin: {verb:?} refused: {} of {asked} item(s) went elsewhere meanwhile", asked - found));
+            kit::scope::<FolderHost, _>(hwnd, || restart_reader(hwnd));
+            Some(bin::gone_message(era, asked - found, verb))
         }
-    });
+        Outcome::Failed(hr) if hr < 0 => Some(match verb {
+            bin::Verb::Restore => bin::restore_failed(era, hr),
+            bin::Verb::Delete => bin::delete_failed(era, hr),
+        }),
+        Outcome::Cancelled { left } => {
+            log(&format!("Recycle Bin: {verb:?} stopped by the person; {left} item(s) stay"));
+            None
+        }
+        _ => None,
+    };
+    if let (Some((title, text)), Some(place)) = (message, confirm_place(hwnd)) {
+        confirm::show_message(place, &title, &text);
+    }
 }
 
 /// Delete in the Recycle Bin: the look's question (one item by its name, several by their
@@ -1654,29 +1726,73 @@ fn bin_delete(hwnd: HWND, by_keyboard: bool) {
         question,
         by_keyboard,
         Box::new(move || {
-            file_ops::on_thread("recycle bin delete", move || {
-                let outcome = recycle::delete_for_good(&ids);
-                if let recycle::Outcome::Gone { .. } = outcome {
-                    log("Recycle Bin: Delete refused: an item was restored or deleted elsewhere meanwhile");
-                }
-            });
+            let owner = hwnd as usize;
+            file_ops::on_thread_then(
+                "recycle bin delete",
+                move || {
+                    let outcome = recycle::delete_for_good(&ids, owner);
+                    bin_after(outcome);
+                    outcome
+                },
+                move |outcome| bin_told(hwnd, outcome, bevel_core::folder::bin::Verb::Delete),
+            );
         }),
     );
 }
 
 /// Empty Recycle Bin from the Recycle Bin's window: the look's question with what the window
-/// shows (one item by its name, several by their number), then Windows' own emptying
-/// (SHEmptyRecycleBin without its second question, a counted file job). This deletes every item
-/// of the Recycle Bin for good, those of every drive.
+/// shows (one item by its name, several by their number). At Yes the Recycle Bin is read again off
+/// the window's thread: only if it holds exactly what the question named is it emptied (Windows'
+/// own emptying, SHEmptyRecycleBin without its second question, a counted file job, its progress
+/// window owned by this window); if anything came, went or was replaced, nothing is emptied and
+/// the question is asked again with what it holds now (the review of 2026-12-06, finding 1). This
+/// deletes every item of the Recycle Bin for good, those of every drive.
 fn bin_empty(hwnd: HWND, by_keyboard: bool) {
+    let Some(items) = kit::with::<FolderHost, _>(|h| h.form.view.items.iter().map(|i| (i.id.clone(), i.name.clone())).collect::<Vec<_>>()) else { return };
+    ask_empty_of(hwnd, items, by_keyboard);
+}
+
+/// The question before emptying, naming `items` (their ids and names); Yes looks again.
+fn ask_empty_of(hwnd: HWND, items: Vec<(String, String)>, by_keyboard: bool) {
+    let Some(question) = bin_empty_question(&items) else { return };
     let Some(place) = confirm_place(hwnd) else { return };
-    let Some(items) = kit::with::<FolderHost, _>(|h| h.form.view.items.iter().map(|i| i.name.clone()).collect::<Vec<_>>()) else { return };
-    let question = match items.as_slice() {
-        [] => return,
-        [one] => bevel_core::delete_confirm::Question::EmptyOne(one.clone()),
-        many => bevel_core::delete_confirm::Question::EmptySeveral(many.len()),
-    };
-    confirm::ask_then(place, question, by_keyboard, Box::new(file_ops::empty_recycle_bin));
+    let asked: Vec<String> = items.into_iter().map(|(id, _)| id).collect();
+    confirm::ask_then(
+        place,
+        question,
+        by_keyboard,
+        Box::new(move || {
+            let owner = hwnd as usize;
+            file_ops::on_thread_then(
+                "recycle bin empty",
+                move || {
+                    let answer = recycle::empty_if_unchanged(&asked, owner);
+                    if matches!(answer, recycle::EmptyAnswer::Emptied(_)) {
+                        bevel_winkit::undo::after_bin_change();
+                    }
+                    answer
+                },
+                move |answer| {
+                    if let recycle::EmptyAnswer::Changed(now) = answer
+                        && kit::windows::<FolderHost>().contains(&hwnd)
+                    {
+                        kit::scope::<FolderHost, _>(hwnd, || restart_reader(hwnd));
+                        ask_empty_of(hwnd, now, false);
+                    }
+                },
+            );
+        }),
+    );
+}
+
+/// Empty Recycle Bin's question for what the Recycle Bin holds (ids and names): one item by its
+/// name, several by their number; nothing to ask when it is empty.
+fn bin_empty_question(items: &[(String, String)]) -> Option<bevel_core::delete_confirm::Question> {
+    match items {
+        [] => None,
+        [(_, one)] => Some(bevel_core::delete_confirm::Question::EmptyOne(one.clone())),
+        many => Some(bevel_core::delete_confirm::Question::EmptySeveral(many.len())),
+    }
 }
 
 /// A link of XP's task pane was clicked (`xp_tasks`; decisions.md, "XP folder windows", the task
@@ -1863,7 +1979,7 @@ fn bring_forward(shows: &Shows, exploring: bool) -> bool {
 /// first (`ask`), and the window opens as soon as that is known, or after `PATIENCE` with what is
 /// known without asking (its title then follows).
 fn open_window(shows: Shows, exploring: bool) {
-    if unlock_instead(&shows) {
+    if unlock_instead(&shows) || windows_bin_instead(&shows) {
         return;
     }
     if !bring_forward(&shows, exploring) {
@@ -2187,6 +2303,9 @@ fn xp_look(era: Era, look: &kit::Look) -> (Era, bool) {
 
 /// Makes the window of `shows` with what is known of its place.
 fn create_window(shows: Shows, exploring: bool, facts: Facts) -> Option<HWND> {
+    if windows_bin_instead(&shows) {
+        return None;
+    }
     let key = window_key(&shows, exploring);
     let (era, look) = the_look()?;
     let scale = look.scale;
@@ -2329,7 +2448,11 @@ fn navigate(hwnd: HWND, to: Option<Shows>, go: Go) {
         return;
     }
     let from_tree = FROM_TREE.with(Cell::get);
+    // The Recycle Bin under a style whose rule gives it to Windows: Windows' own window opens and
+    // this one stays where it was, its history untouched (`bin_ours`).
+    let mut to_windows_bin = false;
     let done = kit::with::<FolderHost, _>(|h| {
+        let before = (h.history.clone(), h.came);
         let place = match go {
             Go::New => {
                 let s = to?;
@@ -2359,6 +2482,11 @@ fn navigate(hwnd: HWND, to: Option<Shows>, go: Go) {
             }
         };
         let shows = Shows::of_place(&place);
+        if shows == Shows::RecycleBin && !bin_ours() {
+            (h.history, h.came) = before;
+            to_windows_bin = true;
+            return None;
+        }
         h.stop.store(true, Ordering::SeqCst);
         h.stop = Arc::new(AtomicBool::new(false));
         let id = NEXT_ID.with(|n| n.replace(n.get() + 1));
@@ -2401,6 +2529,10 @@ fn navigate(hwnd: HWND, to: Option<Shows>, go: Go) {
         Some((id, shows, h.stop.clone(), h.form.title.clone(), h.form.icon.clone(), h.form.exploring))
     })
     .flatten();
+    if to_windows_bin {
+        windows_bin_instead(&Shows::RecycleBin);
+        return;
+    }
     let Some((id, shows, stop, title, icon, exploring)) = done else { return };
     let key = window_key(&shows, exploring);
     WINDOWS.with(|w| {
@@ -2487,8 +2619,8 @@ fn node_shows(id: &str) -> Option<Shows> {
         DESKTOP => Some(Shows::Desktop),
         MY_COMPUTER => Some(Shows::MyComputer),
         "::my-documents" => shell::documents_folder().map(Shows::Folder),
-        // The Recycle Bin is Bevel95's own window in the classic looks (Windows' own under XP).
-        recycle::BIN_ID if !xp_now(Era::Win95) => Some(Shows::RecycleBin),
+        // The Recycle Bin: Bevel95's own window or Windows' own, as `bin_ours` decides where it opens.
+        recycle::BIN_ID => Some(Shows::RecycleBin),
         _ if id.starts_with("::") => None,
         _ => Some(Shows::Folder(PathBuf::from(id))),
     }
@@ -3691,6 +3823,26 @@ impl SmallIcon for Small {
     }
 }
 
+/// Whether Bevel95's own Recycle Bin window shows the Recycle Bin now: only under the classic bar
+/// style (`folder::bin::ours_under`). The one rule every way into the Recycle Bin goes through: a
+/// new window (start arguments, hand-overs, links, saved windows: `create_window`), a navigation
+/// (typed addresses, the tree, the address list, Back and Forward, the web view's links, a new
+/// tab: `navigate`), and a window open while the style changes (`look_changed`).
+fn bin_ours() -> bool {
+    the_look().is_some_and(|(_, look)| bevel_core::folder::bin::ours_under(look.theme.bar_style))
+}
+
+/// `shows` is the Recycle Bin while its rule gives it to Windows (the XP and 7 styles): Windows'
+/// own Recycle Bin window opens instead, and true (the review of 2026-12-06, finding 2).
+fn windows_bin_instead(shows: &Shows) -> bool {
+    if *shows != Shows::RecycleBin || bin_ours() {
+        return false;
+    }
+    log("folders: the Recycle Bin opens as Windows' own under this style");
+    shell_open("shell:RecycleBinFolder".into());
+    true
+}
+
 /// Whether the folder windows draw XP's window now (XP's bar style, the 2000 look's window).
 fn xp_now(_era: Era) -> bool {
     ERA_LOOK.with(|l| l.borrow().as_ref().is_some_and(|(_, look)| look.theme.bar_style == bevel_core::theme::BarStyle::Xp))
@@ -4013,6 +4165,36 @@ impl Hosted for FolderHost {
         if dropped_record {
             save();
         }
+        bin_style_changed();
+    }
+}
+
+/// The style changed to one whose Recycle Bin is Windows' own (`bin_ours`): every tab showing the
+/// Recycle Bin closes (a window with no other tab closes), and Windows' own Recycle Bin window
+/// opens once in place of those that were in front (the review of 2026-12-06, finding 2).
+fn bin_style_changed() {
+    if bin_ours() {
+        return;
+    }
+    let mut was_in_front = false;
+    for hwnd in kit::windows::<FolderHost>() {
+        let Some((front, behind)) = kit::scope::<FolderHost, _>(hwnd, || {
+            kit::with::<FolderHost, _>(|h| {
+                let front = (h.shows == Shows::RecycleBin).then_some(h.tab);
+                let behind: Vec<u64> = h.back.iter().filter(|s| s.shows == Shows::RecycleBin).map(|s| s.tab).collect();
+                (front, behind)
+            })
+        }) else {
+            continue;
+        };
+        for tab in behind.into_iter().chain(front) {
+            kit::scope::<FolderHost, _>(hwnd, || close_tab(hwnd, tab));
+        }
+        was_in_front |= front.is_some();
+    }
+    if was_in_front {
+        log("folders: the style's Recycle Bin is Windows' own: Bevel95's Recycle Bin window closed");
+        shell_open("shell:RecycleBinFolder".into());
     }
 }
 
@@ -4048,7 +4230,8 @@ fn place_of(t: &Target) -> Option<Shows> {
         ItemKind::Place if !t.id.starts_with("::") => shows_of(&t.id),
         ItemKind::System(bevel_core::desktop_icons::System::MyComputer) => Some(Shows::MyComputer),
         ItemKind::System(bevel_core::desktop_icons::System::MyDocuments) => shell::documents_folder().map(Shows::Folder),
-        ItemKind::System(bevel_core::desktop_icons::System::RecycleBin) if !xp_now(Era::Win95) => Some(Shows::RecycleBin),
+        // (Bevel95's own window or Windows' own: `bin_ours`, where it opens.)
+        ItemKind::System(bevel_core::desktop_icons::System::RecycleBin) => Some(Shows::RecycleBin),
         _ => None,
     }
 }
@@ -4204,8 +4387,9 @@ fn run(hwnd: HWND, command: Command, by_keyboard: bool) {
             Command::Shared(D::ItemProperties | D::Open) if !ids.is_empty() => {
                 // Windows' own Properties of each item (the shell's verb on it); the originals'
                 // double-click opened it too.
+                let owner = hwnd as usize;
                 file_ops::on_thread_not_files("recycle bin properties", move || {
-                    recycle::properties(&ids);
+                    recycle::properties(&ids, owner);
                 });
                 return;
             }
@@ -5252,13 +5436,9 @@ fn list_chosen(hwnd: HWND, i: usize) {
                 navigate(hwnd, Some(Shows::Folder(d)), Go::New);
             }
         }
-        // Bevel95's own Recycle Bin window in the classic looks; Windows' own under XP.
-        Some("::recycle-bin") if !xp_now(Era::Win95) => navigate(hwnd, Some(Shows::RecycleBin), Go::New),
-        Some("::recycle-bin") => open_target(Target {
-            id: "::recycle-bin".into(),
-            name: "Recycle Bin".into(),
-            kind: ItemKind::System(bevel_core::desktop_icons::System::RecycleBin),
-        }),
+        // Bevel95's own Recycle Bin window in the classic looks; Windows' own under XP and 7
+        // (`navigate` asks `bin_ours`).
+        Some("::recycle-bin") => navigate(hwnd, Some(Shows::RecycleBin), Go::New),
         Some(id) => {
             let era = the_look().map_or(Era::Win95, |(e, _)| e);
             if let Some(item) = read_my_computer(era, false).items.iter().find(|it| it.id == id) {
@@ -6524,6 +6704,33 @@ fn main() {
         DestroyWindow(hub);
     }
     log("folders: the last window closed; ended");
+}
+
+#[cfg(test)]
+mod bin_tests {
+    use super::*;
+
+    /// Every way of naming the Recycle Bin comes to the one place (`Shows::RecycleBin`), whose
+    /// window `create_window`, `navigate` and `look_changed` give to `bin_ours` alone; without a
+    /// look (none read yet) the rule says Windows' own.
+    #[test]
+    fn every_name_of_the_recycle_bin_reaches_the_one_rule() {
+        assert_eq!(named_place("::recycle-bin"), Some(Shows::RecycleBin));
+        assert_eq!(named_place("::{645FF040-5081-101B-9F08-00AA002F954E}"), Some(Shows::RecycleBin));
+        assert_eq!(node_shows("::recycle-bin"), Some(Shows::RecycleBin));
+        assert_eq!(Shows::of_place(&Shows::RecycleBin.place()), Shows::RecycleBin);
+        assert!(!bin_ours(), "no look read: not Bevel95's own");
+        assert!(!windows_bin_instead(&Shows::MyComputer));
+    }
+
+    /// Empty's question names what the Recycle Bin holds at the time it is asked (again).
+    #[test]
+    fn empty_asks_with_what_is_there() {
+        use bevel_core::delete_confirm::Question;
+        assert_eq!(bin_empty_question(&[]), None);
+        assert_eq!(bin_empty_question(&[("a".into(), "a.doc".into())]), Some(Question::EmptyOne("a.doc".into())));
+        assert_eq!(bin_empty_question(&[("a".into(), "a.doc".into()), ("b".into(), "b.doc".into())]), Some(Question::EmptySeveral(2)));
+    }
 }
 
 #[cfg(test)]

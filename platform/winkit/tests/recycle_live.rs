@@ -59,7 +59,7 @@ fn test_files_go_into_the_recycle_bin_and_come_out_by_their_identity() {
     let leftovers: Vec<String> = recycle::read().unwrap().iter().filter(|i| !ours(std::slice::from_ref(i), &a).is_empty() || !ours(std::slice::from_ref(i), &b).is_empty()).map(|i| i.id.clone()).collect();
     for id in leftovers {
         println!("an earlier run's test item removed");
-        assert!(matches!(recycle::delete_for_good(&[id]), Outcome::Done(_)));
+        assert!(matches!(recycle::delete_for_good(&[id], 0), Outcome::Done(_)));
     }
     std::fs::create_dir_all(&a).unwrap();
     std::fs::create_dir_all(&b).unwrap();
@@ -85,20 +85,44 @@ fn test_files_go_into_the_recycle_bin_and_come_out_by_their_identity() {
     println!("deleted time off by {off} s; type text {:?}", ia.type_text);
     assert!(off < 120, "Date Deleted is now in local time ({off} s off)");
 
-    // Restore the first by its id: back in its place.
-    assert!(matches!(recycle::restore(std::slice::from_ref(&ia.id)), Outcome::Done(_)));
+    // The id carries the Date Deleted; the same parsing name with another time is not the item.
+    assert_eq!(recycle::deleted_of(&ia.id), Some(ia.deleted));
+    let wrong_time = recycle::id_of(ia.parsing_name(), ia.deleted + 10_000_000);
+    assert!(matches!(recycle::restore(&[wrong_time], 0), Outcome::Gone { asked: 1, found: 0 }), "another time: refused");
+    assert!(!a.join("Bevel95 test same.txt").exists(), "nothing restored by the refused command");
+
+    // Restore the first by its id: back in its place, and reported done only now.
+    assert!(matches!(recycle::restore(std::slice::from_ref(&ia.id), 0), Outcome::Done(_)));
     assert!(a.join("Bevel95 test same.txt").exists(), "restored to its original place");
     assert!(!b.join("Bevel95 test same.txt").exists(), "the other stays in the Recycle Bin");
     // Again: it is gone from the Recycle Bin, so the command is refused and nothing happens.
-    assert!(matches!(recycle::restore(std::slice::from_ref(&ia.id)), Outcome::Gone { asked: 1, found: 0 }));
+    assert!(matches!(recycle::restore(std::slice::from_ref(&ia.id), 0), Outcome::Gone { asked: 1, found: 0 }));
     // A command naming one item gone and one there is refused whole.
-    assert!(matches!(recycle::delete_for_good(&[ia.id.clone(), ib.id.clone()]), Outcome::Gone { asked: 2, found: 1 }));
+    assert!(matches!(recycle::delete_for_good(&[ia.id.clone(), ib.id.clone()], 0), Outcome::Gone { asked: 2, found: 1 }));
     assert!(ours(&recycle::read().unwrap(), &b).len() == 1, "nothing was deleted by the refused command");
 
-    // Delete the second for good by its id: gone from the Recycle Bin, not back on the disk.
-    assert!(matches!(recycle::delete_for_good(std::slice::from_ref(&ib.id)), Outcome::Done(_)));
+    // Delete the second for good by its id: gone from the Recycle Bin, not back on the disk, and
+    // nothing of it left behind in what Windows reports of the whole Recycle Bin (its count and
+    // bytes before and after: one item and its 32 bytes fewer; the owner's own items may change
+    // meanwhile, so a difference is printed, never their names).
+    let before_q = recycle::query().expect("Windows reports the Recycle Bin");
+    assert!(matches!(recycle::delete_for_good(std::slice::from_ref(&ib.id), 0), Outcome::Done(_)));
+    let after_q = recycle::query().expect("Windows reports the Recycle Bin");
+    println!("delete for good of one 32-byte test item: Windows' count {} fewer, its bytes {} fewer", before_q.0 - after_q.0, before_q.1 - after_q.1);
+    assert_eq!(before_q.0 - after_q.0, 1, "exactly one item fewer: no record left behind");
     assert!(ours(&recycle::read().unwrap(), &b).is_empty(), "deleted for good");
     assert!(!b.join("Bevel95 test same.txt").exists());
+
+    // A deleted folder: what the shell gives as its size (98 showed its room on the disk).
+    let folder = a.join("Bevel95 test folder");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("inside.txt"), b"nine byte").unwrap();
+    to_bin(&folder);
+    let items = recycle::read().unwrap();
+    let f: Vec<&recycle::BinItem> = items.iter().filter(|i| i.origin.eq_ignore_ascii_case(&a.to_string_lossy()) && i.name == "Bevel95 test folder").collect();
+    assert_eq!(f.len(), 1, "the test folder is one item");
+    println!("a deleted folder holding 9 bytes: folder {}, size the shell gives {}", f[0].folder, f[0].size);
+    assert!(matches!(recycle::delete_for_good(&[f[0].id.clone()], 0), Outcome::Done(_)));
 
     // What Empty would remove is the whole list: our item, put in again, is among it.
     std::fs::write(b.join("Bevel95 test same.txt"), b"x").unwrap();
@@ -107,7 +131,7 @@ fn test_files_go_into_the_recycle_bin_and_come_out_by_their_identity() {
     let mine = ours(&would, &b);
     assert_eq!(mine.len(), 1, "the seam names the test item among what Empty would remove");
     let id = mine[0].id.clone();
-    assert!(matches!(recycle::delete_for_good(&[id]), Outcome::Done(_)), "and it is removed singly, never by Empty");
+    assert!(matches!(recycle::delete_for_good(&[id], 0), Outcome::Done(_)), "and it is removed singly, never by Empty");
 
     std::fs::remove_dir_all(&root).unwrap();
 }

@@ -665,6 +665,19 @@ impl UndoList {
     }
 }
 
+/// Whether `path` lies inside a drive's Recycle Bin folder (`X:\$Recycle.Bin\...`, and the older
+/// `RECYCLER`, `RECYCLED`): an item dragged out of Windows' own Recycle Bin window.
+pub fn in_recycle_bin(path: &str) -> bool {
+    let p = path.replace('/', "\\").to_ascii_lowercase();
+    let rest = p.strip_prefix(r"\\?\").unwrap_or(&p);
+    let b = rest.as_bytes();
+    if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\' {
+        return false;
+    }
+    let first = rest[3..].split('\\').next().unwrap_or("");
+    matches!(first, "$recycle.bin" | "recycler" | "recycled") && rest[3..].contains('\\')
+}
+
 /// The message when a step cannot be taken back (an item is gone or its old place is taken):
 /// (title, text). 98: "Error Renaming File" / "Cannot rename file:  File system error (1026)."
 /// (two spaces, as on the PC); 2000: "Error Renaming File or Folder" / "Cannot rename file:
@@ -754,6 +767,18 @@ const NO: PointerArt = PointerArt { rows: crate::art::rows("drag/no", Look::Win9
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn items_already_in_a_recycle_bin_are_told() {
+        assert!(in_recycle_bin(r"C:\$Recycle.Bin\S-1-5-21\$RAB12CD.txt"));
+        assert!(in_recycle_bin(r"d:\$RECYCLE.BIN\S-1\$R1"));
+        assert!(in_recycle_bin(r"\\?\C:\$Recycle.Bin\S-1\$R1"));
+        assert!(in_recycle_bin(r"E:\RECYCLER\S-1\Dc1.txt"));
+        assert!(!in_recycle_bin(r"C:\$Recycle.Bin"));
+        assert!(!in_recycle_bin(r"C:\Users\a\$Recycle.Bin\x.txt"));
+        assert!(!in_recycle_bin(r"C:\Users\a\Documents\notes.txt"));
+        assert!(!in_recycle_bin(r"\\server\share\$Recycle.Bin\x"));
+    }
 
     /// A live test's Undo takes back only a step of test items (the third safety review of
     /// 2026-11-18, C4): a move of a person's file into a test folder, or out of one, is not one.

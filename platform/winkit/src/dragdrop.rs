@@ -664,6 +664,11 @@ pub fn effect_for(era: Era, dest: &Dest, files: &[String], keys: Keys) -> Option
 /// source offers (`drag::narrow`); the Recycle Bin only for what may be moved. `None`: the "no"
 /// sign, and nothing is done.
 pub fn drop_effect(era: Era, dest: &Dest, over: &Over) -> Option<Effect> {
+    // Items already in a Recycle Bin (out of Windows' own Recycle Bin window) onto the Recycle
+    // Bin: the "no" sign, nothing done, and the source told nothing was moved.
+    if *dest == Dest::RecycleBin && over.files.iter().any(|f| drag::in_recycle_bin(f)) {
+        return None;
+    }
     drag::narrow(effect_for(era, dest, &over.files, over.keys), over.offers(), *dest == Dest::RecycleBin)
 }
 

@@ -133,6 +133,26 @@ pub fn on_thread(name: &str, job: impl FnOnce() + Send + 'static) -> bool {
     spawn_counted(name, running, job)
 }
 
+/// `on_thread`, and `then` gets the job's answer back on the calling (window's) thread once it is
+/// done (`off_thread::run`): what a file job did, to tell the person. Counted and marked as
+/// `on_thread`'s. False when nothing was started (logged; `then` is dropped).
+pub fn on_thread_then<T: Send + 'static>(name: &str, job: impl FnOnce() -> T + Send + 'static, then: impl FnOnce(T) + 'static) -> bool {
+    let Ok(running) = crate::jobs::Running::start_files() else {
+        log(&format!("{name} was not started: Setup is ending this program"));
+        return false;
+    };
+    crate::off_thread::run(
+        name,
+        move || {
+            let _running = running;
+            // SAFETY: COM for this thread.
+            unsafe { CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) };
+            job()
+        },
+        then,
+    )
+}
+
 /// Runs `job`, which is no file operation (Explore, Properties, Print, E-mail: it hands something to
 /// Windows or waits on the person), on a thread of its own with COM. Counted as `on_thread`'s, so
 /// the program does not end in the middle of it, but it puts up no mark (the review of 2026-12-03,
@@ -471,6 +491,14 @@ pub fn drop_files(paths: Vec<String>, dest: PathBuf, effect: Effect, done: impl 
 /// A drop on the Recycle Bin: the files go there (after the look's question in 98, which the
 /// caller asks), as Delete.
 pub fn drop_in_recycle_bin(paths: Vec<String>) {
+    // Items already in a Recycle Bin (dragged out of Windows' own Recycle Bin window) are never
+    // "sent" there again: Windows would delete them for good under a recycling question, and the
+    // Undo step could not work (the review of 2026-12-06, a point to verify; `drop_effect` already
+    // refuses such a drop).
+    if paths.iter().any(|p| bevel_core::drag::in_recycle_bin(p)) {
+        log("A drop on the Recycle Bin of items already in a Recycle Bin: nothing done");
+        return;
+    }
     delete_paths(paths.into_iter().map(PathBuf::from).collect(), true);
 }
 
