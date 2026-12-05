@@ -88,7 +88,105 @@ pub fn start(bar_pid: u32, bar_hwnd: HWND) -> Option<u32> {
         return None;
     }
     log(&format!("watchdog started (pid {code})"));
+    watch(code);
     Some(code)
+}
+
+// ---- A dead watchdog is replaced (2026-12-06) ----
+//
+// Ended alone (Task Manager, an antivirus, a crash), the watchdog left no one to give Windows'
+// taskbar back should the bar then be killed too. The bar now looks every few seconds and starts a
+// new one, as it started the first; a bounded number of times per run, so a watchdog that cannot
+// stay can never make the bar loop.
+
+/// The watchdog this bar started: its process handle (a process id can be reused), and its id
+/// for when Windows would not give a handle.
+static WATCHED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static WATCHED_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Holds the process `pid` as the watchdog to look after (the one held before is let go).
+fn watch(pid: u32) {
+    use std::sync::atomic::Ordering;
+    // SAFETY: a handle opened here and kept in `WATCHED`; the one it replaces is closed.
+    unsafe {
+        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        let old = WATCHED.swap(handle as usize, Ordering::SeqCst);
+        if old != 0 {
+            CloseHandle(old as HANDLE);
+        }
+    }
+    WATCHED_PID.store(pid, Ordering::SeqCst);
+}
+
+/// Whether the watchdog this bar holds still runs (none held: no).
+fn watched_alive() -> bool {
+    use std::sync::atomic::Ordering;
+    let handle = WATCHED.load(Ordering::SeqCst);
+    if handle != 0 {
+        // SAFETY: a zero-timeout wait on the handle `watch` keeps.
+        return unsafe { WaitForSingleObject(handle as HANDLE, 0) } == WAIT_TIMEOUT;
+    }
+    let pid = WATCHED_PID.load(Ordering::SeqCst);
+    pid != 0 && is_running(pid)
+}
+
+/// How many times one bar starts a new watchdog.
+pub const REPLACEMENTS: u32 = 3;
+/// How often (in the bar's 100 ms ticks) it looks: every 5 seconds.
+pub const LOOK_TICKS: u32 = 50;
+
+/// What a look at the watchdog decides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Care {
+    /// It runs (or was given up for this run already): nothing.
+    Nothing,
+    /// It is gone: start a new one.
+    Replace,
+    /// Gone again after `REPLACEMENTS` new ones: no more, said once.
+    GiveUp,
+}
+
+/// The bar's count of new watchdogs this run.
+#[derive(Debug, Default)]
+struct Keeper {
+    replaced: u32,
+    gave_up: bool,
+}
+
+impl Keeper {
+    fn look(&mut self, alive: bool) -> Care {
+        if alive || self.gave_up {
+            Care::Nothing
+        } else if self.replaced < REPLACEMENTS {
+            self.replaced += 1;
+            Care::Replace
+        } else {
+            self.gave_up = true;
+            Care::GiveUp
+        }
+    }
+}
+
+static KEEPER: std::sync::Mutex<Keeper> = std::sync::Mutex::new(Keeper { replaced: 0, gave_up: false });
+
+/// From the bar's tick (every `LOOK_TICKS`): when its watchdog is gone, a new one is started, as
+/// the first was (`start`), with a line in the log. The new watchdog's id, when one was started.
+pub fn keep(bar_pid: u32, bar_hwnd: HWND) -> Option<u32> {
+    let care = KEEPER.lock().map(|mut k| k.look(watched_alive())).unwrap_or(Care::Nothing);
+    match care {
+        Care::Nothing => None,
+        Care::Replace => {
+            log("the watchdog is gone (its process ended while the bar runs): starting a new one");
+            start(bar_pid, bar_hwnd)
+        }
+        Care::GiveUp => {
+            log(&format!(
+                "the watchdog is gone again after {REPLACEMENTS} new ones this run: no more are started (the desktop shortcut \
+                 \"Exit Bevel95 - Return to Windows ...\" still gives Windows' taskbar back)"
+            ));
+            None
+        }
+    }
 }
 
 /// `--watchdog-launch <bar pid> <bar window>`: start the watchdog, then exit with its id.
@@ -384,6 +482,38 @@ mod tests {
             || {},
         );
         assert!(said.contains("did not come back within 120 s"), "{said}");
+    }
+
+    /// A dead watchdog is replaced (2026-12-06), once per death, and at most `REPLACEMENTS` times a
+    /// run: a watchdog that keeps dying cannot make the bar loop; the end is said once.
+    #[test]
+    fn a_dead_watchdog_is_replaced_but_never_in_a_loop() {
+        let mut k = Keeper::default();
+        assert_eq!(k.look(true), Care::Nothing, "it runs");
+        assert_eq!(k.look(false), Care::Replace, "gone: a new one");
+        assert_eq!(k.look(true), Care::Nothing, "the new one runs: nothing more");
+        assert_eq!(k.look(true), Care::Nothing);
+        // One that keeps dying: two more, then given up, said once, and nothing after.
+        assert_eq!(k.look(false), Care::Replace);
+        assert_eq!(k.look(false), Care::Replace);
+        assert_eq!(k.look(false), Care::GiveUp);
+        for _ in 0..100 {
+            assert_eq!(k.look(false), Care::Nothing);
+        }
+        assert_eq!(k.replaced, REPLACEMENTS);
+        // The look itself, by the process's handle: a process that runs (this test's), then one
+        // that ended (a quiet cmd.exe of the test's own).
+        watch(std::process::id());
+        assert!(watched_alive());
+        let system = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()));
+        let mut child = bevel_winkit::quiet::command(system.join("System32\\cmd.exe")).args(["/c", "exit", "0"]).spawn().unwrap();
+        watch(child.id());
+        child.wait().unwrap();
+        assert!(!watched_alive(), "ended: gone");
+        // Nothing held at all counts as gone (the first watchdog never started).
+        watch(0);
+        WATCHED_PID.store(0, std::sync::atomic::Ordering::SeqCst);
+        assert!(!watched_alive());
     }
 
     /// The watchdog's last line says what is true (the person's report of 2026-12-06: "its process

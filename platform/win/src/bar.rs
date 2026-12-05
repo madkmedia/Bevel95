@@ -3424,6 +3424,14 @@ fn tick(bar: HWND) {
         log("monitor lines: a helper's pause ended by itself");
     }
     sync_lines();
+    // A watchdog that is gone (ended alone) is replaced, a bounded number of times
+    // (`watchdog::keep`); not while the session ends or after a panic.
+    if !ending && !bevel_winkit::panic::happened() && ticks.is_multiple_of(watchdog::LOOK_TICKS) {
+        // SAFETY: plain Win32 call.
+        if let Some(pid) = watchdog::keep(unsafe { GetCurrentProcessId() }, bar) {
+            with_app(|app| app.watchdog = Some(pid));
+        }
+    }
     // While the session may be ending, the Windows taskbar stays as it was put back; so it does
     // after a panic, until the bar's window closes (`main::install_panic_hook`).
     if !ours || ending || bevel_winkit::panic::happened() {
