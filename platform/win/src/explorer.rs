@@ -732,6 +732,90 @@ pub fn restore() -> Restored {
     done
 }
 
+// ---- Checking a restore (2026-12-06: the log said "restored" whatever had happened) ----
+
+use bevel_core::taskbar_report::{self as report, Looked, Outcome, Setting};
+
+/// How many times a restore looks at Windows' taskbar after asking its windows to show, and how
+/// long apart: at most about a second (the show is posted, Explorer takes it in a moment).
+const LOOKS: usize = 10;
+const LOOK_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// What a restore did, in the report's terms.
+pub fn setting_of(r: Restored) -> Setting {
+    match r {
+        Restored::Nothing => Setting::NoRecord,
+        Restored::PutBack => Setting::PutBack,
+        Restored::Kept { why: Kept::NoTaskbar, .. } => Setting::KeptNoTaskbar,
+        Restored::Kept { why: Kept::StandIn, .. } => Setting::KeptInTheWay,
+        Restored::Kept { why: Kept::NotTaken, .. } => Setting::KeptNotTaken,
+    }
+}
+
+/// What a check needs to see of Windows' taskbar: the seam the tests replace.
+pub(crate) trait View {
+    /// Explorer's own taskbar window is there.
+    fn explorer(&self) -> bool;
+    /// Every one of Windows' taskbar windows is visible.
+    fn visible(&self) -> bool;
+    /// Set to hide itself, when that can be read from Explorer itself.
+    fn autohide(&self) -> Option<bool>;
+    fn pause(&self) {}
+}
+
+/// Windows' own taskbar, as it is now (nothing is changed here; IsWindowVisible sends nothing,
+/// ABM_GETSTATE is asked only of Explorer's own window, never through a stand-in).
+struct Live;
+
+impl View for Live {
+    fn explorer(&self) -> bool {
+        !explorer_tray().is_null()
+    }
+    fn visible(&self) -> bool {
+        let all = trays();
+        // SAFETY: IsWindowVisible accepts any handle.
+        !all.is_empty() && all.into_iter().all(|h| unsafe { IsWindowVisible(h) } != 0)
+    }
+    fn autohide(&self) -> Option<bool> {
+        let tray = explorer_tray();
+        (!tray.is_null() && !stand_in_first() && main_tray() == tray).then(|| state(tray) & ABS_AUTOHIDE != 0)
+    }
+    fn pause(&self) {
+        std::thread::sleep(LOOK_PAUSE);
+    }
+}
+
+/// Looks at most `looks` times until what is seen is as it should be after a restore that did
+/// `setting` (`report::settled`); the last look counts.
+fn look_with(view: &dyn View, setting: Setting, looks: usize) -> Looked {
+    let mut last = Looked { explorer: false, visible: false, autohide: None };
+    for i in 0..looks.max(1) {
+        if i > 0 {
+            view.pause();
+        }
+        let explorer = view.explorer();
+        let visible = explorer && view.visible();
+        last = Looked { explorer, visible, autohide: if visible { view.autohide() } else { None } };
+        if report::settled(setting, last) {
+            break;
+        }
+    }
+    last
+}
+
+/// The outcome of a restore that did `restored`, looked at now (a second at most).
+pub fn look_now(restored: Restored) -> Outcome {
+    let setting = setting_of(restored);
+    report::outcome(setting, look_with(&Live, setting, LOOKS))
+}
+
+/// `restore`, then a look at what came of it: the bar's exit, the watchdog and `--restore` say
+/// what was found (`taskbar_report::words`). Never for the panic hook or the session's end, which
+/// must not wait.
+pub fn restore_checked() -> Outcome {
+    look_now(restore())
+}
+
 /// Shows Windows' taskbar windows again (posted calls only: nothing waits for any window).
 pub fn show_trays() {
     for h in trays() {
@@ -1212,6 +1296,56 @@ mod tests {
         let p = places_for(&Home::NotKnown, None, &installed);
         assert_eq!((p.list.clone(), p.known, p.note.clone()), (vec![shared], false, None));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A taskbar to look at (the seam): Explorer there or not, visible from the `shows_at`-th look
+    /// on (never with `None`), set to hide itself or not; counts the looks.
+    struct Seen {
+        explorer: bool,
+        shows_at: Option<usize>,
+        autohide: bool,
+        looks: std::cell::Cell<usize>,
+    }
+
+    impl View for Seen {
+        fn explorer(&self) -> bool {
+            self.looks.set(self.looks.get() + 1);
+            self.explorer
+        }
+        fn visible(&self) -> bool {
+            self.shows_at.is_some_and(|at| self.looks.get() >= at)
+        }
+        fn autohide(&self) -> Option<bool> {
+            Some(self.autohide)
+        }
+    }
+
+    /// The check after a restore (2026-12-06): the outcome the bar's exit, the watchdog and
+    /// `--restore` log, for each case, through the seam; the looks are bounded.
+    #[test]
+    fn a_restore_is_checked_and_the_log_says_what_was_seen() {
+        let seen = |explorer, shows_at, autohide| Seen { explorer, shows_at, autohide, looks: 0.into() };
+        let outcome = |view: &Seen, r: Restored| report::outcome(setting_of(r), look_with(view, setting_of(r), LOOKS));
+        // Put back, the windows visible at the third look: restored and seen, no more looks.
+        let v = seen(true, Some(3), false);
+        assert_eq!(outcome(&v, Restored::PutBack), Outcome::RestoredAndSeen);
+        assert_eq!(v.looks.get(), 3);
+        // No record, visible, not hiding itself: nothing to restore.
+        assert_eq!(outcome(&seen(true, Some(1), false), Restored::Nothing), Outcome::NothingToRestore);
+        // No record and set to hide itself: said plainly, left as it is (the windows were shown).
+        let v = seen(true, Some(1), true);
+        assert_eq!(outcome(&v, Restored::Nothing), Outcome::NotSeen(report::Why::AutoHideWithoutRecord));
+        assert_eq!(v.looks.get(), LOOKS, "looked again in case, then said");
+        // Never visible: asked but not seen, after the bounded looks.
+        let v = seen(true, None, false);
+        assert_eq!(outcome(&v, Restored::PutBack), Outcome::NotSeen(report::Why::WindowsNotVisible));
+        assert_eq!(v.looks.get(), LOOKS);
+        // Explorer not running.
+        assert_eq!(outcome(&seen(false, None, false), Restored::Nothing), Outcome::NotSeen(report::Why::ExplorerNotRunning));
+        // The record kept: said with its reason.
+        let kept = Restored::Kept { why: Kept::NotTaken, autohide: false };
+        assert_eq!(outcome(&seen(true, Some(1), true), kept), Outcome::NotSeen(report::Why::RecordKept(Setting::KeptNotTaken)));
+        assert!(report::words(Outcome::NotSeen(report::Why::AutoHideWithoutRecord)).contains("no record"));
     }
 
     #[test]

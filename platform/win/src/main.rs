@@ -547,9 +547,9 @@ fn restore_command() -> u32 {
             }
         }
     }
-    explorer::restore();
+    let taskbar = explorer::restore_checked();
     tray::broadcast_taskbar_created();
-    log::log("--restore: done");
+    log::log(&format!("--restore: done; Windows' taskbar: {}", bevel_core::taskbar_report::words(taskbar)));
     0
 }
 

@@ -173,6 +173,8 @@ pub fn run(bar_pid: u32, bar_hwnd: usize) -> u32 {
     }
     appbar::remove(bar_hwnd as HWND);
     let restored = explorer::restore();
+    // What the last restore did, for the check below.
+    let mut last = restored;
     // Explorer down when the bar ended (it crashed or restarts): the watchdog keeps looking for
     // Windows' taskbar, and restores once it is back (the audit of 2026-12-02, finding 10: one
     // try only, and Explorer came back auto-hidden). Not for a Restart: its new bar takes the
@@ -191,7 +193,10 @@ pub fn run(bar_pid: u32, bar_hwnd: usize) -> u32 {
                 taken
             },
             || !explorer::main_tray().is_null(),
-            explorer::restore,
+            || {
+                last = explorer::restore();
+                last
+            },
             || std::thread::sleep(EXPLORER_LOOK),
         );
         log(&format!("watchdog: Windows' taskbar was not there when the bar ended; {outcome}"));
@@ -204,14 +209,10 @@ pub fn run(bar_pid: u32, bar_hwnd: usize) -> u32 {
     // Programs send their notification icons to Windows' taskbar again (it has them already
     // unless the bar ended in the middle of passing one on).
     crate::tray::broadcast_taskbar_created();
-    match seen {
-        Seen::Ended(code) => log(&format!("watchdog: the bar ended (exit code {code}); Windows taskbar restored")),
-        Seen::GaveUp { restart } => log(&format!(
-            "watchdog: the bar's window is gone and its place is free ({}); its process still finishes a file job and \
-             ends by itself; Windows taskbar restored",
-            if restart { "a Restart" } else { "not a Restart" }
-        )),
-    }
+    // What is true now, looked at (a second at most), never "restored" by default (the person's
+    // report of 2026-12-06: that line was written whatever had happened).
+    let taskbar = bevel_core::taskbar_report::words(explorer::look_now(last));
+    log(&line_for(seen, bevel_winkit::jobs::is_finishing(bar_pid), &taskbar));
     if seen.restart()
         && let Some((handle, pid)) = spawn("")
     {
@@ -220,6 +221,19 @@ pub fn run(bar_pid: u32, bar_hwnd: usize) -> u32 {
         log(&format!("watchdog: started a new bar (pid {pid})"));
     }
     0
+}
+
+/// The watchdog's last line: how the bar ended, what is true of its process (`finishing`: it holds
+/// the mark of a running copy or move of files), and what was seen of Windows' taskbar.
+fn line_for(seen: Seen, finishing: bool, taskbar: &str) -> String {
+    match seen {
+        Seen::Ended(code) => format!("watchdog: the bar ended (exit code {code}); Windows' taskbar: {taskbar}"),
+        Seen::GaveUp { restart } => format!(
+            "watchdog: the bar's window is gone and its place is free ({}); {}; Windows' taskbar: {taskbar}",
+            if restart { "a Restart" } else { "not a Restart" },
+            bevel_core::taskbar_report::process_words(finishing)
+        ),
+    }
 }
 
 /// How long the watchdog keeps looking for Windows' taskbar after the bar ended without it: two
@@ -370,6 +384,20 @@ mod tests {
             || {},
         );
         assert!(said.contains("did not come back within 120 s"), "{said}");
+    }
+
+    /// The watchdog's last line says what is true (the person's report of 2026-12-06: "its process
+    /// still finishes a file job ... Windows taskbar restored" was written on an ordinary exit
+    /// whose process took more than one look to end, whatever had happened to the taskbar).
+    #[test]
+    fn the_watchdogs_line_tells_the_truth() {
+        let seen = bevel_core::taskbar_report::words(bevel_core::taskbar_report::Outcome::NothingToRestore);
+        let line = line_for(Seen::GaveUp { restart: false }, false, &seen);
+        assert!(line.contains("not a Restart); its process had not ended yet; Windows' taskbar: nothing to restore"), "{line}");
+        assert!(!line.contains("file job") && !line.contains("restored;"), "{line}");
+        let line = line_for(Seen::GaveUp { restart: true }, true, "x");
+        assert!(line.contains("(a Restart); its process is finishing a copy or move of files"), "{line}");
+        assert_eq!(line_for(Seen::Ended(0), false, "y"), "watchdog: the bar ended (exit code 0); Windows' taskbar: y");
     }
 
     /// The watchdog's look: a process that ended is "ended" with its code; a window gone while

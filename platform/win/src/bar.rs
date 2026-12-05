@@ -4485,7 +4485,8 @@ fn on_destroy(bar: HWND) {
     with_app(|app| app.ours = false);
     tray::stop();
     appbar::remove(bar);
-    explorer::restore();
+    // Put back, then looked at (a second at most): the exit line says what was found.
+    let taskbar = explorer::restore_checked();
     tray::broadcast_taskbar_created();
     BAR_HWND.store(0, Ordering::SeqCst);
     let code = with_app(|app| app.exit_code).unwrap_or(0);
@@ -4495,7 +4496,10 @@ fn on_destroy(bar: HWND) {
         mark_restart();
     }
     give_up_place();
-    log(&format!("bar closed (exit code {code}); its place is free for the next bar"));
+    log(&format!(
+        "bar closed (exit code {code}); its place is free for the next bar; Windows' taskbar: {}",
+        bevel_core::taskbar_report::words(taskbar)
+    ));
     // SAFETY: ends our message loop.
     unsafe { PostQuitMessage(code as i32) };
 }
