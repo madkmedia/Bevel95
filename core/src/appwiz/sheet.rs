@@ -126,6 +126,13 @@ pub struct AddRemoveSheet {
     pub page: usize,
     /// The programs the list shows (sorted), by name.
     pub names: Vec<String>,
+    /// Each row's identity (where its entry was read and its key: the platform's), beside `names`:
+    /// the selection follows it across a reading, and a press acts on it, never on a row number or
+    /// a name (the review of 2026-12-06, finding 4).
+    pub ids: Vec<String>,
+    /// The identities whose uninstaller this window started and that may still run: Add/Remove...
+    /// is grayed for them (finding 2).
+    pub busy: Vec<String>,
     /// The selected program (none when the window opens, as Windows' list).
     pub selected: Option<usize>,
     top: usize,
@@ -146,6 +153,8 @@ impl AddRemoveSheet {
         let mut s = AddRemoveSheet {
             era,
             page: 0,
+            ids: names.clone(),
+            busy: Vec::new(),
             names,
             selected: None,
             top: 0,
@@ -165,12 +174,14 @@ impl AddRemoveSheet {
         Page::ALL[self.page]
     }
 
-    /// The list was read again (an uninstaller ended): the selection stays on its program if it is
-    /// still there.
-    pub fn set_names(&mut self, names: Vec<String>) {
-        let was = self.selected.and_then(|i| self.names.get(i).cloned());
-        self.names = names;
-        self.selected = was.and_then(|n| self.names.iter().position(|m| *m == n));
+    /// The list was read (again): its rows, each its identity and name. The selection stays on its
+    /// program, found by its identity, if it is still there; a program of the same name elsewhere
+    /// is another program. A focus on a button that grays goes to the list.
+    pub fn set_rows(&mut self, rows: Vec<(String, String)>) {
+        let was = self.chosen_id().map(str::to_string);
+        (self.ids, self.names) = rows.into_iter().unzip();
+        self.selected = was.and_then(|id| self.ids.iter().position(|m| *m == id));
+        self.busy.retain(|b| self.ids.contains(b));
         let list = self.list();
         self.top = self.top.min(list.rows.saturating_sub(list.page()));
         if !self.enabled(self.focus) {
@@ -296,14 +307,34 @@ impl AddRemoveSheet {
         self.selected.filter(|&i| i < self.names.len())
     }
 
-    /// The framed (default) button: the focused button, else the last button of the page that had
-    /// the focus (the 98 capture: Install... stays framed while the list has the focus), else OK.
+    /// The selected program's identity: what a press acts on.
+    pub fn chosen_id(&self) -> Option<&str> {
+        self.chosen().and_then(|i| self.ids.get(i)).map(String::as_str)
+    }
+
+    /// Its uninstaller was started from this window and may still run (Add/Remove... grays for it;
+    /// the focus on it goes to the list).
+    pub fn set_busy(&mut self, busy: Vec<String>) {
+        self.busy = busy;
+        if !self.enabled(self.focus) {
+            self.focus = Part::List;
+        }
+        self.lay_out();
+    }
+
+    /// The framed (default) button, which Enter presses: the focused button; else the last other
+    /// button of the page that had the focus; else Install... on its page (the 98 capture
+    /// `win98-truecolor-appwiz-selected`: Install... framed while the list has the focus), OK on the
+    /// others. **Add/Remove... is never the default unless it has the focus** (the review of
+    /// 2026-12-06, finding 1: Windows' dialog manager gives the default back when the focus leaves a
+    /// push button for a control that is none, so Enter in the list never started an uninstaller).
     fn default_button(&self) -> Part {
         if self.focus.is_button() && self.enabled(self.focus) {
             return self.focus;
         }
         match self.last_button {
-            Some(p) if self.enabled(p) && self.page_buttons().iter().any(|(b, _, _)| *b == p) => p,
+            Some(p) if p != Part::AddRemove && self.enabled(p) && self.page_buttons().iter().any(|(b, _, _)| *b == p) => p,
+            _ if self.current() == Page::Install => Part::Install,
             _ => Part::Ok,
         }
     }
@@ -473,7 +504,7 @@ impl kit::Form for AddRemoveSheet {
     }
     fn enabled(&self, part: Part) -> bool {
         match part {
-            Part::AddRemove => self.chosen().is_some(),
+            Part::AddRemove => self.chosen_id().is_some_and(|id| !self.busy.iter().any(|b| b == id)),
             Part::HaveDisk | Part::CreateDisk | Part::Apply | Part::Components => false,
             _ => true,
         }
@@ -616,7 +647,8 @@ impl kit::Form for AddRemoveSheet {
         match self.hit(x, y) {
             Some(Part::Row(i)) if self.current() == Page::Install => {
                 self.select(i);
-                Some(vec![Effect::Activate(Part::AddRemove)])
+                // Not while its uninstaller may still run (a second double-click does nothing).
+                Some(if self.enabled(Part::AddRemove) { vec![Effect::Activate(Part::AddRemove)] } else { Vec::new() })
             }
             _ => None,
         }
@@ -690,9 +722,81 @@ mod tests {
         assert_eq!(s.double_click(r.x + 5, r.y + 3), Some(vec![Effect::Activate(Part::AddRemove)]));
         assert_eq!(s.chosen(), Some(1));
         // The list read again without it: nothing is selected, Add/Remove... grays.
-        s.set_names(vec!["Program 000".into(), "Program 002".into()]);
+        s.set_rows(vec![("Program 000".into(), "Program 000".into()), ("Program 002".into(), "Program 002".into())]);
         assert_eq!(s.chosen(), None);
         assert!(!s.enabled(Part::AddRemove));
+    }
+
+    fn rows(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter().map(|(i, n)| (i.to_string(), n.to_string())).collect()
+    }
+
+    /// A stray Enter never starts an uninstaller (the review of 2026-12-06, finding 1): after
+    /// Add/Remove... was pressed, Enter in the list presses Install..., as Windows' dialog manager
+    /// gave the default back; Add/Remove... is Enter's only while it has the focus; a reading of
+    /// the list does not make it the default either.
+    #[test]
+    fn enter_in_the_list_never_starts_an_uninstaller() {
+        let mut s = sheet(Era::Win98, 3);
+        s.set_focus(Part::List);
+        s.key(Key::Down, Mods::default());
+        s.set_focus(Part::AddRemove);
+        assert_eq!(s.enter(), Part::AddRemove, "with the focus on it, Enter is Add/Remove...");
+        s.set_focus(Part::List);
+        s.key(Key::Down, Mods::default());
+        assert_eq!(s.enter(), Part::Install, "the focus left it: Install... is framed again");
+        // A reading keeps the selection (by identity) and the focus in the list: still Install....
+        let ids = s.ids.clone();
+        s.set_rows(ids.iter().map(|i| (i.clone(), i.clone())).collect());
+        assert_eq!(s.enter(), Part::Install);
+        // A reading while the focus was on Add/Remove... whose entry is now busy: the focus goes to
+        // the list, and Enter is Install....
+        s.set_focus(Part::AddRemove);
+        s.set_busy(vec![s.chosen_id().unwrap().to_string()]);
+        assert_eq!(s.focus, Part::List);
+        assert_eq!(s.enter(), Part::Install);
+        s.show_page(1);
+        s.set_focus(Part::Components);
+        assert_eq!(s.enter(), Part::Ok, "other pages: OK");
+    }
+
+    /// While an uninstaller started from the window may still run, Add/Remove... is grayed for that
+    /// entry and a double-click does nothing (finding 2); other entries stay usable.
+    #[test]
+    fn a_busy_entry_cannot_be_started_twice() {
+        let mut s = AddRemoveSheet::new(Era::Win98, Vec::new());
+        s.set_rows(rows(&[("Machine\\{A}", "Alpha"), ("User\\b", "Beta")]));
+        s.set_focus(Part::List);
+        s.key(Key::Down, Mods::default());
+        assert_eq!(s.chosen_id(), Some("Machine\\{A}"));
+        assert!(s.enabled(Part::AddRemove));
+        s.set_busy(vec!["Machine\\{A}".into()]);
+        assert!(!s.enabled(Part::AddRemove));
+        let r = s.part_rect(Part::Row(0)).unwrap();
+        assert_eq!(s.double_click(r.x + 5, r.y + 3), Some(Vec::new()));
+        assert_eq!(s.access('r'), Vec::new());
+        s.key(Key::Down, Mods::default());
+        assert!(s.enabled(Part::AddRemove), "another entry can be started");
+        // Gone from the list: no longer busy.
+        s.set_rows(rows(&[("User\\b", "Beta")]));
+        assert!(s.busy.is_empty());
+    }
+
+    /// The selection follows the entry's identity, never its name or row (finding 4): two entries
+    /// of one name are two programs.
+    #[test]
+    fn the_selection_follows_the_identity_not_the_name() {
+        let mut s = AddRemoveSheet::new(Era::Win98, Vec::new());
+        s.set_rows(rows(&[("Machine\\{A}", "Tool"), ("User\\tool", "Tool")]));
+        s.set_focus(Part::List);
+        s.key(Key::End, Mods::default());
+        assert_eq!(s.chosen_id(), Some("User\\tool"));
+        // Read again with the rows in another order: the same entry stays selected.
+        s.set_rows(rows(&[("User\\tool", "Tool"), ("Machine\\{A}", "Tool")]));
+        assert_eq!((s.chosen(), s.chosen_id()), (Some(0), Some("User\\tool")));
+        // Read again without it: the other "Tool" is not taken for it.
+        s.set_rows(rows(&[("Machine\\{A}", "Tool")]));
+        assert_eq!(s.chosen_id(), None);
     }
 
     #[test]

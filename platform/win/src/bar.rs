@@ -221,9 +221,10 @@ pub const WM_PICTURES_ARRIVED: u32 = WM_APP + 60;
 /// again. It only reads and paints, so it is not registered by name.
 pub const WM_PLACES_READ: u32 = WM_APP + 61;
 /// Add/Remove Programs' threads (`appwiz_window::message`): wParam 1, Windows' list of programs was
-/// read (the window shows it); 2, an uninstaller ended (the list is read again). It only reads and
-/// paints, so it is not registered by name.
-pub const WM_APPWIZ: u32 = WM_APP + 62;
+/// read (the window shows it); 2, an uninstaller ended (the list is read again); 3, nothing was
+/// started (the look's message). Registered by name like the bar's other private messages (the
+/// review of 2026-12-06, finding 12; it was `WM_APP + 62`); posted by the bar's own threads only.
+pub static WM_APPWIZ: Private = Private::new("Bevel95.Bar.AddRemovePrograms");
 /// The colors were chosen (the Colors submenu, Quick Search, a live test): wParam = its index
 /// in `Depth::ALL` (0: 16 Colors, 1: 256 Colors, 2: True Color; before 256 Colors came, 1 was
 /// True Color).
@@ -321,6 +322,7 @@ fn register_messages() {
     WM_PAUSE_MONITOR_LINES.id();
     WM_TEST_ICON_CHOICE.id();
     WM_BAR_WELCOME.id();
+    WM_APPWIZ.id();
     bevel_winkit::on_top::WM_RAISE_LINES.id();
 }
 
@@ -4546,10 +4548,6 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             refresh(bar);
             return 0;
         }
-        WM_APPWIZ => {
-            crate::appwiz_window::message(wparam);
-            return 0;
-        }
         WM_VOLUME_CHANGED => {
             let (muted, level) = audio::Volume::open().map_or((false, 1.0), |v| (v.muted(), v.level()));
             let changed = with_app(|app| {
@@ -5051,6 +5049,10 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             crate::welcome_window::open(wparam == 1);
             return 0;
         }
+        m if m == WM_APPWIZ.id() => {
+            crate::appwiz_window::message(wparam);
+            return 0;
+        }
         m if m == WM_BAR_THEME.id() => {
             // The Theme menu's entry (`theme::LOOKS`: 3 is Windows XP).
             if let Some(&(era, style)) = theme::LOOKS.get(wparam) {
@@ -5342,7 +5344,7 @@ mod tests {
         // (WM_MENU_PRESENT, brief 125: a layered menu presents its picture again; it only paints)
         assert_eq!(
             left,
-            ["WM_APPWIZ", "WM_FIND_PROGRAMS_READ", "WM_MENU_PRESENT", "WM_PICTURES_ARRIVED", "WM_PLACES_READ", "WM_RELEASE_WIN", "WM_REPAINT", "WM_TASK_AT", "WM_VOLUME_CHANGED"]
+            ["WM_FIND_PROGRAMS_READ", "WM_MENU_PRESENT", "WM_PICTURES_ARRIVED", "WM_PLACES_READ", "WM_RELEASE_WIN", "WM_REPAINT", "WM_TASK_AT", "WM_VOLUME_CHANGED"]
         );
     }
 

@@ -7,13 +7,13 @@
 //! writing only its own two entries, `autostart.rs`; reading these keys is noted in decisions.md).
 //! Called off the window's thread.
 //!
-//! **Starting** (`start`): `appwiz::plan` decides the program and the command line; here they are
-//! given to `CreateProcessW` with the program named (so the line is never searched or split again,
-//! and no shell sees it). Bevel95 never raises anyone's rights: when Windows answers that the program
-//! needs administrator rights (`ERROR_ELEVATION_REQUIRED`), the same program with the same arguments
-//! is started once more through the shell's `runas` verb, so Windows shows its own prompt. The start
-//! and the wait for the uninstaller's end happen on a thread of their own; when it ends, the window is
-//! told to read the list again.
+//! **Starting** (`run_and_wait`, on the window's "uninstaller" thread, where `appwiz::plan` also asks
+//! the disk): the program and the command line `plan` decided are given to `CreateProcessW` with the
+//! program named (so the line is never searched or split again; Bevel95 wraps nothing in a shell),
+//! in the program's own folder. Bevel95 never raises anyone's rights: when Windows answers that the
+//! program needs administrator rights (`ERROR_ELEVATION_REQUIRED`), the same program with the same
+//! arguments is started once more through the shell's `runas` verb, owned by the window, so Windows
+//! shows its own prompt in front.
 
 use std::ptr::{null, null_mut};
 
@@ -31,22 +31,56 @@ use windows_sys::Win32::System::Threading::{
     CREATE_UNICODE_ENVIRONMENT, CreateProcessW, INFINITE, PROCESS_INFORMATION, STARTUPINFOW, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
-use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, SW_SHOWNORMAL};
+use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use crate::log::log;
 use crate::util::wide;
 
 const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
 
+/// What one reading of the three lists may take in all (the review of 2026-12-06, finding 10),
+/// beside the limits per list (20,001 keys) and per value (64 KiB): 32 MiB of text and 5 seconds.
+/// A reading that reaches either stops there (logged once) and the window shows what was read.
+const BUDGET_BYTES: usize = 32 * 1024 * 1024;
+const BUDGET_TIME: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// What a reading has left of its budget.
+struct Budget {
+    bytes: usize,
+    until: std::time::Instant,
+    spent: bool,
+}
+
+impl Budget {
+    fn new() -> Budget {
+        Budget { bytes: BUDGET_BYTES, until: std::time::Instant::now() + BUDGET_TIME, spent: false }
+    }
+
+    /// Takes `n` bytes; false (and the reading stops) once the bytes or the time are spent.
+    fn take(&mut self, n: usize) -> bool {
+        if self.spent {
+            return false;
+        }
+        if n > self.bytes || std::time::Instant::now() > self.until {
+            self.spent = true;
+            log("add/remove programs: the reading of Windows' list reached its budget (32 MB or 5 s); the rest is left out");
+            return false;
+        }
+        self.bytes -= n;
+        true
+    }
+}
+
 /// Every entry of the three lists, unfiltered (`appwiz::listed` keeps what Windows shows).
 pub fn read_all() -> Vec<Entry> {
     let mut all = Vec::new();
+    let mut budget = Budget::new();
     for (root, view, hive) in [
         (HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY, Hive::Machine),
         (HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY, Hive::Machine32),
         (HKEY_CURRENT_USER, 0, Hive::User),
     ] {
-        all.extend(read_list(root, view, hive));
+        all.extend(read_list(root, view, hive, &mut budget));
     }
     all
 }
@@ -67,10 +101,13 @@ fn open(parent: HKEY, path: &str, view: u32) -> Option<Key> {
     (unsafe { RegOpenKeyExW(parent, path.as_ptr(), 0, KEY_READ | view, &mut key) } == 0).then_some(Key(key))
 }
 
-fn read_list(root: HKEY, view: u32, hive: Hive) -> Vec<Entry> {
+fn read_list(root: HKEY, view: u32, hive: Hive, budget: &mut Budget) -> Vec<Entry> {
     let Some(list) = open(root, UNINSTALL, view) else { return Vec::new() };
     let mut entries = Vec::new();
     for index in 0u32.. {
+        if !budget.take(0) {
+            break;
+        }
         let mut name = [0u16; 256];
         let mut len = name.len() as u32;
         // SAFETY: the buffer and its length in characters; the other out-pointers may be null.
@@ -82,7 +119,8 @@ fn read_list(root: HKEY, view: u32, hive: Hive) -> Vec<Entry> {
         }
         let key = String::from_utf16_lossy(&name[..len as usize]);
         let Some(k) = open(list.0, &key, view) else { continue };
-        let text = |value: &str| read_text(&k, value);
+        let spent = std::cell::RefCell::new(&mut *budget);
+        let text = |value: &str| read_text(&k, value).filter(|t| spent.borrow_mut().take(t.len() * 2));
         let number = |value: &str| read_number(&k, value);
         entries.push(Entry {
             hive: Some(hive),
@@ -182,31 +220,54 @@ pub fn windows_folder() -> String {
     folder(GetWindowsDirectoryW)
 }
 
-/// Starts `launch` on a thread of its own and waits there for it to end; then posts `message` with
-/// `wparam` to `window` (also when it could not be started). Nothing of the command line goes
-/// into the log.
-pub fn start(launch: Launch, window: HWND, message: u32, wparam: usize) {
-    let window = window as usize;
-    let spawned = std::thread::Builder::new().name("uninstaller".into()).spawn(move || {
-        if let Some(process) = run(&launch) {
-            // SAFETY: a process handle this thread owns; waited for, then closed.
-            unsafe {
-                WaitForSingleObject(process, INFINITE);
-                CloseHandle(process);
-            }
-            log("add/remove programs: an uninstaller ended");
+/// Starts `launch` and waits for its process to end (on the caller's thread, never the bar's): true
+/// when it was started (and has ended). Nothing of the command line goes into the log.
+pub fn run_and_wait(launch: &Launch, owner: usize) -> bool {
+    let Some(process) = run(launch, owner) else { return false };
+    // SAFETY: a process handle this thread owns; waited for, then closed.
+    unsafe {
+        WaitForSingleObject(process, INFINITE);
+        CloseHandle(process);
+    }
+    log("add/remove programs: an uninstaller ended");
+    true
+}
+
+/// The folder an uninstaller starts in: its program's own (the resolved file's parent; the system
+/// folder for msiexec and the bare system programs), never the bar's, which is the person's
+/// profile (the review of 2026-12-06, finding 7). Windows' own Programs and Features starts them
+/// from Explorer, whose folder is the system folder; the program's own folder was chosen as what an
+/// old uninstaller opening its files by a relative name expects (PROVISIONAL: what Windows passes
+/// was not traced).
+pub fn working_folder(program: &str) -> Option<String> {
+    let p = std::path::Path::new(program);
+    p.parent().filter(|d| !d.as_os_str().is_empty()).map(|d| d.to_string_lossy().into_owned())
+}
+
+/// Whether this program runs with a full administrator token (started "as administrator").
+pub fn elevated() -> bool {
+    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    // SAFETY: our own process's token, read only and closed; an out-structure of its size.
+    unsafe {
+        let mut token: HANDLE = null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
         }
-        // SAFETY: posting to a window from any thread; it may be gone (then it fails).
-        unsafe { PostMessageW(window as HWND, message, wparam, 0) };
-    });
-    if spawned.is_err() {
-        log("add/remove programs: the thread to start an uninstaller could not be made");
+        let mut info = TOKEN_ELEVATION { TokenIsElevated: 0 };
+        let mut len = 0u32;
+        let ok = GetTokenInformation(token, TokenElevation, (&mut info as *mut TOKEN_ELEVATION).cast(), size_of::<TOKEN_ELEVATION>() as u32, &mut len) != 0;
+        CloseHandle(token);
+        ok && info.TokenIsElevated != 0
     }
 }
 
-/// The process started, or None (logged with Windows' error number).
-fn run(launch: &Launch) -> Option<HANDLE> {
+/// The process started, or None (logged with Windows' error number). `owner`: the window Windows'
+/// own prompt for administrator rights comes in front of (finding 6).
+fn run(launch: &Launch, owner: usize) -> Option<HANDLE> {
     let program = wide(&launch.program);
+    let folder = working_folder(&launch.program).map(|f| wide(&f));
+    let folder_ptr = folder.as_ref().map_or(null(), |f| f.as_ptr());
     let mut line = wide(&launch.command_line);
     let startup = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..unsafe { std::mem::zeroed() } };
     let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
@@ -221,7 +282,7 @@ fn run(launch: &Launch) -> Option<HANDLE> {
             0,
             CREATE_UNICODE_ENVIRONMENT,
             null(),
-            null(),
+            folder_ptr,
             &startup,
             &mut info,
         )
@@ -248,6 +309,8 @@ fn run(launch: &Launch) -> Option<HANDLE> {
         let mut exec: SHELLEXECUTEINFOW = std::mem::zeroed();
         exec.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
         exec.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+        exec.hwnd = owner as HWND;
+        exec.lpDirectory = folder_ptr;
         exec.lpVerb = verb.as_ptr();
         exec.lpFile = program.as_ptr();
         exec.lpParameters = if launch.arguments.is_empty() { null() } else { arguments.as_ptr() };
@@ -269,6 +332,21 @@ fn run(launch: &Launch) -> Option<HANDLE> {
 #[cfg(test)]
 mod tests {
     use bevel_core::appwiz::{self, Action, Plan};
+
+    /// The reading's total budget: bytes taken until spent, then nothing more (finding 10); an
+    /// uninstaller starts in its program's folder (finding 7).
+    #[test]
+    fn a_reading_stops_at_its_budget_and_an_uninstaller_starts_in_its_folder() {
+        let mut b = super::Budget::new();
+        assert!(b.take(super::BUDGET_BYTES - 10));
+        assert!(b.take(10));
+        assert!(!b.take(1), "spent");
+        assert!(!b.take(0), "and stays spent");
+        let mut late = super::Budget { bytes: 100, until: std::time::Instant::now() - std::time::Duration::from_millis(1), spent: false };
+        assert!(!late.take(0), "out of time");
+        assert_eq!(super::working_folder(r"C:\Program Files\Tool\un.exe").as_deref(), Some(r"C:\Program Files\Tool"));
+        assert_eq!(super::working_folder(r"C:\Windows\System32\msiexec.exe").as_deref(), Some(r"C:\Windows\System32"));
+    }
 
     /// On the PC it runs on (counts only: no name, path or command is printed, and nothing is
     /// started): Windows' three lists read, what the window lists, and what `plan` would do with

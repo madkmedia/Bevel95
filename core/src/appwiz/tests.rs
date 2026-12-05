@@ -155,3 +155,29 @@ fn five_hundred_entries_are_listed_and_sorted() {
     assert_eq!(list.len(), 500);
     assert_eq!((list[0].name(), list[499].name()), (Some("Program 000"), Some("Program 499")));
 }
+
+/// An entry's identity names its list and key: two entries of one name are two.
+#[test]
+fn an_entry_is_known_by_its_list_and_key() {
+    let a = Entry { key: "{A}".into(), hive: Some(Hive::Machine), display_name: Some("Tool".into()), ..Entry::default() };
+    let b = Entry { key: "{A}".into(), hive: Some(Hive::User), display_name: Some("Tool".into()), ..Entry::default() };
+    assert_eq!(a.identity(), "Machine\\{A}");
+    assert_ne!(a.identity(), b.identity());
+}
+
+/// "Being removed" (the review of 2026-12-06, findings 2 and 9): while the process runs; not after
+/// a process that ran a while; after one that handed over at once, until five minutes from the
+/// start; never once the list no longer has the entry.
+#[test]
+fn an_entry_stays_being_removed_while_its_uninstaller_may_run() {
+    let running = Started { id: "Machine\\k".into(), at: 1_000, ended: None };
+    assert!(running.busy(1_000_000, true));
+    assert!(!running.watched(1_000_000, true), "its own end reads the list again");
+    assert!(!running.busy(2_000, false), "gone from the list");
+    let real = Started { ended: Some(1_000 + HANDED_OVER_MS), ..running.clone() };
+    assert!(!real.busy(1_000 + HANDED_OVER_MS, true), "ran a while: ended or cancelled, usable again");
+    let handed = Started { ended: Some(1_500), ..running.clone() };
+    assert!(handed.busy(60_000, true) && handed.watched(60_000, true));
+    assert!(!handed.busy(1_000 + BUSY_MOST_MS, true), "five minutes after its start");
+    assert!(!handed.busy(60_000, false));
+}

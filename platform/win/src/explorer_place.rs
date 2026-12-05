@@ -7,7 +7,8 @@
 //! A window's title says nothing sound about it (it is in Windows' language, and Explorer can show
 //! a full path), so the place is asked of the window's shell view: Windows' list of shell windows
 //! (`IShellWindows`), each one's browser (`IShellBrowser`), its active view's folder
-//! (`IFolderView::GetFolder`, `IPersistFolder2::GetCurFolder`) and that folder's desktop-absolute
+//! (`IFolderView::GetFolder`, `IPersistFolder2::GetCurFolder`; for a page that is no folder view,
+//! the shell window's own location, `SHGetIDListFromObject`) and that place's desktop-absolute
 //! parsing name ("::{26EE0668-...}\8\::{...}"), which `window_icons::is_control_panel_place`
 //! judges. Those calls go into Explorer's process, so they are made on a thread of their own,
 //! never the bar's: the bar takes the last answer and asks again when a window's title changed
@@ -255,6 +256,7 @@ unsafe fn view_place(item: *mut c_void) -> Option<(usize, String)> {
         let hr = method::<QueryService>(provider, QUERY_SERVICE)(provider, &SID_TOP_LEVEL_BROWSER, &IID_SHELL_BROWSER, &mut browser);
         release(provider);
         if hr < 0 || browser.is_null() {
+            WAYS.lock().map(|mut w| w.3 += 1).ok();
             return None;
         }
         let mut found = None;
@@ -263,11 +265,50 @@ unsafe fn view_place(item: *mut c_void) -> Option<(usize, String)> {
         if hr >= 0 && !view_window.is_null() {
             let top = GetAncestor(view_window, GA_ROOT);
             if !top.is_null() && in_front(top, view_window) {
-                found = browser_place(browser).map(|place| (top as usize, place));
+                // The view's folder; a page that is no folder view (System, Network and Sharing
+                // Center and others, drawn by Windows' DirectUI) answers no IFolderView: then the
+                // shell window's own location (`location_of`; the review of 2026-12-06, finding 11).
+                found = match browser_place(browser) {
+                    Some(place) => {
+                        WAYS.lock().map(|mut w| w.0 += 1).ok();
+                        Some(place)
+                    }
+                    None => {
+                        let other = location_of(item);
+                        WAYS.lock().map(|mut w| if other.is_some() { w.1 += 1 } else { w.2 += 1 }).ok();
+                        other
+                    }
+                }
+                .map(|place| (top as usize, place));
+            } else {
+                WAYS.lock().map(|mut w| w.4 += 1).ok();
             }
         }
         release(browser);
         found
+    }
+}
+
+/// How the places of the readings were found: (by the view's folder, by the window's own location,
+/// not at all, a shell window without a browser, a view not in front: a tab behind). Counts only,
+/// for the ignored test.
+static WAYS: Mutex<(usize, usize, usize, usize, usize)> = Mutex::new((0, 0, 0, 0, 0));
+
+/// The place a shell window shows, from the window object itself (`SHGetIDListFromObject`: the
+/// browser's `IPersistIDList`, the location it navigated to, whatever kind of page it shows).
+///
+/// # Safety
+/// `item` is a live reference to one of `IShellWindows`' items.
+unsafe fn location_of(item: *mut c_void) -> Option<String> {
+    // SAFETY: as in `shown_places`; the item list is freed.
+    unsafe {
+        let mut list: *mut ITEMIDLIST = null_mut();
+        if windows_sys::Win32::UI::Shell::SHGetIDListFromObject(item, &mut list) < 0 || list.is_null() {
+            return None;
+        }
+        let name = parsing_name(list);
+        CoTaskMemFree(list as *const c_void);
+        name
     }
 }
 
@@ -340,9 +381,29 @@ mod tests {
     fn reads_the_places_of_explorers_windows() {
         // SAFETY: plain call (as the reader does it).
         unsafe { super::CoInitializeEx(std::ptr::null(), super::COINIT_APARTMENTTHREADED as u32) };
-        let all = super::read_all();
+        *super::WAYS.lock().unwrap() = (0, 0, 0, 0, 0);
         let views = super::shown_places();
+        let (by_view, by_location, none, no_browser, behind) = *super::WAYS.lock().unwrap();
+        let all = super::read_all();
         let control = all.values().filter(|a| a.control_panel).count();
-        println!("explorer windows {}, views in front with a place {}, control panel {control}", all.len(), views.len());
+        let tops: std::collections::HashSet<usize> = views.iter().map(|(t, _)| *t).collect();
+        // What kind the windows without a view are (no title is read): shown, minimized, cloaked
+        // (Windows keeps Explorer windows ready, out of sight).
+        for k in all.keys().filter(|k| !tops.contains(k)) {
+            let h = *k as super::HWND;
+            let mut cloaked = 0u32;
+            // SAFETY: plain queries of a window; a cloak state of 4 bytes.
+            let (shown, small) = unsafe {
+                windows_sys::Win32::Graphics::Dwm::DwmGetWindowAttribute(h, windows_sys::Win32::Graphics::Dwm::DWMWA_CLOAKED as u32, (&mut cloaked as *mut u32).cast(), 4);
+                (windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(h) != 0, windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(h) != 0)
+            };
+            println!("a window with no view read: shown {shown}, minimized {small}, cloaked {cloaked}");
+        }
+        println!(
+            "explorer windows {}, views in front with a place {} (by the view's folder {by_view}, by the window's location {by_location}, none {none}; shell windows without a browser {no_browser}, views behind {behind}; windows with no view read {}), control panel {control}",
+            all.len(),
+            views.len(),
+            all.keys().filter(|k| !tops.contains(k)).count()
+        );
     }
 }

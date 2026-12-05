@@ -12,12 +12,16 @@
 //! - **Starting an uninstaller** (`plan`): exactly what Windows stored, and nothing else. A Windows
 //!   Installer entry goes to `msiexec.exe` by its whole path in the system folder, with the entry's
 //!   product code (its key's name, a GUID); any other entry's stored command line is given to the
-//!   program it names as it is (the platform starts it with `CreateProcessW`, the program named, no
-//!   shell), so its quoting stays the program's own. The program is found as Windows finds it, but
-//!   never guessed: a quoted path must be a file; a bare name (`MsiExec.exe`, `RunDll32`) is looked for
-//!   in the system folder and the Windows folder only; an unquoted path with spaces must reach exactly
-//!   one existing program file at one of its spaces, or nothing is started. `QuietUninstallString` is
-//!   never used.
+//!   program it names as it is (the platform starts it with `CreateProcessW`, the program named),
+//!   so its quoting stays the program's own. Bevel95 itself never wraps a command in a shell or a
+//!   command interpreter; a stored command that names `cmd.exe` or `powershell.exe` as its program
+//!   runs as stored, like any other program (as Windows' own list runs it). The program is found as
+//!   Windows finds it, but never guessed: a quoted path must be a file; a bare name (`MsiExec.exe`,
+//!   `RunDll32`) is looked for in the system folder and the Windows folder only; an unquoted path
+//!   with spaces must reach exactly one existing program file at one of its spaces, or nothing is
+//!   started. Only `.exe` and `.com` files are started: a `.bat` or `.cmd` named directly is refused
+//!   (CreateProcess would hand it to the command interpreter, which parses the line again).
+//!   `QuietUninstallString` is never used.
 
 pub mod sheet;
 
@@ -54,6 +58,18 @@ impl Entry {
     pub fn name(&self) -> Option<&str> {
         self.display_name.as_deref().map(str::trim).filter(|n| !n.is_empty())
     }
+
+    /// The entry's identity: where it was read (the list and its view) and its key's name. Two
+    /// entries of one name are two identities; the window selects and starts by this alone.
+    pub fn identity(&self) -> String {
+        let hive = match self.hive {
+            Some(Hive::Machine) => "Machine",
+            Some(Hive::Machine32) => "Machine32",
+            Some(Hive::User) => "User",
+            None => "",
+        };
+        format!("{hive}\\{}", self.key)
+    }
 }
 
 /// `ReleaseType` values of updates, which Windows lists among installed updates, not programs.
@@ -74,6 +90,47 @@ pub fn listed(entries: Vec<Entry>) -> Vec<Entry> {
     let mut shown: Vec<Entry> = entries.into_iter().filter(shown).collect();
     shown.sort_by_cached_key(|e| crate::text::fold(e.name().unwrap_or("")));
     shown
+}
+
+/// An uninstaller that ended within this many milliseconds of its start most likely handed over to
+/// a copy of itself (NSIS, Inno Setup and InstallShield copy themselves to the temporary folder,
+/// start the copy and end at once): its entry stays "being removed".
+pub const HANDED_OVER_MS: u64 = 10_000;
+/// How long an entry whose uninstaller handed over stays "being removed" at most, unless the list
+/// no longer has it: five minutes (Bevel95's choice; the list is read again meanwhile).
+pub const BUSY_MOST_MS: u64 = 5 * 60_000;
+
+/// An uninstaller started from the window: its entry's identity, when (milliseconds from any fixed
+/// start) it was started, and when the process started ended, if it has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Started {
+    pub id: String,
+    pub at: u64,
+    pub ended: Option<u64>,
+}
+
+impl Started {
+    /// Whether its entry is still "being removed" at `now` (Add/Remove... grayed for it, a second
+    /// press does nothing; the review of 2026-12-06, finding 2): never once the list no longer has
+    /// it (`listed`); while its process runs; after a process that ran a while (the real
+    /// uninstaller, ended or cancelled) no more; after one that ended at once (a hand-over) until
+    /// `BUSY_MOST_MS` from the start.
+    pub fn busy(&self, now: u64, listed: bool) -> bool {
+        if !listed {
+            return false;
+        }
+        match self.ended {
+            None => true,
+            Some(end) if end.saturating_sub(self.at) >= HANDED_OVER_MS => false,
+            Some(_) => now.saturating_sub(self.at) < BUSY_MOST_MS,
+        }
+    }
+
+    /// Whether the list should be read again now and then for it (finding 9): its process handed
+    /// over and the real uninstaller may still be running.
+    pub fn watched(&self, now: u64, listed: bool) -> bool {
+        self.ended.is_some() && self.busy(now, listed)
+    }
 }
 
 /// The key's name as a Windows Installer product code (`{8-4-4-4-12}` hexadecimal digits), if it is
@@ -118,8 +175,9 @@ pub enum Refusal {
     NotFound,
     /// An unquoted path with spaces reaches more than one existing file: which is meant would be a guess.
     Ambiguous,
-    /// The file named is not a program (only `.exe` and `.com` are started: a batch file would need
-    /// the command interpreter, which is never used).
+    /// The file named is not a program (only `.exe` and `.com` are started: a `.bat` or `.cmd` named
+    /// directly would be handed by CreateProcess to the command interpreter, which parses the line
+    /// again; a line naming `cmd.exe` itself runs as stored).
     NotProgram,
     /// A Windows Installer entry whose key is no product code.
     NoProductCode,
