@@ -775,8 +775,8 @@ mod tests {
         assert!(in_recycle_bin(r"\\?\C:\$Recycle.Bin\S-1\$R1"));
         assert!(in_recycle_bin(r"E:\RECYCLER\S-1\Dc1.txt"));
         assert!(!in_recycle_bin(r"C:\$Recycle.Bin"));
-        assert!(!in_recycle_bin(r"C:\Users\a\$Recycle.Bin\x.txt"));
-        assert!(!in_recycle_bin(r"C:\Users\a\Documents\notes.txt"));
+        assert!(!in_recycle_bin(r"C:\Users\someone\$Recycle.Bin\x.txt"));
+        assert!(!in_recycle_bin(r"C:\Users\someone\Documents\notes.txt"));
         assert!(!in_recycle_bin(r"\\server\share\$Recycle.Bin\x"));
     }
 
