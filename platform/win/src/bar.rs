@@ -220,6 +220,10 @@ pub const WM_PICTURES_ARRIVED: u32 = WM_APP + 60;
 /// (`explorer_place`: a window showing the Control Panel or one of its pages): the windows are read
 /// again. It only reads and paints, so it is not registered by name.
 pub const WM_PLACES_READ: u32 = WM_APP + 61;
+/// Add/Remove Programs' threads (`appwiz_window::message`): wParam 1, Windows' list of programs was
+/// read (the window shows it); 2, an uninstaller ended (the list is read again). It only reads and
+/// paints, so it is not registered by name.
+pub const WM_APPWIZ: u32 = WM_APP + 62;
 /// The colors were chosen (the Colors submenu, Quick Search, a live test): wParam = its index
 /// in `Depth::ALL` (0: 16 Colors, 1: 256 Colors, 2: True Color; before 256 Colors came, 1 was
 /// True Color).
@@ -3949,6 +3953,7 @@ fn run_command(bar: HWND, code: usize, shift: bool) {
             Some(d) => desktop::open_item(d.display().to_string()),
             None => log("Quick Search: My Documents has no folder"),
         },
+        BarCommand::AddRemovePrograms => crate::appwiz_window::open(),
         BarCommand::DesktopOn => set_desktop(true),
         BarCommand::DesktopOff => set_desktop(false),
         BarCommand::About => {
@@ -4539,6 +4544,10 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_PLACES_READ => {
             refresh(bar);
+            return 0;
+        }
+        WM_APPWIZ => {
+            crate::appwiz_window::message(wparam);
             return 0;
         }
         WM_VOLUME_CHANGED => {
@@ -5333,7 +5342,7 @@ mod tests {
         // (WM_MENU_PRESENT, brief 125: a layered menu presents its picture again; it only paints)
         assert_eq!(
             left,
-            ["WM_FIND_PROGRAMS_READ", "WM_MENU_PRESENT", "WM_PICTURES_ARRIVED", "WM_PLACES_READ", "WM_RELEASE_WIN", "WM_REPAINT", "WM_TASK_AT", "WM_VOLUME_CHANGED"]
+            ["WM_APPWIZ", "WM_FIND_PROGRAMS_READ", "WM_MENU_PRESENT", "WM_PICTURES_ARRIVED", "WM_PLACES_READ", "WM_RELEASE_WIN", "WM_REPAINT", "WM_TASK_AT", "WM_VOLUME_CHANGED"]
         );
     }
 

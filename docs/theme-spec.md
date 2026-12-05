@@ -2336,3 +2336,21 @@ The window at the screen's top left, its own pixels (`win98-truecolor-hearts-*`;
   before them, a white face with the button edges (face color and white top-left, 808080 and 404040 bottom-right).
 - Flagged: 2000 wrote sizes as the room taken on the disk ("4 KB" for 13 bytes; Bevel95 the file's own size); 95
   listed a deleted folder's files one by one (Bevel95, as 98 and 2000, the folder as one row).
+
+## Add/Remove Programs (95, 98)
+Measured on the Reference PCs' captures (`vm/win95-` and `win98-truecolor-appwiz-install`, `-selected`,
+`-setup-list`, `-startup-disk`) and laid out from the dialog templates (APPWIZ.CPL 101; SETUPX.DLL 379 and 378):
+- The sheet: 367 wide; 98's 460 high, 95's 443 (98's Windows Setup page template is 225 units high, 95's 215). The
+  page frame at (9, 49), 349 wide, the page's height in units plus 6; its dialog units start at (13, 51) (1.5 pixels
+  across, 1.625 down, rounded as MulDiv). OK, Cancel, Apply 75 x 23 at x 121, 202, 283, 33 above the bottom.
+- Tabs as every 95/98 property sheet: from (11, 31), 18 high, 6 either side of the title; under the chosen tab the
+  page's light inner line is face-colored from the tab's left edge (never over the frame's corner).
+- Install/Uninstall: the pictures at units (7, 7) and (7, 67); the etched line at (7, 58), 212 units: its shadow row
+  one pixel shorter, the light row under it whole. The list at (24, 222), 318 x 121: nine rows of 13 in its 2-pixel
+  frame (the template's 88 units would give ten; both PCs show nine). Install... stays framed while the list has
+  the focus (the dialog keeps the last focused button as its default).
+- Windows Setup's list (owner-drawn, LBS_DISABLENOSCROLL) at (24, 123), 320 x 94: five whole rows of 18; empty it
+  shows its scroll bar with both arrows grayed (the arrow in 808080 over its white copy one pixel down and right)
+  and the track's checkerboard, no thumb.
+- 0 pixels differ from the captures on the Install/Uninstall page (98 as it opens and with a program selected, 95
+  as it opens) and on the other pages outside the parts that are Bevel95's on purpose (`core/tests/appwiz_pc.rs`).

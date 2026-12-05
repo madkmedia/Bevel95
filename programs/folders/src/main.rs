@@ -1581,7 +1581,13 @@ fn web_link(hwnd: HWND, link: Link) {
         Link::NetworkPlaces => shell_open("shell:NetworkPlacesFolder".into()),
         Link::NetworkConnections => shell_open("shell:ConnectionsFolder".into()),
         // Windows' own, by its whole path (the third safety review of 2026-11-18, C1).
-        Link::AddRemove => shell_open(shell::system_program("appwiz.cpl")),
+        // The look's own Add/Remove Programs, the bar's window (2026-12-05); without a bar of this
+        // copy, Windows' own.
+        Link::AddRemove => {
+            if !bevel_winkit::on_top::bar_command(bevel_core::bar_menu::BarCommand::AddRemovePrograms.code()) {
+                shell_open(shell::system_program("appwiz.cpl"));
+            }
+        }
         // The Recycle Bin's page: as its File menu's commands.
         Link::EmptyBin => run(hwnd, Command::Shared(D::EmptyRecycleBin), false),
         Link::Restore => run(hwnd, Command::Restore, false),

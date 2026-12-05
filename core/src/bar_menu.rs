@@ -61,12 +61,15 @@ pub enum BarCommand {
     /// The person's My Documents in a folder window (Quick Search under XP's style: the owner,
     /// 2026-11-30, "I still can't launch it from quick search in XP").
     MyDocuments,
+    /// Bevel95's Add/Remove Programs window in the look (`appwiz`; Quick Search, the folder
+    /// windows' links that led to Windows' Programs and Features).
+    AddRemovePrograms,
 }
 
 impl BarCommand {
     /// In the order of their codes: new commands join the end, so the codes that scripts and
     /// tests send to the bar stay what they were.
-    const ALL: [BarCommand; 22] = [
+    const ALL: [BarCommand; 23] = [
         BarCommand::SwitchToWindowsTaskbar,
         BarCommand::Properties,
         BarCommand::Restart,
@@ -89,6 +92,7 @@ impl BarCommand {
         BarCommand::CheckForUpdates,
         BarCommand::Support,
         BarCommand::MyDocuments,
+        BarCommand::AddRemovePrograms,
     ];
 
     /// A number standing for the command in a window message (`from_code` reads it back).

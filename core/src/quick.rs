@@ -233,6 +233,14 @@ pub fn commands() -> Vec<Command> {
         // Opens the latest release page in the browser (brief 100); Bevel95 asks nothing itself.
         bar("Check for updates", &["update", "updates", "check for updates", "new version", "release", "download"], CheckForUpdates, "check-for-updates"),
     ]);
+    // Add/Remove Programs, the look's own window (2026-12-05), among Windows' own places.
+    out.push(Command {
+        name: "Add/Remove Programs".to_string(),
+        words: &["programs", "uninstall", "remove", "add or remove programs", "installed", "software", "applications"],
+        action: Action::Bar(AddRemovePrograms),
+        key: "windows:add-remove-programs".to_string(),
+        folder: WINDOWS_FOLDER,
+    });
     // Windows' own places (brief 128): the Recycle Bin and the Settings pages a person opens often.
     out.extend(Place::ALL.iter().map(|&place| {
         let (name, words) = place.name_and_words();
@@ -321,7 +329,7 @@ pub fn picture_in(era: Era, xp: bool, action: Action) -> Option<Icon> {
             Action::Bar(ShutDown) => {
                 return Some(crate::luna::icon_of(const { crate::art::pic("xp4/icon/turn-off-16", crate::art::Look::WinXp) }.bytes(), 16));
             }
-            Action::Bar(AdjustDateTime) => return Some(icon(XpIcon::ControlPanel, 16)),
+            Action::Bar(AdjustDateTime | AddRemovePrograms) => return Some(icon(XpIcon::ControlPanel, 16)),
             Action::Windows(Place::RecycleBin) => return Some(icon(XpIcon::RecycleEmpty, 16)),
             Action::Windows(Place::WindowsUpdate) => {}
             Action::Windows(_) => return Some(icon(XpIcon::ControlPanel, 16)),
@@ -336,6 +344,11 @@ pub fn picture_in(era: Era, xp: bool, action: Action) -> Option<Icon> {
         Action::Bar(AdjustDateTime) => Some(window_icons::icon(era, ClassicWindow::ControlPanel)),
         Action::Bar(Explorer) => Some(crate::folder::tree_art::explorer(era)),
         Action::Bar(MyComputer) => Some(window_icons::icon(era, ClassicWindow::MyComputer)),
+        // The applet's own small picture (APPWIZ.CPL's icon 1500, alike in 95, 98 and 2000).
+        Action::Bar(AddRemovePrograms) => {
+            static SMALL: crate::icons::ClassicIcon = crate::icons::ClassicIcon::art("appwiz/small", crate::art::Look::Win98);
+            Some(SMALL.icon())
+        }
         // Windows' own places in the look's own pictures (brief 128): the Recycle Bin's, and for
         // the Settings pages the look's Control Panel (as Date/Time Properties shows it).
         Action::Windows(Place::RecycleBin) => Some(window_icons::icon(era, ClassicWindow::RecycleBin)),
@@ -454,6 +467,7 @@ mod tests {
                 "Exit Bevel95",
                 "About Bevel95",
                 "Check for updates",
+                "Add/Remove Programs",
                 "Recycle Bin",
                 "Windows Settings",
                 "Bluetooth & devices",

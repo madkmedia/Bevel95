@@ -234,6 +234,7 @@ fn follow_era(p: &mut Properties, era: bevel_core::theme::Era) {
 /// the new look or size as the one chosen (so its OK or Apply does not put the old one back).
 pub fn look_changed() {
     crate::remove_window::look_changed();
+    crate::appwiz_window::look_changed();
     crate::own_icons_window::look_changed();
     crate::notify_window::look_changed();
     follow_bar::<false>();

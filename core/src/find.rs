@@ -1397,8 +1397,11 @@ mod tests {
         let w = FindWindow::new(Era::Win98, listed(all, false), true);
         let found = |text: &str| find(&w.programs, text).iter().map(|&i| w.programs[i].name.clone()).collect::<Vec<_>>();
         assert_eq!(found("tool"), ["Tool"]);
-        // ("uninstall": only Windows' own Installed apps page, a command: brief 128.)
-        assert_eq!(found("uninstall"), ["Installed apps"]);
+        // ("uninstall": only commands: the look's Add/Remove Programs, Windows' own Installed apps
+        // page: brief 128, 2026-12-05.)
+        let mut uninstall = found("uninstall");
+        uninstall.sort();
+        assert_eq!(uninstall, ["Add/Remove Programs", "Installed apps"]);
         assert_eq!(found("bevel95 settings"), ["Bevel95 Settings"]);
     }
 

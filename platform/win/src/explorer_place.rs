@@ -336,7 +336,7 @@ mod tests {
     /// On this PC (ignored: it reads the person's open Explorer windows, counts only): every view
     /// in front gives a place, and the Control Panel's are told apart.
     #[test]
-    #[ignore]
+    #[ignore = "reads the open Explorer windows of the PC it runs on (counts only)"]
     fn reads_the_places_of_explorers_windows() {
         // SAFETY: plain call (as the reader does it).
         unsafe { super::CoInitializeEx(std::ptr::null(), super::COINIT_APARTMENTTHREADED as u32) };

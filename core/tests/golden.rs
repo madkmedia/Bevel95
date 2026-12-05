@@ -665,6 +665,29 @@ fn remove_scene(theme: &Theme, era: Era, fonts: &Fonts) -> Framebuffer {
     fb
 }
 
+/// Add/Remove Programs Properties (95, 98) on page `page`: made-up programs (twelve, so the list
+/// scrolls), on the first page the second selected with the list's focus; the free space a made-up
+/// value.
+fn appwiz_scene(theme: &Theme, era: Era, fonts: &Fonts, page: usize) -> Framebuffer {
+    use bevel_core::appwiz::sheet::{AddRemoveSheet, Part};
+    use bevel_core::kit::{Form, Key, Mods};
+    let names = ["Accounting Tool", "Big Game", "Chess Club", "Disk Doctor", "Easy Paint", "Fax Sender", "Garden Planner", "Home Budget", "Inbox Plus", "Jukebox", "Kids Atlas", "Letter Writer"];
+    let mut s = AddRemoveSheet::new(era, names.iter().map(|n| n.to_string()).collect());
+    s.free = Some("775.8 MB".into());
+    if page == 0 {
+        s.set_focus(Part::List);
+        s.key(Key::Down, Mods::default());
+        s.key(Key::Down, Mods::default());
+    } else {
+        s.show_page(page);
+    }
+    s.layout(fonts);
+    let (w, h) = s.size();
+    let mut fb = Framebuffer::new(w, h, 0);
+    s.paint(&mut fb, theme, fonts);
+    fb
+}
+
 /// Bevel95 Settings' Programs page with a small Programs menu as its tree (three programs have
 /// pictures of the core's own; the StartUp folder has nothing in it and so gets no row).
 /// `Everything`: as the page opens, every box ticked and the folders closed. `Classic`: that
@@ -2157,6 +2180,19 @@ fn scenes() -> Vec<Scene> {
             "Remove Shortcuts/Folders (Properties, second page, Remove...): Windows' own tree of the Programs menu",
             remove_scene(theme, era, &fonts),
         );
+        if era != Era::Win2000 {
+            add(
+                "appwiz-install",
+                "Add/Remove Programs (Quick Search): the Install/Uninstall page, made-up programs, the second selected (0 pixels differ from the Reference PC's)",
+                appwiz_scene(theme, era, &fonts, 0),
+            );
+            add(
+                "appwiz-setup",
+                "Add/Remove Programs, Windows Setup: the list empty, Have Disk... grayed, Details... opens Windows' own Windows Features (Bevel95's line)",
+                appwiz_scene(theme, era, &fonts, 1),
+            );
+            add("appwiz-startup-disk", "Add/Remove Programs, Startup Disk: Create Disk... grayed", appwiz_scene(theme, era, &fonts, 2));
+        }
         add(
             "bevel95-settings",
             "Bevel95 Settings (right-click the bar), General page: starting with Windows, and the clock",

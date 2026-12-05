@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod about;
+pub mod appwiz;
 mod art;
 pub mod art_file;
 pub mod banner;
