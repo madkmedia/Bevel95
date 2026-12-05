@@ -39,10 +39,13 @@ pub fn xp_window(kind: ClassicWindow, n: i32) -> Icon {
     )
 }
 
-/// XP's picture of a button holding several windows of `kind`: Windows Explorer's for Explorer's.
+/// XP's picture of a button holding several windows of `kind`: Windows Explorer's for Explorer's
+/// folder windows. Control Panel's windows have a button of their own under every style
+/// (`ClassicWindow::own_group`; XP itself put them with Explorer's, a deliberate difference), with
+/// XP's Control Panel picture.
 pub fn xp_group(kind: ClassicWindow, n: i32) -> Icon {
     match kind {
-        ClassicWindow::Notepad => xp_window(kind, n),
+        ClassicWindow::Notepad | ClassicWindow::ControlPanel => xp_window(kind, n),
         _ => xp_icons::icon(XpIcon::WindowsExplorer, n),
     }
 }

@@ -22,6 +22,17 @@ pub struct WindowInfo {
     pub classic: Option<ClassicWindow>,
 }
 
+/// The button key and the name for several windows (`WindowInfo::group`, `app_name`) of a window
+/// whose program gives `key` and `name`: a kind with a button of its own takes that one instead
+/// (Control Panel's windows, which on today's Windows are File Explorer's:
+/// `ClassicWindow::own_group`).
+pub fn button_of(key: String, name: String, classic: Option<ClassicWindow>) -> (String, String) {
+    match classic.and_then(ClassicWindow::own_group) {
+        Some((key, name)) => (key.to_string(), name.to_string()),
+        None => (key, name),
+    }
+}
+
 /// One button: an app with one or more windows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Group {
@@ -842,6 +853,38 @@ mod tests {
         list.group = true;
         let groups = list.update(&windows, None);
         assert_eq!((groups.len(), groups[0].label.as_str()), (2, "2 Notepad"));
+    }
+
+    /// A File Explorer window of `kind` as the platform describes it.
+    fn explorer(id: u64, title: &str, kind: ClassicWindow) -> WindowInfo {
+        let (group, app_name) = button_of(r"c:\windows\explorer.exe".into(), "Windows Explorer".into(), Some(kind));
+        WindowInfo { id, title: title.into(), group, app_name, flashing: false, classic: Some(kind) }
+    }
+
+    #[test]
+    fn control_panel_windows_are_not_with_the_folders() {
+        use ClassicWindow::*;
+        let windows = [
+            explorer(1, "Downloads", Folder),
+            explorer(2, "Programs and Features", ControlPanel),
+            explorer(3, "My Computer", MyComputer),
+            win(4, "a.txt - Notepad", "Notepad"),
+            explorer(5, "Control Panel", ControlPanel),
+        ];
+        let mut list = TaskList::default();
+        let groups = list.update(&windows, None);
+        let buttons: Vec<(&str, &[u64])> = groups.iter().map(|g| (g.label.as_str(), g.windows.as_slice())).collect();
+        assert_eq!(buttons, [("2 Windows Explorer", &[1, 3][..]), ("2 Control Panel", &[2, 5][..]), ("a.txt - Notepad", &[4][..])]);
+        // One Control Panel window alone is a button with its own title.
+        let groups = list.update(&windows[..3], None);
+        assert_eq!(groups[1].label, "Programs and Features");
+        // Ungrouped, every window is a button of its own, in the order they appeared.
+        let mut list = TaskList::new(false);
+        let labels: Vec<String> = list.update(&windows, None).into_iter().map(|g| g.label).collect();
+        assert_eq!(labels, ["Downloads", "Programs and Features", "My Computer", "a.txt - Notepad", "Control Panel"]);
+        // Other programs keep their program's button.
+        assert_eq!(button_of("k".into(), "N".into(), None), ("k".to_string(), "N".to_string()));
+        assert_eq!(button_of("k".into(), "N".into(), Some(Notepad)), ("k".to_string(), "N".to_string()));
     }
 
     #[test]

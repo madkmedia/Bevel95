@@ -216,6 +216,10 @@ pub const WM_TASK_AT: u32 = WM_APP + 16;
 /// The picture store's thread read pictures (brief 125): an open XP or 7 Start menu takes them
 /// up (`popup::pictures_arrived`). It only paints, so it is not registered by name.
 pub const WM_PICTURES_ARRIVED: u32 = WM_APP + 60;
+/// The thread that asks Explorer's windows for their places found an answer changed
+/// (`explorer_place`: a window showing the Control Panel or one of its pages): the windows are read
+/// again. It only reads and paints, so it is not registered by name.
+pub const WM_PLACES_READ: u32 = WM_APP + 61;
 /// The colors were chosen (the Colors submenu, Quick Search, a live test): wParam = its index
 /// in `Depth::ALL` (0: 16 Colors, 1: 256 Colors, 2: True Color; before 256 Colors came, 1 was
 /// True Color).
@@ -685,7 +689,7 @@ impl App {
     /// A window's picture: the classic one Bevel95 has for it (Notepad's, Explorer's), else
     /// its own icon.
     pub fn window_icon(&self, id: u64) -> Option<Icon> {
-        match self.windows.iter().find(|w| w.id == id).and_then(|w| w.classic) {
+        match self.classic_of(id) {
             Some(kind) => Some(self.classic_picture(kind, 16)),
             None => self.icons.get(&id).cloned().flatten(),
         }
@@ -702,10 +706,18 @@ impl App {
         }
     }
 
+    /// The kind of classic picture window `id` shows, if any. Under the 7 style a Control Panel
+    /// window has a slot of its own (`ClassicWindow::own_group`) and shows its own picture: 7's
+    /// Control Panel picture is not among Bevel95's, and today's is 7's design (PROVISIONAL).
+    fn classic_of(&self, id: u64) -> Option<window_icons::ClassicWindow> {
+        let kind = self.windows.iter().find(|w| w.id == id).and_then(|w| w.classic)?;
+        let own_picture = self.bar_style == theme::BarStyle::Seven && kind == window_icons::ClassicWindow::ControlPanel;
+        (!own_picture).then_some(kind)
+    }
+
     /// The kind of classic picture a button's first window has, if any.
     fn group_classic(&self, group: &Group) -> Option<window_icons::ClassicWindow> {
-        let first = *group.windows.first()?;
-        self.windows.iter().find(|w| w.id == first).and_then(|w| w.classic)
+        self.classic_of(*group.windows.first()?)
     }
 
     /// A button's own picture under XP's and 7's styles at `side` (their slots and buttons above
@@ -736,11 +748,11 @@ impl App {
 
     /// Whether a button shows a classic picture Bevel95 has for its first window.
     fn group_is_classic(&self, group: &Group) -> bool {
-        group.windows.first().is_some_and(|&first| self.windows.iter().find(|w| w.id == first).and_then(|w| w.classic).is_some())
+        group.windows.first().is_some_and(|&first| self.classic_of(first).is_some())
     }
 
     /// A button's picture: its first window's, except that a button holding several of
-    /// Explorer's windows shows a folder.
+    /// Explorer's folder windows shows a folder (Control Panel's keep Control Panel's).
     fn group_icon(&self, group: &Group) -> Option<Icon> {
         let first = *group.windows.first()?;
         match self.group_classic(group) {
@@ -4525,6 +4537,10 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             popup::pictures_arrived();
             return 0;
         }
+        WM_PLACES_READ => {
+            refresh(bar);
+            return 0;
+        }
         WM_VOLUME_CHANGED => {
             let (muted, level) = audio::Volume::open().map_or((false, 1.0), |v| (v.muted(), v.level()));
             let changed = with_app(|app| {
@@ -5315,7 +5331,10 @@ mod tests {
         }
         left.sort();
         // (WM_MENU_PRESENT, brief 125: a layered menu presents its picture again; it only paints)
-        assert_eq!(left, ["WM_FIND_PROGRAMS_READ", "WM_MENU_PRESENT", "WM_PICTURES_ARRIVED", "WM_RELEASE_WIN", "WM_REPAINT", "WM_TASK_AT", "WM_VOLUME_CHANGED"]);
+        assert_eq!(
+            left,
+            ["WM_FIND_PROGRAMS_READ", "WM_MENU_PRESENT", "WM_PICTURES_ARRIVED", "WM_PLACES_READ", "WM_RELEASE_WIN", "WM_REPAINT", "WM_TASK_AT", "WM_VOLUME_CHANGED"]
+        );
     }
 
     /// One bar holds the place; once it is given up (closed), a new bar takes it at once, while the

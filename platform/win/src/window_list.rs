@@ -255,8 +255,11 @@ pub fn window_info(hwnd: HWND, programs: &mut Programs) -> WindowInfo {
     let program = programs.of(hwnd);
     let exe = Path::new(&program.path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
     let (class, raw_title) = (class_name(hwnd), title(hwnd));
-    let classic = window_icons::classify(&exe, &class, &raw_title, places());
-    let title = window_icons::classic_title(&exe, &class, &raw_title, places());
+    // Asked of the window's shell view, off this thread (`explorer_place`), never of its title.
+    let control_panel =
+        exe.eq_ignore_ascii_case("explorer.exe") && class == "CabinetWClass" && crate::explorer_place::control_panel(hwnd, &raw_title);
+    let classic = window_icons::classify(&exe, &class, &raw_title, places(), control_panel);
+    let title = window_icons::classic_title(&exe, &class, &raw_title, places(), control_panel);
     let (group, app_name) = if exe.eq_ignore_ascii_case("ApplicationFrameHost.exe") {
         // Modern apps (Settings, Calculator, ...) all run inside this one helper program;
         // tell them apart by title rather than lumping them together.
@@ -264,7 +267,7 @@ pub fn window_info(hwnd: HWND, programs: &mut Programs) -> WindowInfo {
     } else if program.path.is_empty() {
         (format!("class:{class}"), title.clone())
     } else {
-        (program.path.to_lowercase(), program.name)
+        bevel_core::tasks::button_of(program.path.to_lowercase(), program.name, classic)
     };
     WindowInfo { id: hwnd as u64, title, group, app_name, flashing: false, classic }
 }
