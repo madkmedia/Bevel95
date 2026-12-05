@@ -333,6 +333,8 @@ pub struct FolderWindow {
     /// XP's task pane (`xp_tasks`): shown where the web view's panel would be, while the web view
     /// is on (Folder Options' "Show common tasks in folders"), the tree is off and it fits.
     pub tasks: xp_tasks::Pane,
+    /// The window shows the Recycle Bin (`set_bin`): its columns, its menus, its web view page.
+    pub bin: bool,
 }
 
 /// Where the web view puts its panel: beside the icons, 98's band above them, or nowhere.
@@ -413,6 +415,7 @@ impl FolderWindow {
             middle_press: None,
             xp: false,
             tasks: xp_tasks::Pane::default(),
+            bin: false,
         };
         w.view.active = true;
         w.view.keep_order(!files);
@@ -732,6 +735,10 @@ impl FolderWindow {
     /// nothing else happened (the slow click is used up either way).
     pub fn slow_rename_due(&mut self) -> Option<usize> {
         let (id, ..) = self.slow_rename.take()?;
+        // Nothing in the Recycle Bin is renamed (its Rename was always grayed).
+        if self.bin {
+            return None;
+        }
         let i = self.view.index_of(&id)?;
         (self.view.selection() == vec![i] && self.view.renaming().is_none() && self.active && !self.tree_focus && !self.field.focused).then_some(i)
     }
@@ -992,7 +999,9 @@ impl FolderWindow {
         let infos = order
             .map(|i| {
                 let it = &self.view.items[i];
-                web::Info::of(it, self.spaces.get(&it.id).copied(), self.web.attributes.get(&it.id).copied())
+                let mut info = web::Info::of(it, self.spaces.get(&it.id).copied(), self.web.attributes.get(&it.id).copied());
+                info.origin = self.view.origins.get(&it.id).cloned().unwrap_or_default();
+                info
             })
             .collect();
         (infos, count)
@@ -1003,7 +1012,9 @@ impl FolderWindow {
         let WebArea::Panel(p) = self.web_area() else { return None };
         let fonts = self.web.fonts.as_ref()?;
         let (infos, count) = if self.barricaded() { (Vec::new(), 0) } else { self.web_selection() };
-        Some((p, web::lay_out(self.era, fonts, p.w, &self.place_name, &self.web, &infos, count, !self.files)))
+        // (The Recycle Bin's page is told instead whether it is empty.)
+        let last = if self.bin { self.view.items.is_empty() } else { !self.files };
+        Some((p, web::lay_out(self.era, fonts, p.w, &self.place_name, &self.web, &infos, count, last)))
     }
 
     /// The panel's scroll bar (its whole height at the panel's right), while the text is taller.
@@ -1274,8 +1285,32 @@ impl FolderWindow {
     /// bar down, as wide as the list beside it.
     pub fn set_items(&mut self, items: Vec<Item>) {
         let first = self.view.items.is_empty() && !items.is_empty();
+        self.set_items_inner(items, first);
+    }
+
+    /// Which columns Details shows here: a folder's, My Computer's or the Recycle Bin's.
+    pub fn columns(&self) -> crate::desktop_icons::Columns {
+        use crate::desktop_icons::Columns;
+        if self.bin {
+            Columns::RecycleBin
+        } else if self.files {
+            Columns::Folder
+        } else {
+            Columns::MyComputer
+        }
+    }
+
+    /// Shows the Recycle Bin (`true`) or not: its columns, menus and web view page; nothing of a
+    /// file is opened, copied or renamed from it. The platform sets it with the place.
+    pub fn set_bin(&mut self, bin: bool) {
+        self.bin = bin;
+        self.view.set_details(self.columns());
+        self.update_grayed();
+    }
+
+    fn set_items_inner(&mut self, items: Vec<Item>, first: bool) {
         self.fit();
-        self.view.set_details(if self.files { crate::desktop_icons::Columns::Folder } else { crate::desktop_icons::Columns::MyComputer });
+        self.view.set_details(self.columns());
         self.view.spaces = self.spaces.iter().map(|(k, s)| (k.clone(), (s.free, s.capacity))).collect();
         self.view.set_files(items);
         if let Some(font) = self.font.clone() {
@@ -1733,7 +1768,7 @@ impl FolderWindow {
     /// Shows the folder as remembered (or as it opens: `opening_view`).
     pub fn apply_view_state(&mut self, v: &saved::ViewState) {
         self.set_view_mode(v.mode);
-        self.view.set_details(if self.files { crate::desktop_icons::Columns::Folder } else { crate::desktop_icons::Columns::MyComputer });
+        self.view.set_details(self.columns());
         self.view.set_columns(&v.columns);
         // My Computer keeps its own order unless another was chosen.
         if self.files || v.arrange != crate::desktop_icons::Arrange::Name || v.reversed {
@@ -1893,7 +1928,8 @@ impl FolderWindow {
         let items: Vec<&Item> = selection.iter().map(|&i| &self.view.items[i]).collect();
         let left = match items.as_slice() {
             // Windows 2000 named a file's type and size (`win2000-truecolor-explorer-webview-off`).
-            [one] if self.era == Era::Win2000 && !one.folder && !matches!(one.picture, Picture::Art(_)) && !one.type_name.is_empty() => {
+            // (Not in the Recycle Bin: "1 object(s) selected", `win2000-truecolor-recycle-details-one`.)
+            [one] if self.era == Era::Win2000 && !self.bin && !one.folder && !matches!(one.picture, Picture::Art(_)) && !one.type_name.is_empty() => {
                 status::type_and_size(&one.type_name, one.size)
             }
             _ if self.xp => status::selected_xp(selection.len()),
@@ -1929,6 +1965,8 @@ impl FolderWindow {
             web: (self.era == Era::Win98).then_some(self.web.on),
             undo: self.undo.as_ref().map(|s| (s.label(self.era), s.help())),
             xp: self.xp,
+            bin: self.bin,
+            bin_full: self.bin && !self.view.items.is_empty(),
         }
     }
 
@@ -2250,6 +2288,9 @@ impl FolderWindow {
 
     /// Starts renaming icon `i` (F2, Rename). False if it cannot be renamed.
     pub fn begin_rename(&mut self, i: usize) -> bool {
+        if self.bin {
+            return false;
+        }
         let ok = self.view.begin_rename(i);
         if ok {
             // The rename box takes the keyboard from the address field (brief 97).

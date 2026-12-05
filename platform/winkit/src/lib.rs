@@ -51,6 +51,7 @@ pub mod panic;
 pub mod picture_file;
 pub mod pointer;
 pub mod quiet;
+pub mod recycle;
 pub mod undo;
 pub mod shell;
 pub mod shortcut;

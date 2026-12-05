@@ -67,6 +67,8 @@ pub enum Command {
     HelpAndSupport,
     /// Windows XP's Help > About Windows: About Bevel95 (the bar's).
     AboutWindows,
+    /// The Recycle Bin's Restore: the selected items back to their original places.
+    Restore,
 }
 
 impl Command {
@@ -89,7 +91,7 @@ impl Command {
                     | DesktopCommand::ItemProperties
                     | DesktopCommand::EmptyRecycleBin
             ),
-            Command::InvertSelection => true,
+            Command::InvertSelection | Command::Restore => true,
             _ => false,
         }
     }
@@ -179,6 +181,10 @@ pub struct State {
     pub undo: Option<(String, String)>,
     /// Windows XP's folder window: XP's views (Tiles, Icons, List, Details).
     pub xp: bool,
+    /// The window shows the Recycle Bin (its own File menu, Arrange Icons and menus on items:
+    /// `recycle`), and whether it holds anything (Empty Recycle Bin grayed while empty).
+    pub bin: bool,
+    pub bin_full: bool,
 }
 
 /// The menu bar's titles (Windows 95's Help, 98's Favorites and Help, 2000's Favorites, Tools and
@@ -284,6 +290,9 @@ fn help_rows() -> Vec<Row> {
 }
 
 fn file_rows(s: &State) -> Vec<Row> {
+    if s.bin {
+        return bin_file_rows(s);
+    }
     let old = s.era == Era::Win95;
     let mut rows = Vec::new();
     // The selection's own commands first, Open in bold (the default).
@@ -327,7 +336,62 @@ fn file_rows(s: &State) -> Vec<Row> {
     rows
 }
 
+/// The Recycle Bin's File menu (`*-truecolor-recycle-menu-file-*`, the same in the three looks
+/// but for 98's place lines): with a selection Restore and a line first; Empty Recycle Bin (grayed
+/// while the Recycle Bin is empty); Delete and Properties (grayed with nothing selected); Close.
+/// Left out, not grayed: Create Shortcut and Rename (always grayed there), 98's ticked "Recycle
+/// Bin" line and Work Offline.
+fn bin_file_rows(s: &State) -> Vec<Row> {
+    let some = !s.kinds.is_empty();
+    let mut rows = Vec::new();
+    if some {
+        rows.push(Row::item("R&estore", Command::Restore, restore_help(s.era)));
+        rows.push(Row::separator());
+    }
+    rows.push(Row::item("Empty Recycle &Bin", Command::Shared(D::EmptyRecycleBin), "Empties the Recycle Bin.").grayed(!s.bin_full));
+    rows.push(Row::separator());
+    rows.push(Row::item("&Delete", Command::Shared(D::Delete), "Deletes the selected items.").grayed(!some));
+    rows.push(Row::item("P&roperties", Command::Shared(D::ItemProperties), "Displays the properties of the selected items.").grayed(!some));
+    rows.push(Row::separator());
+    rows.push(Row::item("&Close", Command::Close, "Closes the window."));
+    rows
+}
+
+/// Restore's status bar words (95 says "location", 98 and 2000 "locations").
+fn restore_help(era: Era) -> &'static str {
+    if era == Era::Win95 { "Returns the selected items to their original location." } else { "Returns the selected items to their original locations." }
+}
+
+/// The menu on Recycle Bin items (`*-truecolor-recycle-rmenu-item`, `-several`): Restore,
+/// Delete, Properties in bold (the default). Cut, which the originals had (a later Paste moved
+/// the item out), is left out.
+pub fn bin_item_rows(era: Era) -> Vec<Row> {
+    let mut properties = Row::item("P&roperties", Command::Shared(D::ItemProperties), "Displays the properties of the selected items.");
+    properties.entry.bold = true;
+    vec![
+        Row::item("R&estore", Command::Restore, restore_help(era)),
+        Row::separator(),
+        Row::item("&Delete", Command::Shared(D::Delete), "Deletes the selected items."),
+        Row::separator(),
+        properties,
+    ]
+}
+
 fn edit_rows(s: &State) -> Vec<Row> {
+    if s.bin {
+        // Undo as everywhere; Cut, Copy and the Pastes are left out in the Recycle Bin (Cut and a
+        // later Paste moved an item out there; Copy was always grayed).
+        let undo = match &s.undo {
+            Some((label, help)) => Row::item(label, Command::Undo, help),
+            None => Row::item(crate::drag::empty_undo_label(s.era), Command::Undo, "Undoes the previous file operation.").grayed(true),
+        };
+        return vec![
+            undo,
+            Row::separator(),
+            Row::item("Select &All\tCtrl+A", Command::SelectAll, "Selects all items in the window."),
+            Row::item("&Invert Selection", Command::InvertSelection, "Reverses which items are selected and which are not."),
+        ];
+    }
     let paste = s.files && s.can_paste;
     let copy_help = if s.era == Era::Win95 {
         "Copies the selected items to the Clipboard. Use Paste to put them in the new location."
@@ -479,6 +543,16 @@ pub fn background_rows(s: &State) -> Vec<Row> {
     if rows.last().is_some_and(|r| r.entry.kind != EntryKind::Separator) {
         rows.push(Row::separator());
     }
+    if s.bin {
+        // The Recycle Bin's (`*-recycle-rmenu-empty`): Paste and Paste Shortcut left out (always
+        // grayed there but after a Cut, which is left out); Undo; Properties: the Recycle Bin's.
+        if let Some((label, help)) = &s.undo {
+            rows.push(Row::item(label, Command::Undo, help));
+            rows.push(Row::separator());
+        }
+        rows.push(Row::item("P&roperties", Command::FolderProperties, "Displays properties for this folder."));
+        return rows;
+    }
     rows.push(Row::item("&Paste", Command::Shared(D::Paste), "Inserts the items you have copied or cut into the selected location.").grayed(!paste));
     rows.push(
         Row::item("Paste &Shortcut", Command::Shared(D::PasteShortcut), "Creates shortcuts to the items you have copied or cut into the selected location.")
@@ -543,6 +617,25 @@ pub fn sub_rows(s: &State, sub: Sub) -> Vec<Row> {
 /// space, 4401); by Drive Letter's "Sorts items alphabetically by name." is the captures' own
 /// (`*-arrange-mc-large-menu-view-arrange`, the entry highlighted).
 fn arrange_rows(s: &State) -> Vec<Row> {
+    if s.bin {
+        // The Recycle Bin's (`*-recycle-menu-view-arrange`, the same in the three looks; the
+        // words Windows 95's, read off its status bar: `seq/win95/view-arrange`).
+        let entries: [(&str, Arrange, &str); 5] = [
+            ("by &Name", Arrange::Name, "Sorts items alphabetically by name."),
+            ("by &Origin", Arrange::Origin, "Sorts items according to their original location."),
+            ("by &Delete Date", Arrange::Date, "Sorts items by the date on which they were deleted."),
+            ("by &Type", Arrange::Type, "Sorts items by type."),
+            ("by &Size", Arrange::Size, "Sorts items by size, from smallest to largest."),
+        ];
+        let mut rows: Vec<Row> = entries.iter().map(|&(label, by, help)| Row::item(label, Command::Shared(D::Arrange(by)), help)).collect();
+        rows.push(Row::separator());
+        rows.push(
+            Row::item("&Auto Arrange", Command::Shared(D::AutoArrange), "Arranges the icons automatically.")
+                .ticked(s.auto_arrange)
+                .grayed(!s.mode.arranged_freely()),
+        );
+        return rows;
+    }
     let entries: [(&str, Arrange, &str); 4] = if s.files {
         [
             ("by &Name", Arrange::Name, "Sorts items alphabetically by name."),
@@ -655,7 +748,42 @@ mod tests {
     }
 
     fn state(kinds: &[ItemKind], files: bool) -> State {
-        State { era: Era::Win95, kinds: kinds.to_vec(), files, can_paste: false, status_bar: true, auto_arrange: false, nav: Nav::default(), tree: None, mode: ViewMode::Large, web: None, undo: None, xp: false }
+        State { era: Era::Win95, kinds: kinds.to_vec(), files, can_paste: false, status_bar: true, auto_arrange: false, nav: Nav::default(), tree: None, mode: ViewMode::Large, web: None, undo: None, xp: false, bin: false, bin_full: false }
+    }
+
+    /// The Recycle Bin's menus as each look had them (`*-truecolor-recycle-menu-*`), limited to
+    /// what works: File with and without a selection, Empty grayed while empty; the menu on items;
+    /// Arrange Icons by Origin and by Delete Date; no Cut, Copy, Paste, Rename or New anywhere.
+    #[test]
+    fn the_recycle_bins_menus_are_its_own() {
+        for era in [Era::Win95, Era::Win98, Era::Win2000] {
+            let mut s = state(&[ItemKind::File], true);
+            s.era = era;
+            s.bin = true;
+            s.bin_full = true;
+            let file = bar_rows(&s, 0);
+            assert_eq!(labels(&file), ["R&estore", "-", "Empty Recycle &Bin", "-", "&Delete", "P&roperties", "-", "&Close"], "{era:?}");
+            assert_eq!(file[0].command, Some(Command::Restore));
+            assert_eq!(file[0].help, if era == Era::Win95 { "Returns the selected items to their original location." } else { "Returns the selected items to their original locations." });
+            s.kinds.clear();
+            let none = bar_rows(&s, 0);
+            assert_eq!(labels(&none), ["Empty Recycle &Bin", "-", "&Delete", "P&roperties", "-", "&Close"]);
+            assert!(!none[0].entry.disabled && none[2].entry.disabled && none[3].entry.disabled);
+            s.bin_full = false;
+            assert!(bar_rows(&s, 0)[0].entry.disabled, "Empty grayed while empty");
+            let edit = labels(&bar_rows(&s, 1));
+            assert!(!edit.iter().any(|l| l.contains("Cu&t") || l.contains("&Paste") || l.contains("&Copy")), "{edit:?}");
+            let arrange = labels(&sub_rows(&s, Sub::Arrange));
+            assert_eq!(arrange, ["by &Name", "by &Origin", "by &Delete Date", "by &Type", "by &Size", "-", "&Auto Arrange"]);
+            let item = bin_item_rows(era);
+            assert_eq!(labels(&item), ["R&estore", "-", "&Delete", "-", "P&roperties"]);
+            assert!(item[4].entry.bold);
+            let back = labels(&background_rows(&s));
+            assert!(!back.iter().any(|l| l.contains("Paste") || l.contains("Ne&w")), "{back:?}");
+            assert_eq!(back.last().map(String::as_str), Some("P&roperties"));
+            // Restore acts on the selection: a menu whose items went meanwhile does nothing.
+            assert!(Command::Restore.acts_on_selection());
+        }
     }
 
     #[test]

@@ -52,19 +52,29 @@ pub enum Columns {
     Folder,
     /// My Computer: Name, Type, Total Size, Free Space.
     MyComputer,
+    /// The Recycle Bin: Name, Original Location, Date Deleted, Type, Size (the same in the three
+    /// looks: `*-truecolor-recycle-details`).
+    RecycleBin,
 }
 
 impl Columns {
-    pub fn titles(self) -> [&'static str; 4] {
+    pub fn titles(self) -> &'static [&'static str] {
         match self {
-            Columns::Folder => ["Name", "Size", "Type", "Modified"],
-            Columns::MyComputer => ["Name", "Type", "Total Size", "Free Space"],
+            Columns::Folder => &["Name", "Size", "Type", "Modified"],
+            Columns::MyComputer => &["Name", "Type", "Total Size", "Free Space"],
+            Columns::RecycleBin => &["Name", "Original Location", "Date Deleted", "Type", "Size"],
         }
+    }
+
+    /// How many columns there are.
+    pub fn count(self) -> usize {
+        self.titles().len()
     }
 
     /// The columns' widths as each Windows first showed them.
     pub fn default_widths(self, era: Era) -> Vec<i32> {
         match (self, era) {
+            (Columns::RecycleBin, _) => vec![120, 120, 108, 120, 48],
             (Columns::MyComputer, _) => vec![120, 150, 90, 90],
             (Columns::Folder, Era::Win2000) => vec![120, 96, 120, 120],
             (Columns::Folder, _) => vec![120, 60, 120, 120],
@@ -72,10 +82,10 @@ impl Columns {
     }
 
     /// XP's titles (its folder's last column is "Date Modified").
-    pub fn xp_titles(self) -> [&'static str; 4] {
+    pub fn xp_titles(self) -> &'static [&'static str] {
         match self {
-            Columns::Folder => ["Name", "Size", "Type", "Date Modified"],
-            Columns::MyComputer => self.titles(),
+            Columns::Folder => &["Name", "Size", "Type", "Date Modified"],
+            Columns::MyComputer | Columns::RecycleBin => self.titles(),
         }
     }
 
@@ -84,7 +94,7 @@ impl Columns {
     pub fn xp_widths(self) -> Vec<i32> {
         match self {
             Columns::Folder => vec![180, 96, 120, 120],
-            Columns::MyComputer => self.default_widths(Era::Win2000),
+            Columns::MyComputer | Columns::RecycleBin => self.default_widths(Era::Win2000),
         }
     }
 
@@ -93,11 +103,21 @@ impl Columns {
         match self {
             Columns::Folder => k == 1,
             Columns::MyComputer => k >= 2,
+            Columns::RecycleBin => k == 4,
         }
     }
 
     /// What a click on column `k`'s header sorts by.
     pub fn sorts_by(self, k: usize) -> Arrange {
+        if self == Columns::RecycleBin {
+            return match k {
+                1 => Arrange::Origin,
+                2 => Arrange::Date,
+                3 => Arrange::Type,
+                4 => Arrange::Size,
+                _ => Arrange::Name,
+            };
+        }
         match (self, k) {
             (Columns::Folder, 1) | (Columns::MyComputer, 2) => Arrange::Size,
             (Columns::Folder, 2) | (Columns::MyComputer, 1) => Arrange::Type,
@@ -108,7 +128,7 @@ impl Columns {
 
     /// The column a sort shows its arrow on (2000).
     pub fn column_of(self, by: Arrange) -> usize {
-        (0..4).find(|&k| self.sorts_by(k) == by).unwrap_or(0)
+        (0..self.count()).find(|&k| self.sorts_by(k) == by).unwrap_or(0)
     }
 }
 
@@ -161,6 +181,34 @@ pub fn date_text(era: Era, local: u64) -> String {
     };
     let year = if era == Era::Win2000 { year.to_string() } else { format!("{:02}", year.rem_euclid(100)) };
     format!("{month}/{d}/{year} {h12}:{m:02} {ampm}")
+}
+
+/// The Recycle Bin's order (`*-truecolor-recycle-sort-*`, the three looks alike but for ties):
+/// no folders first; by Name, by Origin (the folder deleted from), by Delete Date (OLDEST first,
+/// unlike a folder's Modified), by Type, by Size (bytes, smallest first); ties by name, then by
+/// the time deleted (98's and 2000's ties kept the order shown before: not copied, PROVISIONAL).
+/// `item.modified` holds the time deleted. A second click turns the whole order round (the caller).
+pub fn bin_order(items: &mut [Item], by: Arrange, origins: &HashMap<String, String>) {
+    let mut keyed: Vec<(String, String, String, Item)> = items
+        .iter()
+        .map(|i| {
+            let origin = origins.get(&i.id).map(|o| o.to_lowercase()).unwrap_or_default();
+            (i.name.to_lowercase(), origin, i.type_name.to_lowercase(), i.clone())
+        })
+        .collect();
+    keyed.sort_by(|a, b| {
+        let first = match by {
+            Arrange::Name => std::cmp::Ordering::Equal,
+            Arrange::Origin => a.1.cmp(&b.1),
+            Arrange::Date => a.3.modified.cmp(&b.3.modified),
+            Arrange::Type => a.2.cmp(&b.2),
+            Arrange::Size => a.3.size.cmp(&b.3.size),
+        };
+        first.then_with(|| a.0.cmp(&b.0)).then_with(|| a.3.modified.cmp(&b.3.modified)).then_with(|| a.3.id.cmp(&b.3.id))
+    });
+    for (slot, k) in items.iter_mut().zip(keyed) {
+        *slot = k.3;
+    }
 }
 
 /// A local time as a FILETIME (for tests and the comparisons: the Reference PCs' dates).
@@ -593,6 +641,13 @@ impl Desktop {
             }
             return;
         }
+        if self.details == Columns::RecycleBin {
+            bin_order(files, by, &self.origins);
+            if self.reversed {
+                files.reverse();
+            }
+            return;
+        }
         crate::desktop_icons::arrange(files, by);
         if self.host == Host::Window && self.era == Era::Win2000 && by == Arrange::Date {
             let folders = files.iter().filter(|i| i.folder).count();
@@ -624,7 +679,7 @@ impl Desktop {
                     return given(a).cmp(&given(b));
                 }
                 let key = match by {
-                    Arrange::Name => std::cmp::Ordering::Equal,
+                    Arrange::Name | Arrange::Origin => std::cmp::Ordering::Equal,
                     Arrange::Type => a.type_name.to_lowercase().cmp(&b.type_name.to_lowercase()),
                     Arrange::Size => space(a).1.cmp(&space(b).1),
                     Arrange::Date => space(a).0.cmp(&space(b).0),
@@ -770,7 +825,7 @@ impl Desktop {
     /// Details: an item's other columns (size, type, date; a drive's type, size and free space).
     fn paint_cells(&self, tmp: &mut Framebuffer, font: &Font, i: usize, cell: Rect, region: Rect) {
         let mut x = cell.x + self.columns.first().copied().unwrap_or(0);
-        for k in 1..self.columns.len().min(4) {
+        for k in 1..self.columns.len().min(self.details.count()) {
             let w = self.columns[k];
             let text = self.cell_text(i, k);
             if w > 0 && !text.is_empty() && x < region.right() && x + w > region.x {
@@ -811,6 +866,13 @@ impl Desktop {
             (crate::desktop_icons::Columns::Folder, 3) => date_text(self.era, item.modified),
             (crate::desktop_icons::Columns::MyComputer, 2) => self.spaces.get(&item.id).map(|s| crate::folder::status::size_in(self.era, s.1)).unwrap_or_default(),
             (crate::desktop_icons::Columns::MyComputer, 3) => self.spaces.get(&item.id).map(|s| crate::folder::status::size_in(self.era, s.0)).unwrap_or_default(),
+            // The Recycle Bin: "C:\testa", "12/5/26 11:03 AM", the type, "1KB" (a 0-byte file
+            // "0KB", 95 to 2000 alike; 2000 showed the size taken on the disk: "4 KB" for 13 bytes,
+            // here the file's own size, PROVISIONAL).
+            (crate::desktop_icons::Columns::RecycleBin, 1) => self.origins.get(&item.id).cloned().unwrap_or_default(),
+            (crate::desktop_icons::Columns::RecycleBin, 2) => date_text(self.era, item.modified),
+            (crate::desktop_icons::Columns::RecycleBin, 3) => item.type_name.clone(),
+            (crate::desktop_icons::Columns::RecycleBin, 4) => kb_text(self.era, item.size),
             _ => String::new(),
         }
     }
@@ -1055,5 +1117,67 @@ mod tests {
         assert_eq!(header_hit(&w, 72, 200), Some(HeaderPart::Button(1)));
         assert_eq!(header_hit(&w, 72, 225), Some(HeaderPart::Button(1)));
         assert_eq!(header_hit(&w, 72, 600), Some(HeaderPart::Filler));
+    }
+
+    /// The Recycle Bin's Details: its five columns and their texts, the order by each header
+    /// (`*-truecolor-recycle-sort-*`: no folders first, Date Deleted oldest first, a second click
+    /// the exact reverse), and two items of one name from two folders kept apart by their ids.
+    #[test]
+    fn the_recycle_bin_sorts_by_each_column() {
+        use crate::desktop_icons::{Columns, Desktop, Item, Picture, ViewMode};
+        use crate::fb::Rect;
+        let item = |n: u32, name: &str, folder: bool, size: u64, minute: u64, kind: &str| Item {
+            id: format!("::recycled::C:\\$Recycle.Bin\\S-1\\$R{n}.txt"),
+            name: name.into(),
+            picture: Picture::Own(None),
+            shortcut: false,
+            folder,
+            type_name: kind.into(),
+            size,
+            modified: local_filetime(2026, 12, 5, 11, minute),
+        };
+        for era in [Era::Win95, Era::Win98, Era::Win2000] {
+            let mut d = Desktop::in_window(era, Rect::new(0, 0, 600, 300));
+            d.set_details(Columns::RecycleBin);
+            d.set_mode(ViewMode::Details);
+            d.origins = [(1, "C:\\testa"), (2, "C:\\testa"), (3, "C:\\testa"), (4, "C:\\testa"), (5, "C:\\testb")]
+                .iter()
+                .map(|(n, o)| (format!("::recycled::C:\\$Recycle.Bin\\S-1\\$R{n}.txt"), o.to_string()))
+                .collect();
+            d.set_files(vec![
+                item(1, "New WordPad Document", false, 4_608, 3, "WordPad Document"),
+                item(2, "New Bitmap Image", false, 0, 4, "Bitmap Image"),
+                item(3, "notes", false, 13, 5, "Text Document"),
+                item(4, "Sub folder", true, 9, 6, "File Folder"),
+                item(5, "notes", false, 32, 7, "Text Document"),
+            ]);
+            let order = |d: &Desktop| d.items.iter().map(|i| i.id.trim_start_matches("::recycled::C:\\$Recycle.Bin\\S-1\\$R").trim_end_matches(".txt").parse::<u32>().unwrap()).collect::<Vec<_>>();
+            assert_eq!(Columns::RecycleBin.count(), 5);
+            for (k, by, want) in [
+                (0, Arrange::Name, vec![2, 1, 3, 5, 4]),
+                (1, Arrange::Origin, vec![2, 1, 3, 4, 5]),
+                (2, Arrange::Date, vec![1, 2, 3, 4, 5]),
+                (3, Arrange::Type, vec![2, 4, 3, 5, 1]),
+                (4, Arrange::Size, vec![2, 4, 3, 5, 1]),
+            ] {
+                assert_eq!(Columns::RecycleBin.sorts_by(k), by);
+                d.sort(by, false);
+                assert_eq!(order(&d), want, "{era:?} {by:?}");
+                d.sort(by, true);
+                let mut back = want.clone();
+                back.reverse();
+                assert_eq!(order(&d), back, "{era:?} {by:?} again: the exact reverse");
+            }
+            d.sort(Arrange::Name, false);
+            // The two "notes": the same name, two folders, two ids, each its own row and origin.
+            let notes: Vec<usize> = (0..5).filter(|&i| d.items[i].name == "notes").collect();
+            assert_eq!(notes.len(), 2);
+            assert_ne!(d.items[notes[0]].id, d.items[notes[1]].id);
+            assert_eq!((d.cell_text(notes[0], 1), d.cell_text(notes[1], 1)), ("C:\\testa".to_string(), "C:\\testb".to_string()));
+            let i = d.index_of(&d.items[notes[0]].id.clone()).unwrap();
+            assert_eq!(d.cell_text(i, 4), kb_text(era, 13));
+            assert_eq!(d.cell_text(i, 2), date_text(era, local_filetime(2026, 12, 5, 11, 5)));
+            assert_eq!(d.cell_text(i, 3), "Text Document");
+        }
     }
 }

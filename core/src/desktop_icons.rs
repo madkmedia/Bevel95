@@ -326,10 +326,14 @@ pub enum Arrange {
     Name,
     Type,
     Size,
+    /// The time of the last change; in the Recycle Bin the time it was deleted (oldest first).
     Date,
+    /// The Recycle Bin's "by Origin": the folder an item was deleted from (elsewhere as Name).
+    Origin,
 }
 
 impl Arrange {
+    /// The desktop's and every folder's four (the Recycle Bin adds `Origin`).
     pub const ALL: [Arrange; 4] = [Arrange::Name, Arrange::Type, Arrange::Size, Arrange::Date];
 
     /// Its word in the places file.
@@ -339,11 +343,12 @@ impl Arrange {
             Arrange::Type => "type",
             Arrange::Size => "size",
             Arrange::Date => "date",
+            Arrange::Origin => "origin",
         }
     }
 
     pub fn from_word(word: &str) -> Option<Arrange> {
-        Arrange::ALL.into_iter().find(|a| a.word() == word)
+        Arrange::ALL.into_iter().chain([Arrange::Origin]).find(|a| a.word() == word)
     }
 }
 
@@ -360,7 +365,8 @@ pub fn arrange(items: &mut [Item], by: Arrange) {
     keyed.sort_by(|a, b| {
         let (ia, ib) = (&items[a.3], &items[b.3]);
         b.0.cmp(&a.0).then_with(|| match by {
-            Arrange::Name => a.1.cmp(&b.1),
+            // Only the Recycle Bin knows an item's original place (its own order: `views::bin_order`).
+            Arrange::Name | Arrange::Origin => a.1.cmp(&b.1),
             Arrange::Type => a.2.cmp(&b.2).then_with(|| a.1.cmp(&b.1)),
             Arrange::Size => ia.size.cmp(&ib.size).then_with(|| a.1.cmp(&b.1)),
             Arrange::Date => ib.modified.cmp(&ia.modified).then_with(|| a.1.cmp(&b.1)),
@@ -496,6 +502,9 @@ pub struct Desktop {
     pub details: views::Columns,
     /// My Computer's drives: free space and size, by id (Details' Total Size and Free Space).
     pub spaces: HashMap<String, (u64, u64)>,
+    /// The Recycle Bin's items: the folder each was deleted from, by id (Details' Original
+    /// Location, Arrange Icons' by Origin).
+    pub origins: HashMap<String, String>,
     /// The item a drag of files is over now, drawn selected while the pointer is on it (the
     /// Reference PCs: a folder, the Recycle Bin, a drive, a program).
     pub drop_hover: Option<usize>,
@@ -746,6 +755,7 @@ impl Desktop {
             viewport: area,
             details: views::Columns::Folder,
             spaces: HashMap::new(),
+            origins: HashMap::new(),
             drop_hover: None,
             right_press: false,
             ctrl_off: false,

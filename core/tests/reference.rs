@@ -5424,7 +5424,7 @@ fn folder_window_cases(out: &mut Vec<Case>, f95: &Fonts) {
 fn folder_menu_cases(out: &mut Vec<Case>, f95: &Fonts) {
     use bevel_core::desktop::{self, ItemKind};
     use bevel_core::folder::menus::{self, State, Sub};
-    let state = |kinds: &[ItemKind], files: bool| State { era: Era::Win95, kinds: kinds.to_vec(), files, can_paste: false, status_bar: true, auto_arrange: false, nav: Default::default(), tree: None, mode: Default::default(), web: None, undo: None, xp: false };
+    let state = |kinds: &[ItemKind], files: bool| State { era: Era::Win95, kinds: kinds.to_vec(), files, can_paste: false, status_bar: true, auto_arrange: false, nav: Default::default(), tree: None, mode: Default::default(), web: None, undo: None, xp: false, bin: false, bin_full: false };
     const FILE_NONE_MC: &[&str] = &["Create &Shortcut", "&Delete", "Rena&me", "P&roperties", "-", "&Close"];
     const FILE_DRIVE: &[&str] =
         &["&Open", "&Explore", "&Find...", "-", "F&ormat...", "-", "Create &Shortcut", "&Delete", "Rena&me", "P&roperties", "-", "&Close"];
@@ -5780,7 +5780,7 @@ fn explorer_toolbar_cases(out: &mut Vec<Case>, f98: &Fonts, f2k: &Fonts) {
 fn explorer_menu_cases(out: &mut Vec<Case>, f98: &Fonts, f2k: &Fonts) {
     use bevel_core::desktop::ItemKind;
     use bevel_core::folder::menus::{self, Nav, State};
-    let state = |era: Era, kinds: &[ItemKind], files: bool, nav: Nav| State { era, kinds: kinds.to_vec(), files, can_paste: false, status_bar: true, auto_arrange: false, nav, tree: None, mode: Default::default(), web: None, undo: None, xp: false };
+    let state = |era: Era, kinds: &[ItemKind], files: bool, nav: Nav| State { era, kinds: kinds.to_vec(), files, can_paste: false, status_bar: true, auto_arrange: false, nav, tree: None, mode: Default::default(), web: None, undo: None, xp: false, bin: false, bin_full: false };
     const FILE98: &[&str] = &[
         "&Open", "&Explore", "&Find...", "&Backup", "-", "F&ormat...", "-", "Create &Shortcut", "&Delete", "Rena&me", "P&roperties", "-", "My Computer", "-",
         "&Work Offline", "&Close",
@@ -5848,7 +5848,7 @@ fn explorer_menu_cases(out: &mut Vec<Case>, f98: &Fonts, f2k: &Fonts) {
 /// 75 from the first icon; the order with the moved icon last).
 fn arrange_menu_cases(out: &mut Vec<Case>, f98: &Fonts, f2k: &Fonts) {
     use bevel_core::folder::menus::{self, State, Sub};
-    let state = |era: Era, files: bool| State { era, kinds: Vec::new(), files, can_paste: false, status_bar: true, auto_arrange: false, nav: Default::default(), tree: None, mode: Default::default(), web: None, undo: None, xp: false };
+    let state = |era: Era, files: bool| State { era, kinds: Vec::new(), files, can_paste: false, status_bar: true, auto_arrange: false, nav: Default::default(), tree: None, mode: Default::default(), web: None, undo: None, xp: false, bin: false, bin_full: false };
     type Shot = (&'static str, &'static str, Era, (i32, i32), bool);
     let shots: [Shot; 9] = [
         ("vm-win95-arrange-mc-view", "vm/win95-truecolor-arrange-mc-large-menu-view-arrange.png", Era::Win95, (166, 157), false),

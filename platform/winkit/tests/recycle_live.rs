@@ -1,0 +1,113 @@
+//! The Recycle Bin through the shell's namespace, tried on this PC's real Recycle Bin with test
+//! files of its own only (ignored: `cargo test -p bevel-winkit --test recycle_live -- --ignored`).
+//! Two "Bevel95 test same.txt" from two scratch folders go into the Recycle Bin; they are found by
+//! their folder, told apart by the shell's identity, one is restored by its id (a second Restore
+//! of the same id is refused: it is gone), the other is deleted for good by its id. Nothing else of
+//! the Recycle Bin is touched, and no name of anything else in it is printed.
+
+use std::path::{Path, PathBuf};
+use std::ptr::null;
+
+use bevel_winkit::recycle::{self, Outcome};
+use windows_sys::Win32::UI::Shell::{FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW, SHFileOperationW};
+
+fn scratch() -> PathBuf {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..\\..\\private\\probes\\recycle-live");
+    std::fs::create_dir_all(&root).unwrap();
+    // Windows' file machinery takes no "\\?\" path.
+    let full = std::fs::canonicalize(root).unwrap().to_string_lossy().into_owned();
+    PathBuf::from(full.strip_prefix(r"\\?\").unwrap_or(&full))
+}
+
+/// One test file to the Recycle Bin (Windows' file machinery, FOF_ALLOWUNDO).
+fn to_bin(p: &Path) {
+    let mut from: Vec<u16> = p.as_os_str().encode_wide_vec();
+    from.push(0);
+    from.push(0);
+    let mut op = SHFILEOPSTRUCTW {
+        wFunc: FO_DELETE,
+        pFrom: from.as_ptr(),
+        pTo: null(),
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16,
+        ..Default::default()
+    };
+    // SAFETY: a double-null-terminated list of one path.
+    assert_eq!(unsafe { SHFileOperationW(&mut op) }, 0, "the test file went to the Recycle Bin");
+}
+
+trait Wide {
+    fn encode_wide_vec(&self) -> Vec<u16>;
+}
+impl Wide for std::ffi::OsStr {
+    fn encode_wide_vec(&self) -> Vec<u16> {
+        use std::os::windows::ffi::OsStrExt;
+        self.encode_wide().collect()
+    }
+}
+
+fn ours<'a>(items: &'a [recycle::BinItem], dir: &Path) -> Vec<&'a recycle::BinItem> {
+    let d = dir.to_string_lossy().to_lowercase();
+    items.iter().filter(|i| i.origin.to_lowercase() == d && i.name.starts_with("Bevel95 test same")).collect()
+}
+
+#[test]
+#[ignore = "uses this PC's Recycle Bin (own test files only)"]
+fn test_files_go_into_the_recycle_bin_and_come_out_by_their_identity() {
+    let root = scratch();
+    let (a, b) = (root.join("Bevel95 test a"), root.join("Bevel95 test b"));
+    // Leftovers of an earlier run that stopped half way: only this test's own, removed singly.
+    let leftovers: Vec<String> = recycle::read().unwrap().iter().filter(|i| !ours(std::slice::from_ref(i), &a).is_empty() || !ours(std::slice::from_ref(i), &b).is_empty()).map(|i| i.id.clone()).collect();
+    for id in leftovers {
+        println!("an earlier run's test item removed");
+        assert!(matches!(recycle::delete_for_good(&[id]), Outcome::Done(_)));
+    }
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    std::fs::write(a.join("Bevel95 test same.txt"), b"thirteen byte").unwrap();
+    std::fs::write(b.join("Bevel95 test same.txt"), b"thirty-two bytes of test text...").unwrap();
+    let before = std::time::SystemTime::now();
+    to_bin(&a.join("Bevel95 test same.txt"));
+    to_bin(&b.join("Bevel95 test same.txt"));
+
+    let items = recycle::read().expect("the Recycle Bin can be read");
+    let (in_a, in_b) = (ours(&items, &a), ours(&items, &b));
+    assert_eq!((in_a.len(), in_b.len()), (1, 1), "each test file found once by its folder");
+    let (ia, ib) = (in_a[0].clone(), in_b[0].clone());
+    assert_ne!(ia.id, ib.id, "two items of the same name are two identities");
+    assert_eq!((ia.size, ib.size), (13, 32));
+    assert_eq!(ia.extension, "txt");
+    assert!(!ia.folder);
+    // Deleted just now, in local time as the column shows it.
+    let local_now = bevel_winkit::shell::local_time(
+        before.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() * 10_000_000 + 116_444_736_000_000_000,
+    );
+    let off = (ia.deleted as i64 - local_now as i64).abs() / 10_000_000;
+    println!("deleted time off by {off} s; type text {:?}", ia.type_text);
+    assert!(off < 120, "Date Deleted is now in local time ({off} s off)");
+
+    // Restore the first by its id: back in its place.
+    assert!(matches!(recycle::restore(std::slice::from_ref(&ia.id)), Outcome::Done(_)));
+    assert!(a.join("Bevel95 test same.txt").exists(), "restored to its original place");
+    assert!(!b.join("Bevel95 test same.txt").exists(), "the other stays in the Recycle Bin");
+    // Again: it is gone from the Recycle Bin, so the command is refused and nothing happens.
+    assert!(matches!(recycle::restore(std::slice::from_ref(&ia.id)), Outcome::Gone { asked: 1, found: 0 }));
+    // A command naming one item gone and one there is refused whole.
+    assert!(matches!(recycle::delete_for_good(&[ia.id.clone(), ib.id.clone()]), Outcome::Gone { asked: 2, found: 1 }));
+    assert!(ours(&recycle::read().unwrap(), &b).len() == 1, "nothing was deleted by the refused command");
+
+    // Delete the second for good by its id: gone from the Recycle Bin, not back on the disk.
+    assert!(matches!(recycle::delete_for_good(std::slice::from_ref(&ib.id)), Outcome::Done(_)));
+    assert!(ours(&recycle::read().unwrap(), &b).is_empty(), "deleted for good");
+    assert!(!b.join("Bevel95 test same.txt").exists());
+
+    // What Empty would remove is the whole list: our item, put in again, is among it.
+    std::fs::write(b.join("Bevel95 test same.txt"), b"x").unwrap();
+    to_bin(&b.join("Bevel95 test same.txt"));
+    let would = recycle::would_empty().unwrap();
+    let mine = ours(&would, &b);
+    assert_eq!(mine.len(), 1, "the seam names the test item among what Empty would remove");
+    let id = mine[0].id.clone();
+    assert!(matches!(recycle::delete_for_good(&[id]), Outcome::Done(_)), "and it is removed singly, never by Empty");
+
+    std::fs::remove_dir_all(&root).unwrap();
+}

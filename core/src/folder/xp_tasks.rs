@@ -370,7 +370,8 @@ pub fn boxes(f: &Facts) -> Vec<TaskBox> {
         out.push(TaskBox { section: Section::Files, links, details: Vec::new() });
     }
     let places: &[Other] = match f.kind {
-        Kind::MyComputer => &[Other::NetworkPlaces, Other::MyDocuments, Other::SharedDocuments, Other::ControlPanel],
+        // (XP's Recycle Bin is not Bevel95's: it opens Windows' own window under XP.)
+        Kind::MyComputer | Kind::RecycleBin => &[Other::NetworkPlaces, Other::MyDocuments, Other::SharedDocuments, Other::ControlPanel],
         Kind::MyDocuments => &[Other::Desktop, Other::SharedDocuments, Other::MyComputer, Other::NetworkPlaces],
         Kind::Drive => &[Other::MyComputer, Other::MyDocuments, Other::SharedDocuments, Other::NetworkPlaces],
         Kind::Folder => &[Other::Parent, Other::MyDocuments, Other::SharedDocuments, Other::MyComputer, Other::NetworkPlaces],
@@ -409,7 +410,7 @@ fn details(f: &Facts, one: Option<&Info>) -> Vec<(String, bool)> {
     }
     let mut out = vec![(f.place_name.to_string(), true)];
     match f.kind {
-        Kind::MyComputer | Kind::MyDocuments => out.push(("System Folder".into(), false)),
+        Kind::MyComputer | Kind::MyDocuments | Kind::RecycleBin => out.push(("System Folder".into(), false)),
         Kind::Drive => {
             out.push((drive_type(f.pane.drive.unwrap_or(DriveKind::Fixed)).into(), false));
             out.extend(space_lines(f.space));
@@ -646,7 +647,7 @@ mod tests {
     use super::*;
 
     fn info(name: &str, what: What) -> Info {
-        Info { name: name.into(), file_name: name.into(), type_name: "Text Document".into(), size: 3113, modified: 0, what, attributes: None }
+        Info { name: name.into(), file_name: name.into(), type_name: "Text Document".into(), size: 3113, modified: 0, what, attributes: None, origin: String::new() }
     }
 
     fn labels(f: &Facts) -> Vec<(Section, Vec<String>)> {

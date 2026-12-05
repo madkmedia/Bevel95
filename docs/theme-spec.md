@@ -2320,3 +2320,19 @@ The window at the screen's top left, its own pixels (`win98-truecolor-hearts-*`;
 | Point cards at the hand's end | face up; across: the last card's right edge at x 320; down: centred on y 245 |
 | Score sheet | at (88, 142), 363 x 207 (dialog 502, 238 x 112 units); OK (288, 45) 60 x 23; names bold, centred on x 42, 112, 182, 252; leaders blue 0000FF |
 | Card back | its own (cut from the screen), cyan, blue, red and black weave; faces are CARDS.DLL's (Solitaire's) |
+
+## The Recycle Bin window (measured 2026-12-05 on the three Reference PCs)
+- Details columns, the same in 95, 98 and 2000: Name 120, Original Location 120, Date Deleted 108, Type 120, Size 48
+  (right-aligned); Date Deleted written as the look writes dates ("12/5/26 11:03 AM", 2000 "12/5/2026 12:09 PM").
+- Sorting by a header: no folders first; Date Deleted oldest first; Size by bytes; a second click is the exact reverse;
+  95 and 98 draw no arrow, 2000 its arrow.
+- Opening: 95 210 x 201 in Details without a toolbar; 98 512 x 461 in Large Icons with its web view; 2000 680 wide in
+  Details with its web panel.
+- Arrange Icons: by Name, by Origin, by Delete Date, by Type, by Size, Auto Arrange (grayed in Details).
+- Delete in the Recycle Bin and Empty Recycle Bin ask "Confirm File Delete" ("Are you sure you want to delete
+  'x'?") for one item and "Confirm Multiple File Delete" ("... these N items?") for several, the windows of the
+  desktop's Empty Recycle Bin.
+- 2000's web panel: push buttons 128 x 20 whatever their words, 13 pixels in from the text, 8 rows below the line
+  before them, a white face with the button edges (face color and white top-left, 808080 and 404040 bottom-right).
+- Flagged: 2000 wrote sizes as the room taken on the disk ("4 KB" for 13 bytes; Bevel95 the file's own size); 95
+  listed a deleted folder's files one by one (Bevel95, as 98 and 2000, the folder as one row).

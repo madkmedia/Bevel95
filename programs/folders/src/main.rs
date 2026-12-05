@@ -49,7 +49,7 @@ use bevel_winkit::log::{counted, data_dir, log, log_win32};
 use bevel_winkit::menu::{self, Outcome, Request};
 use bevel_winkit::shell::{self, Seen};
 use bevel_winkit::util::{Private, point, rect_h, rect_w, wide};
-use bevel_winkit::{font, look, shortcut_wizard};
+use bevel_winkit::{font, look, recycle, shortcut_wizard};
 use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromRect, MonitorFromWindow,
@@ -180,6 +180,9 @@ enum Shows {
     /// The desktop as a folder (98 and 2000: the address bar's list and Up from My Computer).
     Desktop,
     MyComputer,
+    /// Windows' own Recycle Bin, read and changed only through the shell (`winkit::recycle`), in
+    /// the 95, 98 and 2000 looks (under XP and 7 it opens Windows' own window, as before).
+    RecycleBin,
     Folder(PathBuf),
 }
 
@@ -192,6 +195,7 @@ impl Shows {
         match self {
             Shows::Desktop => DESKTOP.to_string(),
             Shows::MyComputer => MY_COMPUTER.to_string(),
+            Shows::RecycleBin => recycle::BIN_ID.to_string(),
             Shows::Folder(p) => p.to_string_lossy().to_lowercase(),
         }
     }
@@ -201,6 +205,7 @@ impl Shows {
         match self {
             Shows::Desktop => Place::Desktop,
             Shows::MyComputer => Place::MyComputer,
+            Shows::RecycleBin => Place::RecycleBin,
             Shows::Folder(p) => Place::Folder(p.to_string_lossy().into_owned()),
         }
     }
@@ -209,6 +214,7 @@ impl Shows {
         match place {
             Place::Desktop => Shows::Desktop,
             Place::MyComputer => Shows::MyComputer,
+            Place::RecycleBin => Shows::RecycleBin,
             Place::Folder(p) => Shows::Folder(PathBuf::from(p)),
         }
     }
@@ -230,6 +236,36 @@ struct Snapshot {
     free: Option<u64>,
     /// Each item's file attributes, by id (2000's web view says them).
     attributes: HashMap<String, u32>,
+    /// The Recycle Bin's items: the folder each was deleted from, by id (empty elsewhere).
+    origins: HashMap<String, String>,
+}
+
+/// A Recycle Bin item as the window shows it: the shell's own name, identity, original folder,
+/// time deleted (in `modified`) and size; its picture and type the look's for its kind of file,
+/// as everywhere else (`shell::quick_item` on its file's ending; the Recycle Bin's own files are
+/// never opened or read).
+fn bin_item(b: &recycle::BinItem, era: Era, kinds: &mut HashMap<(String, bool), shell::Kind>) -> Item {
+    let probe = if b.folder || b.extension.is_empty() { PathBuf::from("x") } else { PathBuf::from(format!("x.{}", b.extension)) };
+    let seen = Seen { path: probe, folder: b.folder, size: b.size, modified: 0, attributes: 0 };
+    let mut item = shell::quick_item(&seen, kinds, era);
+    item.id = b.id.clone();
+    item.name = b.name.clone();
+    item.size = b.size;
+    item.modified = b.deleted;
+    if item.type_name.is_empty() {
+        item.type_name = b.type_text.clone();
+    }
+    item
+}
+
+/// The Recycle Bin read for a window: its items and their original folders, or None when it could
+/// not be read.
+fn read_bin(era: Era, kinds: &mut HashMap<(String, bool), shell::Kind>) -> Option<Snapshot> {
+    let bin = recycle::read()?;
+    let origins = bin.iter().map(|b| (b.id.clone(), b.origin.clone())).collect();
+    let total_size = bin.iter().filter(|b| !b.folder).map(|b| b.size).sum();
+    let items = bin.iter().map(|b| bin_item(b, era, kinds)).collect();
+    Some(Snapshot { items, hidden: 0, total_size, spaces: HashMap::new(), free: None, attributes: HashMap::new(), origins })
 }
 
 /// What readers found, by window id and the reader's generation (`Generations`).
@@ -579,7 +615,7 @@ fn read_my_computer(era: Era, ask_lock: bool) -> Snapshot {
     }
     if era == Era::Win2000 && XP_STYLE.load(Ordering::SeqCst) {
         items.extend(xp_computer_folders());
-        return Snapshot { items, hidden: 0, total_size: 0, spaces, free: None, attributes: HashMap::new() };
+        return Snapshot { items, hidden: 0, total_size: 0, spaces, free: None, attributes: HashMap::new(), origins: HashMap::new() };
     }
     let control_panel = (file_ops::CONTROL_PANEL, "Control Panel", Art::ControlPanel);
     let printers = (file_ops::PRINTERS, "Printers", Art::Printers);
@@ -600,7 +636,7 @@ fn read_my_computer(era: Era, ask_lock: bool) -> Snapshot {
             modified: 0,
         });
     }
-    Snapshot { items, hidden: 0, total_size: 0, spaces, free: None, attributes: HashMap::new() }
+    Snapshot { items, hidden: 0, total_size: 0, spaces, free: None, attributes: HashMap::new(), origins: HashMap::new() }
 }
 
 /// XP's My Computer's "Files Stored on This Computer" (the survey, section 6): Shared Documents
@@ -649,6 +685,7 @@ fn start_reader(id: usize, shows: Shows, era: Era, stop: Arc<AtomicBool>, hub: H
         bevel_winkit::com::init();
         let mut last: Option<(Vec<Seen>, usize, u64)> = None;
         let mut last_drives: Option<Vec<(String, String)>> = None;
+        let mut last_bin: Option<Vec<(String, String, u64)>> = None;
         let mut known: HashMap<(PathBuf, u64), Item> = HashMap::new();
         let mut unreadable = Unreadable::new(by);
         // Each kind of file asked about once; the files whose own picture is still to be read.
@@ -663,7 +700,7 @@ fn start_reader(id: usize, shows: Shows, era: Era, stop: Arc<AtomicBool>, hub: H
         let ms = || started.elapsed().as_millis() as u64;
         while !stop.load(Ordering::SeqCst) {
             let listed = match &shows {
-                Shows::MyComputer => None,
+                Shows::MyComputer | Shows::RecycleBin => None,
                 Shows::Desktop => read_desktop(era),
                 Shows::Folder(dir) => shell::list_folder(dir).map(|(s, h)| (s, h.count, h.total_size)),
             };
@@ -674,6 +711,23 @@ fn start_reader(id: usize, shows: Shows, era: Era, stop: Arc<AtomicBool>, hub: H
                 note_lock(l, false);
             }
             let snapshot = match &shows {
+                // The Recycle Bin through the shell; told again only when something changed (an
+                // item came or went: by the shell's identities, names and times).
+                Shows::RecycleBin => match read_bin(era, &mut kinds) {
+                    Some(s) => {
+                        let seen: Vec<(String, String, u64)> = s.items.iter().map(|i| (i.id.clone(), i.name.clone(), i.modified)).collect();
+                        if last_bin.as_ref() == Some(&seen) {
+                            None
+                        } else {
+                            if last_bin.is_none() {
+                                log(&format!("folders: the Recycle Bin's {} items read in {} ms", seen.len(), started.elapsed().as_millis()));
+                            }
+                            last_bin = Some(seen);
+                            Some(s)
+                        }
+                    }
+                    None => None,
+                },
                 Shows::MyComputer => {
                     let s = read_my_computer(era, true);
                     let names: Vec<(String, String)> = s.items.iter().map(|i| (i.id.clone(), i.name.clone())).collect();
@@ -745,7 +799,7 @@ fn start_reader(id: usize, shows: Shows, era: Era, stop: Arc<AtomicBool>, hub: H
                                 _ => None,
                             };
                             let attributes = seen.iter().map(|s| (s.path.to_string_lossy().into_owned(), s.attributes)).collect();
-                            Some(Snapshot { items, hidden, total_size: total, spaces: HashMap::new(), free, attributes })
+                            Some(Snapshot { items, hidden, total_size: total, spaces: HashMap::new(), free, attributes, origins: HashMap::new() })
                         }
                     }
                 },
@@ -765,7 +819,7 @@ fn start_reader(id: usize, shows: Shows, era: Era, stop: Arc<AtomicBool>, hub: H
             }
             // A big folder is looked at less often (3000 items read every second cost a tenth
             // of a processor): once a second up to 300 items, then a second more per 300.
-            let items = last.as_ref().map_or(0, |(seen, ..)| seen.len());
+            let items = last.as_ref().map_or(0, |(seen, ..)| seen.len()).max(last_bin.as_ref().map_or(0, Vec::len));
             pace.read_at(ms());
             // A folder Windows watches (a fixed drive's, while its window can be seen) is read
             // again when Windows says it changed, at most once a second (`bevel_core::reread`),
@@ -1064,6 +1118,7 @@ fn items_ready(id: usize) {
             h.form.total_size = snapshot.total_size;
             h.form.spaces = snapshot.spaces;
             h.form.disk_free = snapshot.free;
+            h.form.view.origins = snapshot.origins;
             // The hidden items shown (Windows shows hidden items) are drawn faded.
             let hidden_ids = hidden_of(&snapshot.attributes);
             h.form.web.attributes = snapshot.attributes;
@@ -1233,6 +1288,7 @@ fn read_facts(shows: &Shows) -> Facts {
     let (items, my_computer) = match shows {
         Shows::MyComputer => (read_my_computer(Era::Win95, true).items.iter().filter(|i| matches!(i.picture, Picture::Art(Art::Drive(_)))).count(), true),
         Shows::Desktop => (read_desktop(Era::Win95).map_or(0, |(seen, ..)| seen.len() + 3), false),
+        Shows::RecycleBin => (recycle::count().max(0) as usize, false),
         Shows::Folder(p) => (shell::list_folder(p).map_or(0, |(seen, _)| seen.len()), false),
     };
     let locked = drive_letter_of(shows).filter(|&l| known_locked(l, true));
@@ -1246,6 +1302,7 @@ fn title_from(era: Era, shows: &Shows, facts: &Facts) -> (String, Small) {
     match shows {
         Shows::Desktop => ("Desktop".into(), Small::Desktop),
         Shows::MyComputer => ("My Computer".into(), Small::MyComputer),
+        Shows::RecycleBin => ("Recycle Bin".into(), Small::RecycleBin),
         Shows::Folder(p) => {
             let named = facts.names.get(&shows.key());
             if p.parent().is_none() {
@@ -1305,6 +1362,9 @@ fn named_place(arg: &str) -> Option<Shows> {
     if arg == DESKTOP {
         return Some(Shows::Desktop);
     }
+    if arg.eq_ignore_ascii_case(recycle::BIN_ID) || arg.eq_ignore_ascii_case("::{645FF040-5081-101B-9F08-00AA002F954E}") {
+        return Some(Shows::RecycleBin);
+    }
     let mut path = PathBuf::from(arg.trim_matches('"'));
     if path.as_os_str().len() == 2 && arg.ends_with(':') {
         path = PathBuf::from(format!("{arg}\\"));
@@ -1324,8 +1384,9 @@ fn show_new_place(h: &mut FolderHost, era: Era) {
         (true, bevel_core::folder::history::Place::Folder(p)) => p,
         (_, place) => bevel_core::folder::address::wording(era, &place, &title),
     };
-    let files = matches!(h.shows, Shows::Folder(_)) || h.shows == Shows::Desktop;
+    let files = matches!(h.shows, Shows::Folder(_) | Shows::RecycleBin) || h.shows == Shows::Desktop;
     h.form.show_place(&title, small_art(era, small), files, &address, listed_art(era, small));
+    h.form.set_bin(h.shows == Shows::RecycleBin);
     place_known(h, era, &title);
     apply_web(h, era);
     show_row(h);
@@ -1363,6 +1424,7 @@ fn place_known(h: &mut FolderHost, era: Era, title: &str) {
         .map(|p| match p {
             Place::Folder(_) => title_from(era, &Shows::of_place(p), &h.facts).0.trim().to_string(),
             Place::MyComputer => "My Computer".into(),
+            Place::RecycleBin => "Recycle Bin".into(),
             Place::Desktop => "Desktop".into(),
         })
         .collect();
@@ -1431,6 +1493,9 @@ fn web_place(era: Era, shows: &Shows, facts: &Facts) -> (WebKind, Option<bevel_c
     let (kind, picture, space) = match shows {
         Shows::MyComputer => (WebKind::MyComputer, Art::MyComputer, None),
         Shows::Desktop => (WebKind::Folder, Art::Folder, None),
+        // The Recycle Bin's picture empty or full, as the desktop's icon (the count asked of the
+        // shell on the facts' thread).
+        Shows::RecycleBin => (WebKind::RecycleBin, if facts.items > 0 { Art::RecycleFull } else { Art::RecycleEmpty }, None),
         Shows::Folder(p) if p.parent().is_none() => {
             let (_, small) = title_from(era, shows, facts);
             let drive = match small {
@@ -1517,7 +1582,95 @@ fn web_link(hwnd: HWND, link: Link) {
         Link::NetworkConnections => shell_open("shell:ConnectionsFolder".into()),
         // Windows' own, by its whole path (the third safety review of 2026-11-18, C1).
         Link::AddRemove => shell_open(shell::system_program("appwiz.cpl")),
+        // The Recycle Bin's page: as its File menu's commands.
+        Link::EmptyBin => run(hwnd, Command::Shared(D::EmptyRecycleBin), false),
+        Link::Restore => run(hwnd, Command::Restore, false),
+        // Restore All (98's RECYCLE.HTT: Restore on every item; nothing asked first): every item
+        // shown now, by its identity.
+        Link::RestoreAll => {
+            let ids = kit::with::<FolderHost, _>(|h| if h.shows == Shows::RecycleBin { h.form.view.items.iter().map(|i| i.id.clone()).collect() } else { Vec::new() }).unwrap_or_default();
+            bin_restore(hwnd, ids);
+        }
+        // 98's and 2000's Original Location of the one item selected: that folder, in this window.
+        Link::Origin => {
+            let origin = kit::with::<FolderHost, _>(|h| {
+                let sel = h.form.view.selection();
+                let [one] = sel.as_slice() else { return None };
+                h.form.view.origins.get(&h.form.view.items[*one].id).cloned()
+            })
+            .flatten()
+            .filter(|o| !o.is_empty());
+            if let Some(o) = origin {
+                navigate(hwnd, Some(Shows::Folder(PathBuf::from(o))), Go::New);
+            }
+        }
     }
+}
+
+/// Restore of the Recycle Bin items `ids` (by the shell's identity), on a file job's thread:
+/// refused whole when any of them is no longer in the Recycle Bin; Windows makes a folder that is
+/// gone again and asks before a file that took the name is replaced. Nothing goes on the Undo list
+/// (the originals had no Undo Restore: Edit kept the last delete, `*-recycle-menu-edit-after-restore`).
+fn bin_restore(hwnd: HWND, ids: Vec<String>) {
+    if ids.is_empty() {
+        return;
+    }
+    let _ = hwnd;
+    file_ops::on_thread("recycle bin restore", move || {
+        let outcome = recycle::restore(&ids);
+        if let recycle::Outcome::Gone { .. } = outcome {
+            log("Recycle Bin: Restore refused: an item was restored or deleted elsewhere meanwhile");
+        }
+    });
+}
+
+/// Delete in the Recycle Bin: the look's question (one item by its name, several by their
+/// number: Windows 95 to 2000 asked "Confirm File Delete" / "Confirm Multiple File Delete", the
+/// same windows as Empty Recycle Bin's), then the items deleted for good by their identity on a
+/// file job's thread. This deletes for good: nothing goes on the Undo list (no original could take
+/// it back). Shift+Del is the same.
+fn bin_delete(hwnd: HWND, by_keyboard: bool) {
+    let Some((ids, first)) = kit::with::<FolderHost, _>(|h| {
+        let sel = h.form.view.selection();
+        let ids: Vec<String> = sel.iter().map(|&i| h.form.view.items[i].id.clone()).filter(|id| recycle::is_bin_item(id)).collect();
+        let first = sel.first().map(|&i| h.form.view.items[i].name.clone()).unwrap_or_default();
+        (ids, first)
+    }) else {
+        return;
+    };
+    if ids.is_empty() {
+        return;
+    }
+    let Some(place) = confirm_place(hwnd) else { return };
+    let question = if ids.len() == 1 { bevel_core::delete_confirm::Question::EmptyOne(first) } else { bevel_core::delete_confirm::Question::EmptySeveral(ids.len()) };
+    confirm::ask_then(
+        place,
+        question,
+        by_keyboard,
+        Box::new(move || {
+            file_ops::on_thread("recycle bin delete", move || {
+                let outcome = recycle::delete_for_good(&ids);
+                if let recycle::Outcome::Gone { .. } = outcome {
+                    log("Recycle Bin: Delete refused: an item was restored or deleted elsewhere meanwhile");
+                }
+            });
+        }),
+    );
+}
+
+/// Empty Recycle Bin from the Recycle Bin's window: the look's question with what the window
+/// shows (one item by its name, several by their number), then Windows' own emptying
+/// (SHEmptyRecycleBin without its second question, a counted file job). This deletes every item
+/// of the Recycle Bin for good, those of every drive.
+fn bin_empty(hwnd: HWND, by_keyboard: bool) {
+    let Some(place) = confirm_place(hwnd) else { return };
+    let Some(items) = kit::with::<FolderHost, _>(|h| h.form.view.items.iter().map(|i| i.name.clone()).collect::<Vec<_>>()) else { return };
+    let question = match items.as_slice() {
+        [] => return,
+        [one] => bevel_core::delete_confirm::Question::EmptyOne(one.clone()),
+        many => bevel_core::delete_confirm::Question::EmptySeveral(many.len()),
+    };
+    confirm::ask_then(place, question, by_keyboard, Box::new(file_ops::empty_recycle_bin));
 }
 
 /// A link of XP's task pane was clicked (`xp_tasks`; decisions.md, "XP folder windows", the task
@@ -1641,7 +1794,8 @@ fn apply_tasks(h: &mut FolderHost, era: Era) {
     let place = h.shows.place();
     h.form.tasks.parent = place.parent(era).map(|p| match &p {
         Place::MyComputer => ("My Computer".to_string(), Parent::MyComputer),
-        Place::Desktop => ("Desktop".to_string(), Parent::Desktop),
+        // (No place's parent is the Recycle Bin.)
+        Place::Desktop | Place::RecycleBin => ("Desktop".to_string(), Parent::Desktop),
         Place::Folder(_) => {
             let (name, small) = title_from(era, &Shows::of_place(&p), &h.facts);
             let kind = match small {
@@ -2043,8 +2197,9 @@ fn create_window(shows: Shows, exploring: bool, facts: Facts) -> Option<HWND> {
         None if era == Era::Win98 && web_on(era, &key) => status::first_size_in(era, 10_000, (ww, wh)),
         None => status::first_size_in(era, count, (ww, wh)),
     };
-    let files = matches!(shows, Shows::Folder(_)) || shows == Shows::Desktop;
+    let files = matches!(shows, Shows::Folder(_) | Shows::RecycleBin) || shows == Shows::Desktop;
     let mut form = FolderWindow::new(era, &title, small_art(era, small), files, size);
+    form.set_bin(shows == Shows::RecycleBin);
     form.set_xp(look.theme.bar_style == bevel_core::theme::BarStyle::Xp);
     // XP's window has its own, off by default (XP folder windows).
     form.status_bar = SAVED.with(|s| if form.is_xp() { s.borrow().status_bar_xp } else { s.borrow().status_bar });
@@ -2326,6 +2481,8 @@ fn node_shows(id: &str) -> Option<Shows> {
         DESKTOP => Some(Shows::Desktop),
         MY_COMPUTER => Some(Shows::MyComputer),
         "::my-documents" => shell::documents_folder().map(Shows::Folder),
+        // The Recycle Bin is Bevel95's own window in the classic looks (Windows' own under XP).
+        recycle::BIN_ID if !xp_now(Era::Win95) => Some(Shows::RecycleBin),
         _ if id.starts_with("::") => None,
         _ => Some(Shows::Folder(PathBuf::from(id))),
     }
@@ -2344,6 +2501,7 @@ fn tree_chain(era: Era, shows: &Shows, from_documents: bool, facts: &Facts) -> V
     let path = match shows {
         Shows::Desktop => return vec![DESKTOP.to_string()],
         Shows::MyComputer => return vec![MY_COMPUTER.to_string()],
+        Shows::RecycleBin => return vec![recycle::BIN_ID.to_string()],
         Shows::Folder(p) => p.clone(),
     };
     let lower = |p: &Path| p.to_string_lossy().to_lowercase();
@@ -2730,6 +2888,15 @@ const EDGE_SCROLL: Duration = Duration::from_millis(150);
 
 /// A drag of icons has begun in the current window: Windows' drag and drop carries it.
 fn drag_out(hwnd: HWND) {
+    // The Recycle Bin's items are not dragged out (the originals restored them where dropped: left
+    // out; their ids are no paths a drag could carry).
+    if kit::with::<FolderHost, _>(|h| h.shows == Shows::RecycleBin).unwrap_or(false) {
+        kit::update::<FolderHost>(|h| {
+            h.form.view.take_drag();
+        });
+        log("folders: a drag in the Recycle Bin was not begun (dragging its items out is not built)");
+        return;
+    }
     let Some((era, look)) = the_look() else { return };
     let taken = kit::with::<FolderHost, _>(|h| {
         let (items, from, right) = h.form.view.take_drag()?;
@@ -2849,10 +3016,14 @@ fn folder_drop(hwnd: HWND, phase: bevel_winkit::dragdrop::Phase, over: &bevel_wi
                 Shows::Folder(p) => Dest::Folder(p.clone()),
                 Shows::Desktop => shell::desktop_folder().map_or(Dest::Refuse, Dest::Folder),
                 Shows::MyComputer => Dest::Refuse,
+                // Files dropped on the Recycle Bin's window go into the Recycle Bin (the existing
+                // way: Windows' file machinery with Undo), whatever item they are over.
+                Shows::RecycleBin => Dest::RecycleBin,
             };
             (at, h.form.era, here, h.form.view.mode().arranged_freely())
         })?;
         let dest = kit::with::<FolderHost, _>(|h| match at {
+            DropAt::Item(_) if h.shows == Shows::RecycleBin => Dest::RecycleBin,
             DropAt::Item(i) => dest_of_item(&h.form.view.items[i]),
             DropAt::Row(i) => dest_of_node(h.form.tree.nodes[i].kind, &h.form.tree.nodes[i].id),
             DropAt::Here => here.clone(),
@@ -3853,7 +4024,8 @@ fn folder() -> Option<PathBuf> {
     kit::with::<FolderHost, _>(|h| match &h.shows {
         Shows::Folder(p) => Some(p.clone()),
         Shows::Desktop => shell::desktop_folder(),
-        Shows::MyComputer => None,
+        // The Recycle Bin is no folder anything is pasted or made in.
+        Shows::MyComputer | Shows::RecycleBin => None,
     })
     .flatten()
 }
@@ -3870,6 +4042,7 @@ fn place_of(t: &Target) -> Option<Shows> {
         ItemKind::Place if !t.id.starts_with("::") => shows_of(&t.id),
         ItemKind::System(bevel_core::desktop_icons::System::MyComputer) => Some(Shows::MyComputer),
         ItemKind::System(bevel_core::desktop_icons::System::MyDocuments) => shell::documents_folder().map(Shows::Folder),
+        ItemKind::System(bevel_core::desktop_icons::System::RecycleBin) if !xp_now(Era::Win95) => Some(Shows::RecycleBin),
         _ => None,
     }
 }
@@ -3878,6 +4051,11 @@ fn place_of(t: &Target) -> Option<Shows> {
 /// same window, in 95 (or several selected) each in a window of its own; Control Panel, Printers
 /// and the Recycle Bin as Windows' own, a file with its program.
 fn open_selected(hwnd: HWND) {
+    // An item of the Recycle Bin is never opened: its Properties come (the originals' way).
+    if kit::with::<FolderHost, _>(|h| h.shows == Shows::RecycleBin).unwrap_or(false) {
+        run(hwnd, Command::Shared(D::Open), false);
+        return;
+    }
     let targets = targets();
     // 2000's Folder Options: "Open each folder in its own window" (95's way; not with the tree).
     let own = the_look().is_some_and(|(e, _)| e == Era::Win2000)
@@ -4009,6 +4187,33 @@ fn confirm_place(hwnd: HWND) -> Option<ConfirmPlace> {
 
 /// Carries out a command of the menus or the keys on the current window.
 fn run(hwnd: HWND, command: Command, by_keyboard: bool) {
+    // The Recycle Bin's window: its own commands, through the shell only; nothing of a file is
+    // opened, cut, copied, renamed or deleted by the folder windows' own file commands there.
+    if kit::with::<FolderHost, _>(|h| h.shows == Shows::RecycleBin).unwrap_or(false) {
+        let ids = kit::with::<FolderHost, _>(|h| h.form.view.selection().iter().map(|&i| h.form.view.items[i].id.clone()).collect::<Vec<_>>()).unwrap_or_default();
+        match command {
+            Command::Restore => return bin_restore(hwnd, ids),
+            Command::Shared(D::Delete) => return bin_delete(hwnd, by_keyboard),
+            Command::Shared(D::EmptyRecycleBin) => return bin_empty(hwnd, by_keyboard),
+            Command::Shared(D::ItemProperties | D::Open) if !ids.is_empty() => {
+                // Windows' own Properties of each item (the shell's verb on it); the originals'
+                // double-click opened it too.
+                file_ops::on_thread_not_files("recycle bin properties", move || {
+                    recycle::properties(&ids);
+                });
+                return;
+            }
+            Command::Shared(D::ItemProperties) | Command::FolderProperties => {
+                // The Recycle Bin's own Properties: Windows' sheet (the look's is not built).
+                file_ops::properties(&[Target { id: recycle::BIN_ID.into(), name: "Recycle Bin".into(), kind: ItemKind::System(bevel_core::desktop_icons::System::RecycleBin) }]);
+                return;
+            }
+            Command::Shared(D::Cut | D::Copy | D::Paste | D::PasteShortcut | D::CreateShortcut | D::Rename | D::Explore | D::Open | D::NewFolder | D::NewTextDocument | D::NewShortcut | D::UnlockDrive) => {
+                return;
+            }
+            _ => {}
+        }
+    }
     let selection = targets();
     let kinds: Vec<ItemKind> = selection.iter().map(|t| t.kind).collect();
     let offered = |c: D| bevel_core::desktop::item_entries(&kinds).contains(&Some(c));
@@ -4105,6 +4310,8 @@ fn run(hwnd: HWND, command: Command, by_keyboard: bool) {
             }
         }
         Command::FolderOptions => folder_options(hwnd, by_keyboard),
+        // Only the Recycle Bin's window offers it (carried out above).
+        Command::Restore => {}
         // XP's Help menu: Windows' own help, as XP's Start menu's Help and Support opens it
         // (the bar's `xp_start_place`); About Windows is About Bevel95, the bar's (with no bar, nothing).
         Command::HelpAndSupport => xp_links::open(XP_HELP),
@@ -4627,7 +4834,7 @@ fn kept_in(form: &FolderWindow, shows: &Shows, when: Relaid) -> Kept {
 fn record_dir(shows: &Shows) -> Option<String> {
     match shows {
         Shows::Folder(p) => Some(p.to_string_lossy().into_owned()),
-        Shows::MyComputer | Shows::Desktop => None,
+        Shows::MyComputer | Shows::Desktop | Shows::RecycleBin => None,
     }
 }
 
@@ -4847,6 +5054,10 @@ fn opening_state(era: Era, shows: &Shows, exploring: bool, count: usize, new_win
         let own = s.views.get(&shows.key()).cloned();
         let mode = if exploring && era != Era::Win2000 {
             s.explorer_view.unwrap_or(bevel_core::desktop_icons::ViewMode::List)
+        } else if *shows == Shows::RecycleBin && own.is_none() {
+            // The Recycle Bin opened in Details in 95 and 2000, in Large Icons in 98
+            // (`*-truecolor-recycle-window-empty`).
+            if era == Era::Win98 { bevel_core::desktop_icons::ViewMode::Large } else { bevel_core::desktop_icons::ViewMode::Details }
         } else {
             bevel_core::folder::saved::opening_view(era, own.as_ref().map(|v| v.mode), count, new_window)
         };
@@ -5035,6 +5246,8 @@ fn list_chosen(hwnd: HWND, i: usize) {
                 navigate(hwnd, Some(Shows::Folder(d)), Go::New);
             }
         }
+        // Bevel95's own Recycle Bin window in the classic looks; Windows' own under XP.
+        Some("::recycle-bin") if !xp_now(Era::Win95) => navigate(hwnd, Some(Shows::RecycleBin), Go::New),
         Some("::recycle-bin") => open_target(Target {
             id: "::recycle-bin".into(),
             name: "Recycle Bin".into(),
@@ -5063,7 +5276,7 @@ fn go_typed(hwnd: HWND) {
     let shown = kit::with::<FolderHost, _>(|h| match &h.shows {
         Shows::Folder(p) => Some(p.clone()),
         Shows::Desktop => bevel_winkit::shell::desktop_folder(),
-        Shows::MyComputer => None,
+        Shows::MyComputer | Shows::RecycleBin => None,
     })
     .flatten();
     let place = address::typed_place(&text, &drives, shown.as_deref().map(|p| p.to_str().unwrap_or_default()));
@@ -5493,6 +5706,16 @@ fn item_menu(hwnd: HWND) {
     if kinds.is_empty() {
         return;
     }
+    // The Recycle Bin's items: their own menu (Restore, Delete, Properties), carried out on the
+    // items it was opened for (`track_rows`).
+    if kit::with::<FolderHost, _>(|h| h.shows == Shows::RecycleBin).unwrap_or(false) {
+        let at = to_screen(hwnd, at, scale);
+        let ended = track_rows(hwnd, menus::bin_item_rows(era), at, None, &[], false);
+        if let (Outcome::Cancelled, Some(msg)) = (ended.outcome, ended.pending) {
+            menu::dispatch(&msg);
+        }
+        return;
+    }
     let held = held_selection();
     let Some((_, look)) = the_look() else { return };
     let mut menu = bevel_core::desktop::item_menu(era, &kinds, false);
@@ -5812,7 +6035,8 @@ fn test_drop(text: &str) -> u32 {
 fn is_test_folder(shows: &Shows) -> bool {
     match shows {
         Shows::Folder(p) => p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("Bevel95 test")),
-        Shows::MyComputer | Shows::Desktop => false,
+        // The Recycle Bin is never a test folder: a test command there acts on nothing but menus.
+        Shows::MyComputer | Shows::Desktop | Shows::RecycleBin => false,
     }
 }
 

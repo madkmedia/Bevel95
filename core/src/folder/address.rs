@@ -19,6 +19,7 @@ pub fn wording(era: Era, place: &Place, name: &str) -> String {
     match place {
         Place::Desktop => "Desktop".into(),
         Place::MyComputer => "My Computer".into(),
+        Place::RecycleBin => "Recycle Bin".into(),
         Place::Folder(_) if era == Era::Win2000 && !name.trim().is_empty() => name.trim().to_string(),
         Place::Folder(p) => p.clone(),
     }
@@ -40,6 +41,9 @@ pub fn typed_place(text: &str, drives: &[(String, String)], shown: Option<&str>)
     }
     if t.eq_ignore_ascii_case("desktop") {
         return Some(Place::Desktop);
+    }
+    if t.eq_ignore_ascii_case("recycle bin") {
+        return Some(Place::RecycleBin);
     }
     if let Some((root, _)) = drives.iter().find(|(_, name)| crate::text::same_name(name.trim(), t)) {
         return Some(Place::Folder(root.clone()));

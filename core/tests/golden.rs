@@ -2719,6 +2719,26 @@ fn scenes() -> Vec<Scene> {
             out.push(Scene { section, name: format!("{}-{state}", era_prefix(era)), caption, image: web_scene(theme, era, &fonts, state) });
         }
     }
+    // The Recycle Bin's window (2026-12-05), each look.
+    for (era, theme, section) in [(Era::Win95, &WIN95, "Windows 95"), (Era::Win98, &WIN98, "Windows 98"), (Era::Win2000, &WIN2000, "Windows 2000")] {
+        let (regular, bold) = (load_font(theme, false), load_font(theme, true));
+        let fonts = Fonts { regular: &regular, bold: &bold };
+        let mut states = vec![
+            ("recycle-empty", "The Recycle Bin, empty, as the look opened it (95 and 2000 in Details, 98 in Large Icons; 98 and 2000 with their own web view page)"),
+            ("recycle-details", "The Recycle Bin in Details: Name, Original Location, Date Deleted, Type, Size; two items named notes from two folders; one selected"),
+            ("recycle-large", "The Recycle Bin in Large Icons, two items selected"),
+            ("recycle-menu-file", "The Recycle Bin's File menu with an item selected: Restore, Empty Recycle Bin, Delete, Properties, Close"),
+            ("recycle-rmenu-item", "The menu on a Recycle Bin item: Restore, Delete, Properties (bold)"),
+            ("recycle-arrange", "View > Arrange Icons in the Recycle Bin: by Name, by Origin, by Delete Date, by Type, by Size, Auto Arrange"),
+        ];
+        if era != Era::Win95 {
+            states.push(("recycle-web-none", "The Recycle Bin's web view page with nothing selected: Empty Recycle Bin and Restore All (98 links, 2000 buttons)"));
+            states.push(("recycle-web-one", "The Recycle Bin's web view page with one item selected: its type, Original Location, Date Deleted, Size and Restore"));
+        }
+        for (state, caption) in states {
+            out.push(Scene { section, name: format!("{}-{state}", era_prefix(era)), caption, image: bin_scene(theme, era, &fonts, state) });
+        }
+    }
     // Windows 2000's Folder Options, classic folders just chosen (Apply alive).
     {
         use bevel_core::folder::options::{Choice, FolderOptions, Part as P};
@@ -5388,6 +5408,139 @@ fn web_scene(theme: &Theme, era: Era, fonts: &Fonts, which: &str) -> Framebuffer
     w.paint(&mut fb, theme, fonts);
     fb
 }
+/// The Recycle Bin's window in `era` (2026-12-05), with the Reference PCs' five test items
+/// (`*-truecolor-recycle-*`: two "notes" of two folders, a bitmap, a WordPad document, a folder),
+/// at the captures' window sizes. `which`: "recycle-empty" (nothing in it, the look's opening
+/// view), "recycle-details" (Details, the web view off, one item selected), "recycle-large"
+/// (Large Icons, two selected), "recycle-web-none" and "recycle-web-one" (98's and 2000's page),
+/// "recycle-menu-file" (File with one item selected), "recycle-rmenu-item" (the menu on an
+/// item), "recycle-arrange" (View > Arrange Icons and its submenu).
+fn bin_scene(theme: &Theme, era: Era, fonts: &Fonts, which: &str) -> Framebuffer {
+    use bevel_core::desktop_art::{self, Art};
+    use bevel_core::desktop_icons::{Item, Picture, local_filetime};
+    use bevel_core::file_kinds::{self, Choice};
+    use bevel_core::folder::art::{self, Small};
+    use bevel_core::folder::menus::{self, Sub};
+    use bevel_core::folder::web::Kind;
+    use bevel_core::folder::FolderWindow;
+    use bevel_core::kit::Form;
+    use bevel_core::layout::place_submenu;
+    let doc = icon(&DOCUMENT, 2);
+    let size = match era {
+        Era::Win95 => (642, 390),
+        Era::Win98 => (764, 533),
+        Era::Win2000 => (788, 548),
+    };
+    let item = |n: usize, name: &str, file: &str, origin: &str, size: u64, minute: u64, kind: &str| {
+        let folder = file.is_empty();
+        let picture = if folder {
+            Picture::Folder
+        } else {
+            match file_kinds::decide(era, file).picture {
+                Choice::Look(k) => Picture::Kind(k),
+                _ => Picture::Own(Some(doc.clone())),
+            }
+        };
+        // The shell's parsing name keeps the file's ending (the look's picture is chosen by it).
+        let id = format!("::recycled::C:\\$Recycle.Bin\\S-1\\$R{n}{}", file.strip_prefix('x').unwrap_or(""));
+        (Item { id: id.clone(), name: name.into(), picture, shortcut: false, folder, type_name: kind.into(), size, modified: local_filetime(2026, 12, 5, 11, minute) }, (id, origin.to_string()))
+    };
+    let all = vec![
+        item(1, "New WordPad Document", "x.doc", "C:\\testa", 4_608, 3, "WordPad Document"),
+        item(2, "New Bitmap Image", "x.bmp", "C:\\testa", 0, 4, "Bitmap Image"),
+        item(3, "notes", "x.txt", "C:\\testa", 13, 5, "Text Document"),
+        item(4, "Sub folder", "", "C:\\testa", 0, 6, "File Folder"),
+        item(5, "notes", "x.txt", "C:\\testb", 32, 7, "Text Document"),
+    ];
+    let small = Small::RecycleBin;
+    let icon16 = art::small(era, small);
+    let mut w = FolderWindow::new(era, "Recycle Bin", icon16.clone(), true, size);
+    w.layout(fonts);
+    if era != Era::Win95 {
+        w.show_place("Recycle Bin", icon16, true, "Recycle Bin", art::listed(era, small));
+    }
+    w.set_bin(true);
+    let empty = which == "recycle-empty";
+    let web = era != Era::Win95 && (which.starts_with("recycle-web") || (empty && era != Era::Win95));
+    if era != Era::Win95 {
+        w.web.fonts = Some(web_fonts(era, fonts));
+        let art = if empty { Art::RecycleEmpty } else { Art::RecycleFull };
+        w.set_web_place(Kind::RecycleBin, desktop_art::picture(era, art, false, 0), None, false, None);
+        w.set_web(web);
+    }
+    let mode = match which {
+        "recycle-large" => ViewMode::Large,
+        "recycle-empty" if era == Era::Win98 => ViewMode::Large,
+        _ if era == Era::Win98 && web => ViewMode::Large,
+        _ => ViewMode::Details,
+    };
+    w.set_view_mode(mode);
+    if !empty {
+        w.view.origins = all.iter().map(|(_, o)| o.clone()).collect();
+        let total: u64 = all.iter().map(|(i, _)| i.size).sum();
+        w.total_size = total;
+        w.set_items(all.into_iter().map(|(i, _)| i).collect());
+    }
+    w.view.keys_used = true;
+    let select = |w: &mut FolderWindow, n: usize| {
+        let i = w.view.items.iter().position(|it| it.id.contains(&format!("$R{n}"))).expect("item");
+        w.view.select(i, true);
+        w.view.focus = Some(i);
+    };
+    match which {
+        "recycle-details" | "recycle-web-one" | "recycle-menu-file" | "recycle-rmenu-item" => select(&mut w, 3),
+        "recycle-large" => {
+            select(&mut w, 1);
+            select(&mut w, 5);
+        }
+        _ => {}
+    }
+    w.layout(fonts);
+    let mut screen = Framebuffer::new(size.0 + 40, size.1 + 40, desktop(era));
+    let mut fb = Framebuffer::new(size.0, size.1, 0);
+    let menus_open = matches!(which, "recycle-menu-file" | "recycle-arrange");
+    if menus_open {
+        w.chosen = Some(if which == "recycle-menu-file" { 0 } else { 2 });
+    }
+    w.paint(&mut fb, theme, fonts);
+    let at = (20, 20);
+    screen.blit(&fb, at.0, at.1);
+    let state = w.menu_state(false);
+    let screen_rect = Rect::new(0, 0, screen.width, screen.height);
+    match which {
+        "recycle-menu-file" => {
+            let rows = menus::bar_rows(&state, 0);
+            let menu = Menu { hover: Some(0), show_keys: true, ..menus::menu(&rows) };
+            let (img, _) = menu_image(theme, fonts, &menu, MenuStyle::Popup);
+            let r = w.title_rect(0).unwrap();
+            screen.blit(&img, at.0 + r.x, at.1 + r.bottom());
+        }
+        "recycle-rmenu-item" => {
+            let rows = menus::bin_item_rows(era);
+            let menu = Menu { show_keys: true, ..menus::menu(&rows) };
+            let (img, _) = menu_image(theme, fonts, &menu, MenuStyle::Popup);
+            screen.blit(&img, at.0 + 160, at.1 + 150);
+        }
+        "recycle-arrange" => {
+            let parent_rows = menus::bar_rows(&state, 2);
+            let index = parent_rows.iter().position(|r| r.sub == Some(Sub::Arrange)).expect("Arrange Icons");
+            let parent = Menu { hover: Some(index), show_keys: true, ..menus::menu(&parent_rows) };
+            let (pfb, playout) = menu_image(theme, fonts, &parent, MenuStyle::Popup);
+            let r = w.title_rect(2).unwrap();
+            let origin = (at.0 + r.x, at.1 + r.bottom());
+            screen.blit(&pfb, origin.0, origin.1);
+            let sub = Menu { hover: Some(1), show_keys: true, ..menus::menu(&menus::sub_rows(&state, Sub::Arrange)) };
+            let (sfb, _) = menu_image(theme, fonts, &sub, MenuStyle::Popup);
+            let prect = Rect::new(origin.0, origin.1, pfb.width, pfb.height);
+            let entry = entry_on_screen(prect, &playout, index);
+            let (sx, sy) = place_submenu(prect, entry, sfb.width, sfb.height, 3, theme.popup.submenu, screen_rect);
+            screen.blit(&sfb, sx, sy);
+        }
+        _ => {}
+    }
+    screen
+}
+
 /// The owner's sheet of wallpapers (not a golden image, and not public), laid out as the survey's
 /// `backgrounds.png`: per look the Background page as it opens beside three 800x600 desktops (a
 /// tiled wallpaper, a pattern, a centered picture: the survey's own choices), Bevel95's own icons,

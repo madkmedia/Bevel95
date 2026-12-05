@@ -60,6 +60,8 @@ pub enum Kind {
     Drive,
     MyComputer,
     MyDocuments,
+    /// The Recycle Bin (98's and 2000's own page for it: RECYCLE.HTT).
+    RecycleBin,
 }
 
 /// The system folders whose web view warned before showing their files (98: `folder.htt` in
@@ -81,6 +83,12 @@ pub enum Link {
     NetworkConnections,
     ShowFiles,
     AddRemove,
+    /// The Recycle Bin's page: Empty Recycle Bin, Restore All, Restore (the selection), and 98's
+    /// Original Location of the one item selected (its folder opens).
+    EmptyBin,
+    RestoreAll,
+    Restore,
+    Origin,
 }
 
 impl Link {
@@ -92,6 +100,10 @@ impl Link {
             Link::NetworkConnections => "Network and Dial-up Connections",
             Link::ShowFiles => "Show Files",
             Link::AddRemove => "Add/Remove Programs",
+            Link::EmptyBin => "Empty Recycle Bin",
+            Link::RestoreAll => "Restore All",
+            Link::Restore => "Restore",
+            Link::Origin => "",
         }
     }
 
@@ -174,6 +186,8 @@ pub struct Info {
     pub modified: u64,
     pub what: What,
     pub attributes: Option<u32>,
+    /// A Recycle Bin item's original folder (empty elsewhere).
+    pub origin: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,7 +215,7 @@ impl Info {
             _ => What::File,
         };
         let file_name = item.id.rsplit(['\\', '/']).next().filter(|n| !n.is_empty()).unwrap_or(&item.name).to_string();
-        Info { name: item.name.clone(), file_name, type_name: item.type_name.clone(), size: item.size, modified: item.modified, what, attributes }
+        Info { name: item.name.clone(), file_name, type_name: item.type_name.clone(), size: item.size, modified: item.modified, what, attributes, origin: String::new() }
     }
 }
 
@@ -231,6 +245,8 @@ enum Flow {
     Note(String),
     /// 2000's links, one per line.
     Links(Vec<Link>),
+    /// 2000's push button in the Recycle Bin's page (its own line).
+    Button(Link),
 }
 
 /// The types My Computer gave a drive.
@@ -284,6 +300,9 @@ fn bold(s: impl Into<String>) -> Flow {
 /// focused item first, then the others in the list's order).
 #[allow(clippy::too_many_arguments)]
 fn flow(era: Era, kind: Kind, guard: Option<Guard>, files_shown: bool, space: Option<Space>, selected: &[Info], count: usize, in_my_computer: bool) -> Vec<Flow> {
+    if kind == Kind::RecycleBin {
+        return flow_bin(era, selected, count, in_my_computer);
+    }
     match era {
         Era::Win2000 => flow_2000(kind, guard, files_shown, space, selected, count, in_my_computer),
         _ => flow_98(guard, files_shown, selected, count, in_my_computer),
@@ -437,7 +456,8 @@ fn flow_2000(kind: Kind, guard: Option<Guard>, files_shown: bool, space: Option<
                 Kind::Folder if guard.is_none() => {
                     out.extend([Flow::P(12), text("See also:"), Flow::Links(vec![Link::MyDocuments, Link::NetworkPlaces, Link::MyComputer])]);
                 }
-                Kind::Folder => {}
+                // (The Recycle Bin's own page: `flow_bin`.)
+                Kind::Folder | Kind::RecycleBin => {}
             }
         }
         (1, [one, ..]) => {
@@ -490,6 +510,87 @@ fn flow_2000(kind: Kind, guard: Option<Guard>, files_shown: bool, space: Option<
     out
 }
 
+/// The Recycle Bin's own page (98: RECYCLE.HTT's words and `<br>`s, read off the Reference PC's
+/// webvw resources; 2000: `win2000-truecolor-recycle-web-*`, its push buttons). `empty`: the
+/// Recycle Bin holds nothing (98 leaves out Restore All; 2000 says so and shows no buttons).
+fn flow_bin(era: Era, selected: &[Info], count: usize, empty: bool) -> Vec<Flow> {
+    const INTRO: &str = "This folder contains files and folders that you have deleted from your computer.";
+    let link = |l: Link| Flow::Text(l.label().into(), Style::Link(l));
+    let mut out = Vec::new();
+    if era == Era::Win2000 {
+        match (count, selected) {
+            (0, _) | (_, []) => {
+                out.push(text(INTRO));
+                if empty {
+                    out.extend([Flow::P(12), text("There are no items in the Recycle Bin.")]);
+                    return out;
+                }
+                out.extend([Flow::P(12), text("To permanently remove all items and reclaim disk space, click:"), Flow::Button(Link::EmptyBin)]);
+                out.extend([Flow::P(12), text("To move all items back to their original locations, click:"), Flow::Button(Link::RestoreAll)]);
+                out.extend([Flow::P(12), text(PROMPT)]);
+            }
+            (1, [one, ..]) => {
+                out.extend([bold(one.name.clone()), Flow::Br, text(one.type_name.clone())]);
+                out.extend([Flow::P(12), text("Original Location:"), Flow::Br, Flow::Text(one.origin.clone(), Style::Link(Link::Origin))]);
+                out.extend([Flow::P(12), text(format!("Date Deleted: {}", date_text(Era::Win2000, one.modified)))]);
+                if one.size > 0 {
+                    out.extend([Flow::P(12), text(format!("Size: {}", kb_text(Era::Win2000, one.size)))]);
+                }
+                out.extend([Flow::P(12), text("To move this item back to its original location, click:"), Flow::Button(Link::Restore)]);
+            }
+            (_, many) => {
+                out.push(text(format!("{count} items selected.")));
+                let size: u64 = many.iter().map(|i| i.size).sum();
+                out.extend([Flow::P(12), text(format!("Total Size: {}\u{a0}bytes", grouped(size))), Flow::P(12)]);
+                for (k, i) in many.iter().take(16).enumerate() {
+                    if k > 0 {
+                        out.push(Flow::Br);
+                    }
+                    out.push(Flow::NoWrap(i.name.clone()));
+                }
+                out.extend([Flow::P(12), text("To move these items back to their original locations, click:"), Flow::Button(Link::Restore)]);
+            }
+        }
+        return out;
+    }
+    match (count, selected) {
+        (0, _) | (_, []) => {
+            out.extend([text(INTRO), Flow::Br, Flow::Br, text("To permanently remove all items and reclaim disk space, click "), link(Link::EmptyBin), text(".")]);
+            if !empty {
+                out.extend([Flow::Br, Flow::Br, text("To move all items back to their original locations, click "), link(Link::RestoreAll), text(".")]);
+            }
+            out.extend([Flow::Br, Flow::Br, text(PROMPT)]);
+        }
+        (1, [one, ..]) => {
+            out.extend([bold(one.name.clone()), Flow::Br, text(one.type_name.clone())]);
+            out.extend([Flow::Br, Flow::Br, text("Original Location:"), Flow::Br, Flow::Text(one.origin.clone(), Style::Link(Link::Origin))]);
+            out.extend([Flow::Br, Flow::Br, text("Date Deleted:"), Flow::Br, text(date_text(Era::Win98, one.modified))]);
+            let size = if one.size < 1000 { format!("Size: {}\u{a0}bytes", one.size) } else { format!("Size: {}", kb_text(Era::Win98, one.size)) };
+            out.extend([Flow::Br, Flow::Br, text(size)]);
+            out.extend([Flow::Br, Flow::Br, link(Link::Restore), text(" this item back to its original location.")]);
+        }
+        (_, many) => {
+            out.extend([text(format!("{count} items selected.")), Flow::Br]);
+            let size: u64 = many.iter().map(|i| i.size).sum();
+            out.extend([Flow::Br, text(format!("Total Size: {}\u{a0}bytes", grouped(size))), Flow::Br]);
+            for i in many.iter().take(16) {
+                out.extend([Flow::Br, text(i.name.clone())]);
+            }
+            out.extend([Flow::Br, Flow::Br, link(Link::Restore), text(" these items back to their original locations.")]);
+        }
+    }
+    out
+}
+
+/// 2000's push buttons in the Recycle Bin's page (`win2000-truecolor-recycle-web-none`): 128 × 20
+/// whatever their words, 13 pixels in from the text's left edge, 5 rows below the line before
+/// them, the label 2 rows down; Windows' button edges around a white face.
+const BUTTON_W: i32 = 128;
+const BUTTON_H: i32 = 20;
+const BUTTON_X: i32 = 13;
+const BUTTON_ABOVE: i32 = 5;
+const BUTTON_BELOW: i32 = 0;
+
 /// 2000's "Attributes:" words for Windows' attribute bits (read-only, hidden, system, compressed,
 /// encrypted; the archive bit is left out, as the template did).
 pub fn attribute_words(bits: u32) -> String {
@@ -505,6 +606,8 @@ pub enum Drawn {
     Legend { x: i32, y: i32, used: bool },
     Pie { x: i32, y: i32, space: Space },
     Note { rect: Rect, lines: Vec<String> },
+    /// 2000's push button (the Recycle Bin's page).
+    Button { rect: Rect, link: Link },
 }
 
 /// Each look's measures (panel pixels).
@@ -533,7 +636,8 @@ fn metrics(era: Era) -> Metrics {
 fn font_of(era: Era, fonts: &WebFonts, style: Style) -> &Font {
     match style {
         Style::Bold | Style::Warning => &fonts.bold,
-        Style::Link(_) if era == Era::Win98 => &fonts.bold,
+        // (98's command links were bold; the Recycle Bin's Original Location a plain link.)
+        Style::Link(l) if era == Era::Win98 && l != Link::Origin => &fonts.bold,
         _ => &fonts.body,
     }
 }
@@ -678,6 +782,18 @@ pub fn lay_out(era: Era, fonts: &WebFonts, width: i32, title: &str, web: &Web, s
                     bottom = bottom.max(y + PITCH);
                 }
                 content = true;
+            }
+            Flow::Button(link) => {
+                // Its own line, below the text before it.
+                if content {
+                    y += PITCH;
+                }
+                y += BUTTON_ABOVE;
+                drawn.push(Drawn::Button { rect: Rect::new(left + BUTTON_X, y, BUTTON_W, BUTTON_H), link });
+                y += BUTTON_H + BUTTON_BELOW;
+                x = left;
+                content = false;
+                bottom = bottom.max(y);
             }
             Flow::Pie(space) => {
                 let (px, top) = if era == Era::Win2000 { (left, last_top + 26) } else { (left, last_top + PITCH + 15 + 10) };
@@ -834,6 +950,19 @@ pub fn paint(fb: &mut Framebuffer, theme: &Theme, fonts: &WebFonts, laid: &Laid,
                 let per_1000 = if space.capacity == 0 { 0 } else { (u128::from(used) * 1000 / u128::from(space.capacity)) as u32 };
                 pie(fb, Rect::new(*x, *y - scroll, w, h), depth, per_1000, crate::colors16::line(theme, used_color));
             }
+            Drawn::Button { rect, link } => {
+                // 2000's push button in the page: a white face (the page's), the face color and
+                // white on the top and left, gray and dark gray on the bottom and right, the label
+                // centered.
+                let r = Rect::new(rect.x, rect.y - scroll, rect.w, rect.h);
+                let face = crate::colors16::line(theme, 0xFFD4_D0C8);
+                fb.fill(r, WHITE);
+                fb.frame(r, face, crate::colors16::line(theme, 0xFF40_4040));
+                fb.frame(Rect::new(r.x + 1, r.y + 1, r.w - 2, r.h - 2), WHITE, crate::colors16::line(theme, 0xFF80_8080));
+                let label = link.label();
+                let tw = fonts.body.measure(label);
+                fonts.body.draw(fb, r.x + (r.w - tw) / 2, r.y + 2, label, BLACK);
+            }
             Drawn::Note { rect, lines } => {
                 let r = Rect::new(rect.x, rect.y - scroll, rect.w, rect.h);
                 crate::colors16::fill(fb, theme, r, 0xFFFF_FFE1);
@@ -983,6 +1112,7 @@ pub fn link_rects(era: Era, fonts: &WebFonts, laid: &Laid) -> Vec<(Rect, Link)> 
         .iter()
         .filter_map(|d| match d {
             Drawn::Text { x, y, text, style: Style::Link(l) } => Some((Rect::new(*x, *y, font_of(era, fonts, Style::Link(*l)).measure(text), PITCH), *l)),
+            Drawn::Button { rect, link } => Some((*rect, *link)),
             _ => None,
         })
         .collect()
@@ -1127,6 +1257,7 @@ mod tests {
             modified: crate::desktop_icons::local_filetime(2026, 11, 15, 13, 39),
             what: What::File,
             attributes: Some(0x20),
+            origin: String::new(),
         }
     }
 

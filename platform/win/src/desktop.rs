@@ -1482,6 +1482,11 @@ pub fn open_item(id: String) {
     {
         return;
     }
+    // The Recycle Bin opens Bevel95's own window in the 95, 98 and 2000 looks (2026-12-05); under
+    // the XP and 7 styles Windows' own, as before.
+    if id == "::recycle-bin" && era.is_some() && !xp && open_in_folder_window(&id) {
+        return;
+    }
     // Internet Explorer (95: The Internet) starts Bevel95's own browser (brief 125), as its
     // Programs menu entry and Quick Launch's icon do; never the person's browser.
     if id == bevel_core::desktop_icons::NEWCOMER.id() {
