@@ -679,7 +679,10 @@ impl Font {
         if self.glyphs.binary_search_by_key(&ch, |g| g.ch).is_ok() {
             return None;
         }
-        static MADE: Mutex<BTreeMap<(i32, i32, bool, char), Option<&'static Glyph>>> = Mutex::new(BTreeMap::new());
+        /// Cell height, baseline, weight and character: what a made letter depends on.
+        type Key = (i32, i32, bool, char);
+        type Made = BTreeMap<Key, Option<&'static Glyph>>;
+        static MADE: Mutex<Made> = Mutex::new(BTreeMap::new());
         let key = (self.height, self.ascent, self.bold, ch);
         let mut made = MADE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(&hit) = made.get(&key) {
