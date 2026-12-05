@@ -22,9 +22,18 @@ pub fn flyout(class: &str, exe: &str) -> Option<Flyout> {
     let exe = exe.rsplit(['\\', '/']).next().unwrap_or(exe);
     let shell_host = exe.eq_ignore_ascii_case("ShellHost.exe");
     let experience_host = exe.eq_ignore_ascii_case("ShellExperienceHost.exe");
+    let explorer = exe.eq_ignore_ascii_case("explorer.exe");
     match class {
         "ControlCenterWindow" if shell_host => Some(Flyout::ControlCenter),
-        "Windows.UI.Core.CoreWindow" if shell_host || experience_host => Some(Flyout::Other),
+        // Windows 11 hosts its flyouts in ShellHost and ShellExperienceHost; Windows 10 also in
+        // Explorer itself (its network, battery and volume flyouts).
+        "Windows.UI.Core.CoreWindow" if shell_host || experience_host || explorer => Some(Flyout::Other),
+        // Explorer's XAML islands (Windows 10's taskbar flyouts, the hidden icons' box).
+        "XamlExplorerHostIslandWindow" | "TopLevelWindowForOverflowXamlIsland" | "NotifyIconOverflowWindow" if explorer => {
+            Some(Flyout::Other)
+        }
+        // The two flyout hosts show nothing but flyouts, whatever their window's class is called.
+        _ if (shell_host || experience_host) && !class.is_empty() => Some(Flyout::Other),
         _ => None,
     }
 }
@@ -51,7 +60,15 @@ mod tests {
         // A program's own window of the same class is not a flyout.
         assert_eq!(flyout("Windows.UI.Core.CoreWindow", "SomeApp.exe"), None);
         assert_eq!(flyout("ControlCenterWindow", "SomeApp.exe"), None);
-        assert_eq!(flyout("Notepad", host), None);
+        assert_eq!(flyout("Notepad", host), Some(Flyout::Other), "any window of a flyout host is a flyout");
+        // Windows 10: Explorer's own flyouts, but never its file windows or its taskbar.
+        let explorer = r"C:\Windows\explorer.exe";
+        assert_eq!(flyout("Windows.UI.Core.CoreWindow", explorer), Some(Flyout::Other));
+        assert_eq!(flyout("XamlExplorerHostIslandWindow", explorer), Some(Flyout::Other));
+        assert_eq!(flyout("CabinetWClass", explorer), None);
+        assert_eq!(flyout("Shell_TrayWnd", explorer), None);
+        assert_eq!(flyout("Progman", explorer), None);
+        assert_eq!(flyout("Notepad", r"C:\Windows\notepad.exe"), None);
     }
 
     #[test]

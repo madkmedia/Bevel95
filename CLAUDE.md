@@ -29,6 +29,9 @@ pixels and their sources in [docs/theme-spec.md](docs/theme-spec.md), what is no
   8pt (95, 98), Tahoma 8pt (2000), each with its bold. No program asks Windows for a font to
   draw its windows, so a start cannot fail there: do not add such a call. `cargo regen-letters`
   makes the files again, only for an intended change.
+  One fork-only exception: Chinese, Japanese and Korean characters, which no stored font holds,
+  get one letter at a time from Windows when first drawn (`platform/winkit/src/font/fallback.rs`,
+  `bevel_core::text::set_glyph_fallback`); never at a start, and any failure shows '?' as before.
 - Each look stays pure: never mix one Windows' pictures or behaviour into another's look.
 - Log Win32 calls that can fail silently (`%LOCALAPPDATA%\Bevel95\bevel95.log`), but never
   text from outside Bevel95 (window titles, file names, tooltips): a test guards it.

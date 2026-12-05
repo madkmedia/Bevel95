@@ -991,9 +991,11 @@ mod tests {
                     assert_eq!(g.ch, ch, "{} bold={bold}: U+{:04X} has no glyph", t.font_face, ch as u32);
                     assert!(g.ink_w > 0 && g.ink != question.ink, "{} bold={bold}: U+{:04X} looks like '?'", t.font_face, ch as u32);
                 }
-                // Not this step: Hebrew, Chinese.
+                // Not this step: Hebrew, Chinese. (Chinese is not in the stored letters; a drawn one
+                // comes from the fallback, `font::fallback`, which another test in this process may
+                // have set, so the letters themselves are asked.)
                 assert_eq!(font.glyph('\u{05D0}').ch, '?');
-                assert_eq!(font.glyph('\u{4E2D}').ch, '?');
+                assert!(font.glyphs().binary_search_by_key(&'\u{4E2D}', |g| g.ch).is_err());
             }
         }
     }

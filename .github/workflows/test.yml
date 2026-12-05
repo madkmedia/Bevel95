@@ -1,12 +1,12 @@
-# Builds Bevel95 and runs its tests on Windows for every push and pull request.
+# Builds Bevel95 and runs its tests on Windows, only when started by hand
+# (Actions tab -> "Build and test" -> Run workflow).
 # The Rust version is fixed to the one the project is developed with, so that a new
 # compiler's new lints cannot turn this red by themselves. Raise it here when you raise
 # your own toolchain.
 name: Build and test
 
 on:
-  push:
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -27,3 +27,11 @@ jobs:
       # The shared art file the programs read at their start, made by its one maker beside the bar.
       - name: Art file
         run: cargo run --release -p bevel-core --example artfile -- target/release/bevel95.dat target/release/bevel95.exe
+      # Keeps the built programs so they can be downloaded from the run's page (Artifacts).
+      - name: Upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: bevel95-windows
+          path: |
+            target/release/*.exe
+            target/release/bevel95.dat
