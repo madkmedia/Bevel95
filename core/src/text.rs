@@ -186,6 +186,35 @@ const FALLBACK: char = '?';
 /// What an invisible mark the font lacks draws: nothing, 0 wide.
 static NOTHING: Glyph = Glyph { ch: '\u{200B}', advance: 0, ink_x: 0, ink_w: 0, ink: Vec::new() };
 
+/// Makes the glyph of one character that no stored font holds (Chinese, Japanese and Korean
+/// letters), for a cell `height` tall with its baseline `ascent` below the top, regular or bold:
+/// `ink` must be `ink_w` x `height` booleans, rows from the top of the cell, like every glyph.
+/// `None`: it cannot be made, and the character shows as '?'.
+pub type GlyphFallback = fn(ch: char, height: i32, ascent: i32, bold: bool) -> Option<Glyph>;
+
+static GLYPH_FALLBACK: std::sync::OnceLock<GlyphFallback> = std::sync::OnceLock::new();
+
+/// Sets, once per process, who makes the letters the stored fonts lack (`GlyphFallback`). Without
+/// one (the headless tests, `core` alone) such characters draw as '?' exactly as before.
+pub fn set_glyph_fallback(make: GlyphFallback) {
+    let _ = GLYPH_FALLBACK.set(make);
+}
+
+/// Characters that stored fonts never hold and that a fallback makes: the CJK ideographs, kana,
+/// Hangul, Bopomofo, their punctuation and the full- and half-width forms (the basic plane only). Plain `char` ranges,
+/// so that every other character costs one comparison and nothing more.
+fn wants_fallback(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{1100}'..='\u{11FF}'
+            | '\u{2E80}'..='\u{9FFF}'
+            | '\u{AC00}'..='\u{D7FF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{FE30}'..='\u{FE4F}'
+            | '\u{FF00}'..='\u{FFEF}'
+    )
+}
+
 /// Marks that only steer how text is laid out (zero-width spaces and joiners, direction marks
 /// and embeddings, the word joiner and invisible operators, variation selectors, the byte
 /// order mark): Bevel95's own rule draws them as nothing. Windows 95 showed most as "?".
@@ -388,6 +417,17 @@ impl Font {
         let mut pen = x;
         let mut cover: std::collections::BTreeMap<(i32, i32), u8> = std::collections::BTreeMap::new();
         for ch in text.chars() {
+            if let Some(g) = self.fallback_glyph(ch) {
+                for row in 0..self.height {
+                    for col in 0..g.ink_w {
+                        if g.ink[(row * g.ink_w + col) as usize] {
+                            cover.insert((pen + g.ink_x + col, y + row), 255);
+                        }
+                    }
+                }
+                pen += g.advance;
+                continue;
+            }
             let Some(i) = self.glyph_index(ch) else { continue };
             let (g, a) = (&self.glyphs[i], &self.gray[i]);
             for row in 0..self.height {
@@ -620,7 +660,36 @@ impl Font {
     /// '?'. Every width and every drawing goes through here, so labels, menus, tooltips and
     /// text fields all agree, one glyph for each character.
     pub fn glyph(&self, ch: char) -> &Glyph {
+        if let Some(g) = self.fallback_glyph(ch) {
+            return g;
+        }
         self.glyph_index(ch).map_or(&NOTHING, |i| &self.glyphs[i])
+    }
+
+    /// The glyph the fallback (`set_glyph_fallback`) made for `ch`, when this font lacks `ch`, a
+    /// fallback is set and `wants_fallback` says it is one of its kind; made once per cell size
+    /// and weight and kept (also when it could not be made: asked once, then '?').
+    fn fallback_glyph(&self, ch: char) -> Option<&'static Glyph> {
+        use std::collections::BTreeMap;
+        use std::sync::Mutex;
+        if !wants_fallback(ch) {
+            return None;
+        }
+        let make = *GLYPH_FALLBACK.get()?;
+        if self.glyphs.binary_search_by_key(&ch, |g| g.ch).is_ok() {
+            return None;
+        }
+        static MADE: Mutex<BTreeMap<(i32, i32, bool, char), Option<&'static Glyph>>> = Mutex::new(BTreeMap::new());
+        let key = (self.height, self.ascent, self.bold, ch);
+        let mut made = MADE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(&hit) = made.get(&key) {
+            return hit;
+        }
+        let glyph = make(ch, self.height, self.ascent, self.bold)
+            .filter(|g| g.ink_w >= 0 && g.ink.len() == (g.ink_w * self.height) as usize)
+            .map(|g| -> &'static Glyph { Box::leak(Box::new(g)) });
+        made.insert(key, glyph);
+        glyph
     }
 
     /// Where `glyph`'s choice for `ch` stands in `glyphs` (`None`: an invisible mark, nothing).
@@ -670,6 +739,17 @@ impl Font {
         let mut pen = x;
         let mut cover: std::collections::BTreeMap<(i32, i32), [u8; 3]> = std::collections::BTreeMap::new();
         for ch in text.chars() {
+            if let Some(g) = self.fallback_glyph(ch) {
+                for row in 0..self.height {
+                    for col in 0..g.ink_w {
+                        if g.ink[(row * g.ink_w + col) as usize] {
+                            cover.insert((pen + g.ink_x + col, y + row), [6, 6, 6]);
+                        }
+                    }
+                }
+                pen += g.advance;
+                continue;
+            }
             let Some(i) = self.glyph_index(ch) else { continue };
             let (g, l) = (&self.glyphs[i], &self.levels[i]);
             for row in 0..self.height {
@@ -926,6 +1006,19 @@ mod stored_tests {
 
 #[cfg(test)]
 mod tests {    use super::*;
+
+    /// Only the East Asian scripts ask the fallback; every other character (Latin, Greek,
+    /// Cyrillic, the bullets and dashes that stand in for others) keeps its stored letter or
+    /// stand-in. (The hook itself is a process-wide setting, so it is not set in a unit test.)
+    #[test]
+    fn only_east_asian_characters_want_the_fallback() {
+        for ch in ['中', '文', '字', 'あ', 'カ', '한', '。', '，', 'Ａ', '\u{3000}'] {
+            assert!(wants_fallback(ch), "{ch:?}");
+        }
+        for ch in ['a', 'Z', ' ', 'é', 'ß', 'Ж', 'α', '\u{2022}', '\u{2013}', '\u{25CF}', '?'] {
+            assert!(!wants_fallback(ch), "{ch:?}");
+        }
+    }
 
     /// A 3px-tall test font: "a" is 2 wide, "?" is 1 wide, "." is 1 wide, " " is blank.
     fn tiny() -> Font {

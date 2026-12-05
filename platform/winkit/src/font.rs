@@ -6,8 +6,11 @@
 use bevel_core::text::Font;
 use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_UNAWARE, SetThreadDpiAwarenessContext};
 
+mod fallback;
 #[cfg(test)]
 mod gdi;
+
+pub use fallback::install as install_fallback;
 
 /// The stored letters of `face` at `px` pixels per em, regular or bold (every alphabet Bevel95 has
 /// letters for). Nothing of the PC's is asked, so nothing can fail: every face, size and weight
@@ -15,6 +18,10 @@ mod gdi;
 /// otherwise), and one that were not, a mistake in the program, would get MS Sans Serif 8pt of
 /// the same weight rather than no window.
 pub fn letters(face: &str, px: i32, bold: bool) -> Font {
+    // The one exception to "Windows is never asked": a Chinese, Japanese or Korean character, which
+    // no stored font holds, gets its letter from Windows when it is first drawn (`fallback`), and
+    // shows as '?' as before if that fails. Nothing is asked here, at a start.
+    fallback::install();
     bevel_core::text::stored(face, px, bold)
         .or_else(|| bevel_core::text::stored("MS Sans Serif", 11, bold))
         .expect("the stored MS Sans Serif letters (proved by the tests)")
