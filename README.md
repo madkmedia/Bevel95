@@ -113,7 +113,7 @@ A portable copy is removed by exiting it and deleting its folder.
 - **The first time**, it copies the programs to `%LOCALAPPDATA%\Bevel95`, puts two shortcuts on your desktop (**Bevel95** and **Exit Bevel95 - Return to Windows 11**) and adds Bevel95 to Windows' list of installed apps. When Bevel95 first starts, a welcome window over the taskbar asks for the look, the size, whether to show the classic desktop, what the Win key opens, whether Bevel95 starts with Windows and whether to check for new versions; the taskbar changes as you choose, and **OK** keeps your choices.
 - **Over an installed copy**, it updates it and keeps your settings. It closes the running Bevel95 taskbar (your Windows taskbar comes back meanwhile) and starts it again afterwards, and it asks before it closes any other Bevel95 program that is open.
 
-**The portable zip**, `Bevel95-<version>-portable.zip`, is Bevel95 as a portable copy that runs from its own folder and keeps its settings and log there, such as on a USB stick. Unzip it into a folder of its own and start `bevel95.exe`. To update it, exit Bevel95 and unzip the new portable zip over the same folder; when Windows asks, keep your own settings.txt.
+**The portable zip**, `Bevel95-<version>-portable.zip`, is Bevel95 as a portable copy that runs from its own folder and keeps its settings and log there, such as on a USB stick. Unzip the whole zip first, into a folder of its own (right-click the zip, **Extract All**), then start `bevel95.exe` from that folder. Do not open the zip and double-click `bevel95.exe` inside it: Windows then runs it without its other files, and Bevel95 says so and does not start. To update it, exit Bevel95 and unzip the new portable zip over the same folder; when Windows asks, keep your own settings.txt.
 
 **Checking the download**: each release lists the SHA-256 fingerprint of its files. To compare, run `Get-FileHash Bevel95-<version>.exe` in PowerShell.
 
@@ -128,7 +128,11 @@ A portable copy is removed by exiting it and deleting its folder.
 - **The check for a new version.** A little after Bevel95 starts, and then once a day, it asks github.com which release is the latest. It sends nothing about you or your PC, and nothing is downloaded or installed by itself. As with any connection, GitHub sees your internet address. Without internet nothing shows. With the check switched off, no request is made at all.
 - **Internet Explorer**, only when you open it. Its pages are shown by Windows' own web engine (WebView2, the engine of Microsoft Edge), which also talks to Microsoft by itself and sends the addresses you visit to Microsoft's SmartScreen to check them for known dangers.
 
-**If your Windows taskbar is ever missing**: open Task Manager (**Ctrl+Shift+Esc**), right-click **Windows Explorer** and choose **Restart**. You can also press **Win+R** and run `%LOCALAPPDATA%\Bevel95\bevel95.exe --restore`.
+**If your Windows taskbar is ever missing** after Bevel95 has ended:
+
+1. Open **Settings > Personalization > Taskbar > Taskbar behaviors** and untick **Automatically hide the taskbar**. (A taskbar set to hide itself only slides up when the pointer touches the bottom of the screen.)
+2. If it still does not show, open Task Manager (**Ctrl+Shift+Esc**), right-click **Windows Explorer** and choose **Restart**.
+3. You can also press **Win+R** and run `%LOCALAPPDATA%\Bevel95\bevel95.exe --restore` (for a portable copy, its own `bevel95.exe` with `--restore`).
 
 # Roadmap
 
