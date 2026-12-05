@@ -2379,7 +2379,11 @@ pub fn close_flyout(bar: HWND) -> Option<Flyout> {
     if front.is_null() {
         return None;
     }
-    let kind = flyout::flyout(&window_list::class_name(front), &window_list::program_path(front))?;
+    let (class, path) = (window_list::class_name(front), window_list::program_path(front));
+    let Some(kind) = flyout::flyout(&class, &path) else {
+        note_unknown_front(&class, &path);
+        return None;
+    };
     let how = crate::util::bring_forward(bar);
     let closed = window_list::foreground() != front;
     static TIMES: AtomicU32 = AtomicU32::new(0);
@@ -2391,6 +2395,26 @@ pub fn close_flyout(bar: HWND) -> Option<Flyout> {
         ));
     }
     Some(kind)
+}
+
+/// A press on the bar found a window of one of Windows' own shell programs in front that is not
+/// a known flyout: said once per class and program in the log (the class of a Windows shell
+/// window and its program's file name, never a title), so that a flyout that a press does not
+/// close can be told by what it is (a Windows 10 flyout, a new one).
+fn note_unknown_front(class: &str, path: &str) {
+    const SHELL: [&str; 7] =
+        ["explorer.exe", "ShellHost.exe", "ShellExperienceHost.exe", "SearchHost.exe", "SearchApp.exe", "StartMenuExperienceHost.exe", "ApplicationFrameHost.exe"];
+    let exe = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    if !SHELL.iter().any(|s| s.eq_ignore_ascii_case(exe)) {
+        return;
+    }
+    static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let line = format!("a press on the bar: Windows' {exe} window of class \"{class}\" is in front (not a known flyout)");
+    let mut said = SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !said.contains(&line) {
+        log(&line);
+        said.push(line);
+    }
 }
 
 /// Whether this click on the speaker comes within Windows' double-click time of the one that

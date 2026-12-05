@@ -585,6 +585,11 @@ pub fn hover(key: Key, entered: bool, at: POINT) {
     }
 }
 
+thread_local! {
+    /// The icons that were pressed before (`mouse_down`'s first-press line in the log).
+    static PRESSED_BEFORE: RefCell<Vec<Key>> = const { RefCell::new(Vec::new()) };
+}
+
 /// A button went down on an icon: its program may now come to the front (to show a menu), and
 /// hears of the press, or of a double-click if it is the second press in a row.
 pub fn mouse_down(key: Key, button: Button, at: POINT) {
@@ -592,6 +597,25 @@ pub fn mouse_down(key: Key, button: Button, at: POINT) {
         return;
     };
     touch(key);
+    // The first press on each icon is said in the log (its program's file name, never its
+    // tooltip), so that an icon whose click does nothing can be told by what it is.
+    let first = PRESSED_BEFORE.with(|p| {
+        let mut p = p.borrow_mut();
+        let first = !p.contains(&key);
+        if first {
+            p.push(key);
+        }
+        first
+    });
+    if first {
+        log(&format!(
+            "notification area: first press on an icon of {} (version {}, callback {}, guid {})",
+            program_of(icon.hwnd),
+            icon.version,
+            if icon.callback != 0 { "set" } else { "none" },
+            guid_text(&icon.guid)
+        ));
+    }
     let mut pid = 0;
     // SAFETY: plain Win32 calls; we got the click, so we may hand on the right to the front.
     unsafe {
