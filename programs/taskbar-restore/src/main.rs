@@ -15,21 +15,27 @@
 //!
 //! It writes nothing but the record's removal, keeps no log, takes no options (arguments are
 //! ignored) and shows no window unless Windows' taskbar could not be brought back: then one plain
-//! message box. A second start while one runs waits for it and ends. In Bevel95's test mode
-//! (`BEVEL95_SETUP_TEST`) no running bar is asked, Windows' taskbar is never touched (a stand-in
-//! taskbar answers), no box shows, and the exit code tells: 0 back, 1 the box would show.
+//! message box. A second start while one runs waits a few seconds for it, then does the work
+//! itself. Every call that could wait on a hung window is bounded (`RESTORE_WAIT`).
+//!
+//! The released program has no test mode: with Bevel95's test switch (`BEVEL95_SETUP_TEST`) set it
+//! ends at once with `decide::REFUSED`, touching nothing. Only a build for the trials
+//! (`--features test-seam`, `seam.rs`) has one, inside an explicit scratch folder: no running bar
+//! is asked, Windows' taskbar is never touched (a stand-in taskbar answers), no box shows, and the
+//! exit code tells: 0 back, 1 the box would show.
 #![windows_subsystem = "windows"]
 
 mod decide;
+#[cfg(feature = "test-seam")]
+mod seam;
 
-use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 
-use bevel_core::taskbar_record::{self as record, AUTOHIDE, Places, Pretend, RECORD_LOCK, RECORD_WAIT, Restored, Taskbar};
+use bevel_core::taskbar_record::{self as record, AUTOHIDE, Places, RECORD_LOCK, RECORD_WAIT, Restored, Taskbar};
 use bevel_core::taskbar_report::{self as report, Known, LOOK_PAUSE, LOOKS, Outcome, View};
-use decide::{Program, Step, Then};
+use decide::{Mode, Program, Step, Then};
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{
@@ -56,9 +62,15 @@ static STAMP: &str = concat!(
     "\0"
 );
 
-/// One of these programs at a time (a second waits for the first, then ends).
+/// One of these programs at a time: a second waits a few seconds for the first (its box may be
+/// showing), then goes on and does the work itself (the record's lock keeps two restores apart, and
+/// a second restore finds nothing left to do).
 const ONE_AT_A_TIME: &str = "Local\\Bevel95 restore-taskbar";
-const ONE_WAIT: Duration = Duration::from_secs(60);
+const ONE_WAIT: Duration = Duration::from_secs(3);
+/// How long the restore here (the record put back, Windows' taskbar windows shown and looked at) may
+/// take before the person is told: SHAppBarMessage sends to the first "Shell_TrayWnd", which can be
+/// a hung Explorer's or a hung bar's stand-in. Its own work takes about 2 s.
+const RESTORE_WAIT: Duration = Duration::from_secs(10);
 /// How long a running bar is given to close its window, and then its process to end (as
 /// `--restore`'s own waits).
 const BAR_WINDOW_WAIT: Duration = Duration::from_secs(3);
@@ -72,14 +84,24 @@ fn main() {
     unsafe {
         windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
-    let test = std::env::var_os("BEVEL95_SETUP_TEST").is_some();
-    let Some(_one) = one_at_a_time() else { return };
+    let test_switch = std::env::var_os("BEVEL95_SETUP_TEST").is_some();
     let dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let local = local_dir();
+    #[cfg(feature = "test-seam")]
+    let scratch = seam::scratch_ok(&local, dir.as_deref());
+    #[cfg(not(feature = "test-seam"))]
+    let scratch = false;
+    let mode = decide::mode(cfg!(feature = "test-seam"), test_switch, scratch);
+    if mode == Mode::Refuse {
+        std::process::exit(decide::REFUSED);
+    }
+    let _one = one_at_a_time();
     let program = dir.as_ref().map(|d| d.join(bevel_core::package::BAR));
+    let real = mode == Mode::Real;
     // In the test mode neither a running bar nor a bevel95.exe is ever started or asked: both would
     // act on the real taskbar. Only the restore here is tried there, against the stand-in.
-    let bar = if test { None } else { bar_window() };
-    let program_there = !test && program.as_ref().is_some_and(|p| p.is_file());
+    let bar = if real { bar_window() } else { None };
+    let program_there = real && program.as_ref().is_some_and(|p| p.is_file());
     let mut ran = Program::Missing;
     for step in decide::opening(bar.is_some(), program_there) {
         match step {
@@ -87,40 +109,51 @@ fn main() {
             Step::RunProgram => ran = program.as_deref().map_or(Program::Missing, run_restore),
         }
     }
-    let installed = installed_dir();
+    let installed = local.join("Bevel95");
     let places = record::places_for(dir.as_deref(), &installed, false);
     if decide::after_program(ran, !record::find_counted(&places).is_empty()) == Then::Done {
         return;
     }
-    let outcome = restore_here(test, &places, &installed);
-    let tell = decide::tell_person(outcome);
-    if tell && !test {
+    let known = Known { own_autohide: installed.join(record::SEEN_FILE).is_file() };
+    let outcome = restore_here(mode, places, known);
+    let tell = decide::tell_after(outcome);
+    if tell && real {
         let (text, title) = (wide(decide::COULD_NOT), wide(bevel_core::about::NAME));
         // SAFETY: valid null-terminated strings; no owner window.
         unsafe { MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONWARNING | MB_SETFOREGROUND) };
     }
+    // (A restore still waiting on a hung window ends with the process; the locks it holds are
+    // released by Windows then, and the next restore takes them.)
     std::process::exit(i32::from(tell));
 }
 
-/// The per-user folder of Bevel95's record, as every Bevel95 program finds it
-/// (`bevel_winkit::log::installed_dir`): `%LOCALAPPDATA%\Bevel95`.
-fn installed_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("Bevel95")
+/// %LOCALAPPDATA%, whose `Bevel95` folder holds Bevel95's record, as every Bevel95 program finds it
+/// (`bevel_winkit::log::installed_dir`).
+fn local_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
 }
 
-/// The minimal restore (`decide`, "restore here"), then what is seen.
-fn restore_here(test: bool, places: &Places, installed: &Path) -> Outcome {
-    let known = Known { own_autohide: installed.join(record::SEEN_FILE).is_file() };
-    if test {
-        // Bevel95's test mode: a stand-in taskbar that Bevel95 had left set to hide itself.
-        let pretend = Pretend(Cell::new(AUTOHIDE));
-        let restored = locked(|| record::restore_with(&pretend, places, &|_| {}));
-        return seen_after(restored, &PretendView(&pretend), known);
-    }
-    let restored = locked(|| record::restore_with(&Windows, places, &|_| {}));
-    show_trays();
-    broadcast_taskbar_created();
-    seen_after(restored, &Live, known)
+/// The minimal restore (`decide`, "restore here"), then what is seen; on a thread of its own, waited
+/// for at most `RESTORE_WAIT` (None: it did not finish: a window it sent to is hung).
+fn restore_here(mode: Mode, places: Places, known: Known) -> Option<Outcome> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let outcome = match mode {
+            #[cfg(feature = "test-seam")]
+            Mode::StandIn => seam::restore(&places, known),
+            Mode::Real => {
+                let restored = locked(|| record::restore_with(&Windows, &places, &|_| {}));
+                show_trays();
+                broadcast_taskbar_created();
+                seen_after(restored, &Live, known)
+            }
+            // (Refused before; a released program has no stand-in.)
+            #[allow(unreachable_patterns)]
+            _ => Outcome::NothingToRestore,
+        };
+        let _ = tx.send(outcome);
+    });
+    rx.recv_timeout(RESTORE_WAIT).ok()
 }
 
 fn seen_after(restored: Restored, view: &dyn View, known: Known) -> Outcome {
@@ -163,20 +196,11 @@ fn hold(name: &str, limit: Duration) -> Option<HANDLE> {
     }
 }
 
-/// This program's own lock, held until the process ends. None: another one ran; it was waited for
-/// (at most `ONE_WAIT`) and has done the work.
+/// This program's own lock, held until the process ends, waited for at most `ONE_WAIT`. None: another
+/// one still runs (its box may be showing); this one goes on all the same (the review of 2026-12-06,
+/// finding 7: a second click had ended without trying).
 fn one_at_a_time() -> Option<HANDLE> {
-    let first = hold(ONE_AT_A_TIME, Duration::ZERO);
-    if first.is_none()
-        && let Some(h) = hold(ONE_AT_A_TIME, ONE_WAIT)
-    {
-        // SAFETY: our own handle to a mutex this thread owns.
-        unsafe {
-            ReleaseMutex(h);
-            CloseHandle(h);
-        }
-    }
-    first
+    hold(ONE_AT_A_TIME, ONE_WAIT)
 }
 
 /// The window of Bevel95's running bar, any copy's.
@@ -276,21 +300,6 @@ impl View for Live {
     }
     fn pause(&self) {
         std::thread::sleep(LOOK_PAUSE);
-    }
-}
-
-/// The test mode's look at the stand-in taskbar.
-struct PretendView<'a>(&'a Pretend);
-
-impl View for PretendView<'_> {
-    fn explorer(&self) -> bool {
-        true
-    }
-    fn visible(&self) -> bool {
-        true
-    }
-    fn autohide(&self) -> Option<bool> {
-        Some(self.0.state() & AUTOHIDE != 0)
     }
 }
 

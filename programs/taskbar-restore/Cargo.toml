@@ -11,6 +11,14 @@ license.workspace = true
 name = "program_icon"
 path = "../../platform/tests/program_icon.rs"
 
+# The test seam (`src/seam.rs`): a stand-in taskbar inside an explicit scratch folder, for the trials
+# only (`private\probes\restore-taskbar\trial.ps1` builds with it into a target folder of its own).
+# Never switched on by install.ps1 or release.ps1, which refuse such a build; the released program
+# has no test mode (the review of 2026-12-06, finding 1). CoTaskMemFree for the real local folder's
+# name, in such a build only.
+[features]
+test-seam = ["windows-sys/Win32_System_Com"]
+
 [build-dependencies]
 bevel-core = { path = "../../core" }
 

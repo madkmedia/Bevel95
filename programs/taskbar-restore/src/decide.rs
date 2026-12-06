@@ -17,7 +17,71 @@
 //! seen back (`tell_person`).
 #![forbid(unsafe_code)]
 
+use std::path::{Component, Path};
+
 use bevel_core::taskbar_report::{Outcome, Why};
+
+/// How this run may act (the review of 2026-12-06, finding 1: the test mode had been compiled into
+/// the released program and acted on the real places).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// The released program as the person starts it: the real bar, bevel95.exe, Windows' taskbar.
+    Real,
+    /// A build for the trials (`--features test-seam`) in its test mode, inside an explicit
+    /// scratch folder: a stand-in taskbar, scratch records only.
+    StandIn,
+    /// End at once with `REFUSED`, touching nothing.
+    Refuse,
+}
+
+/// The exit code of a run that refused (`Mode::Refuse`).
+pub const REFUSED: i32 = 3;
+
+/// The mode: a released program (`seam_built` false) never has a test mode, and with Bevel95's test
+/// switch set (a shell left so by Setup's trials) it refuses rather than act on the real taskbar; a
+/// trial build acts only in its test mode inside a scratch folder that `scratch_ok` accepted, and
+/// otherwise refuses (it never acts on the real taskbar or the real records).
+pub fn mode(seam_built: bool, test_switch: bool, scratch_ok: bool) -> Mode {
+    match (seam_built, test_switch) {
+        (false, false) => Mode::Real,
+        (false, true) => Mode::Refuse,
+        (true, true) if scratch_ok => Mode::StandIn,
+        (true, _) => Mode::Refuse,
+    }
+}
+
+/// Whether a trial build's test mode may run: the scratch folder (the test switch's value) is a
+/// whole absolute path; the per-user folder (`local`, LOCALAPPDATA) and the program's own folder
+/// both lie inside it; and it neither holds the real local application data folder (`real_local`,
+/// as Windows knows it) nor lies inside the real `Bevel95` folder there. Unknown is refused.
+#[cfg_attr(not(feature = "test-seam"), allow(dead_code))]
+pub fn scratch_ok(scratch: &Path, local: &Path, exe_dir: Option<&Path>, real_local: Option<&Path>) -> bool {
+    let (Some(exe_dir), Some(real_local)) = (exe_dir, real_local) else { return false };
+    if [scratch, local, exe_dir, real_local].iter().any(|p| !plain(p)) {
+        return false;
+    }
+    inside(local, scratch) && inside(exe_dir, scratch) && !inside(real_local, scratch) && !inside(scratch, &real_local.join("Bevel95"))
+}
+
+#[cfg_attr(not(feature = "test-seam"), allow(dead_code))]
+/// An absolute path without `.` or `..` parts.
+fn plain(p: &Path) -> bool {
+    p.is_absolute() && p.components().all(|c| !matches!(c, Component::CurDir | Component::ParentDir))
+}
+
+#[cfg_attr(not(feature = "test-seam"), allow(dead_code))]
+/// Whether `p` is `folder` or lies inside it (by names, case aside).
+fn inside(p: &Path, folder: &Path) -> bool {
+    let parts = |p: &Path| p.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect::<Vec<_>>();
+    let (p, folder) = (parts(p), parts(folder));
+    p.len() >= folder.len() && p[..folder.len()] == folder[..]
+}
+
+/// Whether the person is told after the bounded restore here (`None`: it did not finish in time,
+/// a hung window of Explorer's or of a bar that did not end: the taskbar is not known to be back).
+pub fn tell_after(outcome: Option<Outcome>) -> bool {
+    outcome.is_none_or(tell_person)
+}
 
 /// What comes first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +159,58 @@ mod tests {
     use std::cell::Cell;
     use std::fs;
     use std::path::PathBuf;
+
+    #[test]
+    fn a_released_program_never_has_a_test_mode_and_a_trial_build_never_a_real_one() {
+        assert_eq!(mode(false, false, false), Mode::Real);
+        assert_eq!(mode(false, false, true), Mode::Real);
+        assert_eq!(mode(false, true, false), Mode::Refuse, "the released program with the test switch set");
+        assert_eq!(mode(false, true, true), Mode::Refuse, "a scratch folder never makes the released program pretend");
+        assert_eq!(mode(true, true, true), Mode::StandIn);
+        assert_eq!(mode(true, true, false), Mode::Refuse, "a trial build outside a scratch folder");
+        assert_eq!(mode(true, false, false), Mode::Refuse, "a trial build without the test switch");
+        assert_eq!(mode(true, false, true), Mode::Refuse);
+        assert_eq!(REFUSED, 3);
+    }
+
+    #[test]
+    fn the_scratch_folder_must_hold_both_places_and_none_of_the_real_ones() {
+        let p = |s: &str| PathBuf::from(s);
+        let real = p(r"C:\Users\x\AppData\Local");
+        let case = p(r"D:\work\probes\restore-taskbar\h1");
+        let local = case.join("local");
+        let copy = case.join("copy");
+        assert!(scratch_ok(&case, &local, Some(&copy), Some(&real)));
+        // Case and an ending backslash aside.
+        assert!(scratch_ok(&p(r"d:\WORK\probes\restore-taskbar\h1\"), &local, Some(&copy), Some(&real)));
+        // Under the real local folder but outside its Bevel95 (the temporary folder): allowed.
+        let temp = real.join("Temp").join("rt");
+        assert!(scratch_ok(&temp, &temp.join("local"), Some(&temp.join("copy")), Some(&real)));
+        // The per-user folder or the program outside the scratch folder.
+        assert!(!scratch_ok(&case, &real, Some(&copy), Some(&real)), "the real LOCALAPPDATA");
+        assert!(!scratch_ok(&case, &local, Some(&real.join("Bevel95")), Some(&real)), "the installed copy's own folder");
+        assert!(!scratch_ok(&case, &local, Some(&p(r"D:\Downloads\Bevel95")), Some(&real)), "a portable copy elsewhere");
+        assert!(!scratch_ok(&case, &local, None, Some(&real)));
+        // A scratch folder that holds the real folder, or lies in the real Bevel95 folder.
+        assert!(!scratch_ok(&p(r"C:\"), &local, Some(&copy), Some(&real)));
+        assert!(!scratch_ok(&p(r"C:\Users\x"), &p(r"C:\Users\x\s\local"), Some(&p(r"C:\Users\x\s\copy")), Some(&real)));
+        let inner = real.join("Bevel95").join("t");
+        assert!(!scratch_ok(&inner, &inner.join("local"), Some(&inner.join("copy")), Some(&real)));
+        assert!(!scratch_ok(&real.join("Bevel95"), &real.join("Bevel95").join("l"), Some(&real.join("Bevel95")), Some(&real)));
+        // Not whole paths, `..` parts, or the real folder unknown: refused.
+        assert!(!scratch_ok(&p(r"h1"), &p(r"h1\local"), Some(&p(r"h1\copy")), Some(&real)));
+        assert!(!scratch_ok(&case, &case.join(r"..\..\..\..\..\C\Users\x\AppData\Local"), Some(&copy), Some(&real)));
+        assert!(!scratch_ok(&case, &local, Some(&copy), None));
+        // A name that only begins like the scratch folder is not inside it.
+        assert!(!scratch_ok(&case, &p(r"D:\work\probes\restore-taskbar\h1-other\local"), Some(&copy), Some(&real)));
+    }
+
+    #[test]
+    fn a_restore_that_does_not_finish_in_time_is_told() {
+        assert!(tell_after(None));
+        assert!(!tell_after(Some(Outcome::RestoredAndSeen)));
+        assert!(tell_after(Some(Outcome::NotSeen(Why::ExplorerNotRunning))));
+    }
 
     #[test]
     fn the_opening_steps() {
