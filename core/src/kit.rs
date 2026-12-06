@@ -422,6 +422,12 @@ pub trait Form {
         false
     }
     fn blink(&mut self, _on: bool) {}
+    /// Where a blink of the caret changes the picture (1× pixels of the form), when the window
+    /// knows it: the host then has only that rectangle painted again at each blink. `None` (the
+    /// default): the whole window is painted again at each blink, as before.
+    fn caret_rect(&self) -> Option<Rect> {
+        None
+    }
     /// Shift and Ctrl as they are at a press of the left button (told right before `press` or
     /// `double_click`: a folder window's Ctrl+click and Shift+click).
     fn mouse_mods(&mut self, _mods: Mods) {}

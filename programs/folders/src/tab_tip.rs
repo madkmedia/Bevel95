@@ -186,6 +186,15 @@ fn show(owner: HWND, pointer: POINT, tab: Rect, text: String, look: Look) {
     }
 }
 
+/// Whether the tooltip still waits for time to pass: the pointer rests on a cut tab whose tooltip
+/// has not come and gone yet, or one shows (the folder windows' tick runs only meanwhile).
+pub fn busy() -> bool {
+    REST.with(|r| {
+        let r = r.borrow();
+        (r.over.is_some() && !r.done) || r.shown
+    })
+}
+
 /// Hides the tooltip (if one shows).
 pub fn hide() {
     let hwnd = TIP.with(Cell::get);

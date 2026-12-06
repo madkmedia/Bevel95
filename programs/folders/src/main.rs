@@ -158,9 +158,15 @@ const LOCKED_FLAG: isize = 0x1_0000;
 static WM_PICTURES: Private = Private::new("Bevel95.Folders.Pictures");
 /// The resource watch's timer.
 const WATCH_TIMER: usize = 1;
-/// The tree's timer (100 ms): asks for rows the tree needs, lets the icons follow a selection
-/// moved by keys once the keys have rested, reads a changed folder's rows again.
+/// The program's tick (100 ms): asks for rows the tree needs, lets the icons follow a selection
+/// moved by keys once the keys have rested, reads a changed folder's rows again, opens a window
+/// whose place is slow to read, turns a slow second click into a rename, and times a cut tab's
+/// tooltip. It runs only while one of those waits (`tick_needed`; the redraw job of 2026-12-06: it
+/// ran always, ten wake-ups a second of an idle program).
 const TREE_TIMER: usize = 2;
+/// A reader with files' own pictures still to read asks for the items each window shows on its
+/// screen (`publish_wanted`; it used to be published at every tick).
+static WM_WANTED: Private = Private::new("Bevel95.Folders.Wanted");
 /// How long the tree's selection rests before the icons follow it (keys only; Windows' Explorer
 /// waited too, `win95-down0`: the icons still showed C: right after Down).
 const SETTLE: Duration = Duration::from_millis(500);
@@ -701,6 +707,8 @@ fn start_reader(id: usize, shows: Shows, era: Era, stop: Arc<AtomicBool>, hub: H
         let mut bin_watch: Option<recycle::BinWatch> = None;
         let mut bin_watch_failed = false;
         let mut pace = bevel_core::reread::Pace::default();
+        // When the window's thread was last asked for the items on its screen (`WM_WANTED`).
+        let mut asked_wanted: Option<std::time::Instant> = None;
         let ms = || started.elapsed().as_millis() as u64;
         while !stop.load(Ordering::SeqCst) {
             let listed = match &shows {
@@ -882,8 +890,25 @@ fn start_reader(id: usize, shows: Shows, era: Era, stop: Arc<AtomicBool>, hub: H
                     continue;
                 }
                 if pending.is_empty() {
-                    std::thread::sleep(Duration::from_millis(50));
+                    // Asleep until the next reading is due, or Windows says the folder changed;
+                    // awake at least twice a second to see whether the window is still seen and
+                    // the reader still wanted (it slept 50 ms at a time until the redraw job of
+                    // 2026-12-06: twenty wake-ups a second for every open window).
+                    let nap = pace.wait(ms(), timed.as_millis() as u64).clamp(1, 500) as u32;
+                    match watch.as_ref() {
+                        Some(w) => {
+                            w.wait(nap);
+                        }
+                        None => std::thread::sleep(Duration::from_millis(u64::from(nap))),
+                    }
                     continue;
+                }
+                // The window's thread is asked for the items on the screen now, at most every
+                // 100 ms while pictures are still to read (it published them at every tick before).
+                if asked_wanted.is_none_or(|t: std::time::Instant| t.elapsed() >= Duration::from_millis(100)) {
+                    asked_wanted = Some(std::time::Instant::now());
+                    // SAFETY: posting to the program's own window (a stale handle just fails).
+                    unsafe { PostMessageW(hub as HWND, WM_WANTED.id(), id, 0) };
                 }
                 // The files' own pictures, those on the screen first (`WANTED`), a few at a time.
                 let wanted: std::collections::HashSet<String> =
@@ -2126,6 +2151,8 @@ fn ask(what: Ask) {
         log(&format!("folders: could not start reading a place: {e}"));
         ASKED.with(|a| a.borrow_mut().retain(|x| x.serial != serial));
     }
+    // Its patience is kept by the tick (`patience`).
+    arm_tick();
 }
 
 /// The places read reach their windows: a window opens, or the one opened meanwhile gets its title.
@@ -3442,8 +3469,9 @@ thread_local! {
 }
 
 /// A window once stayed drawn inactive although it was in front, until another window took the
-/// front and gave it back (the real-mouse pass of 2026-11-15, seen once). Looked at every 100
-/// ms: if it happens, the log says so (with what the window last heard) and it is drawn active.
+/// front and gave it back (the real-mouse pass of 2026-11-15, seen once). Looked at every ten
+/// seconds and at every tick while the tick runs (every 100 ms until the redraw job of 2026-12-06):
+/// if it happens, the log says so (with what the window last heard) and it is drawn active.
 fn check_front() {
     // SAFETY: a plain query.
     let front = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
@@ -5769,10 +5797,12 @@ fn track_rows(hwnd: HWND, rows: Vec<menus::Row>, at: (i32, i32), above: Option<i
             None => rows.get(i).map(|r| r.help.clone()),
         };
         let text = text.unwrap_or_default();
-        kit::update::<FolderHost>(|h| h.form.help = Some(text));
+        // The status bar alone is painted again, and only when its text changed (the redraw job,
+        // 2026-12-06: the whole window was, at every move of the highlight).
+        kit::update_parts::<FolderHost>(|h| Some(h.form.set_help(Some(text))));
     };
     let end = menu::track_cascade(&look, request, &|i| subs.get(i).and_then(|s| s.as_ref()).map(|s| menus::menu(s)), help);
-    kit::update::<FolderHost>(|h| h.form.help = None);
+    kit::update_parts::<FolderHost>(|h| Some(h.form.set_help(None)));
     if let Some((i, sub)) = end.chosen {
         let command = match sub {
             Some(j) => subs.get(i).and_then(|s| s.as_ref()).and_then(|s| s.get(j)).and_then(|r| r.command),
@@ -5982,7 +6012,17 @@ fn id_code(id: &str) -> u32 {
     h.max(1)
 }
 
+/// The hidden window's procedure: its message, then what follows every message (`after_message`).
 unsafe extern "system" fn hub_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // SAFETY: Windows calls this as the hidden window's procedure, with its message.
+    let answer = unsafe { hub_message(hwnd, msg, wparam, lparam) };
+    after_message();
+    answer
+}
+
+/// # Safety
+/// Called only by `hub_proc`, with the message Windows gave it.
+unsafe fn hub_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_COPYDATA if lparam != 0 => {
             // SAFETY: Windows hands a COPYDATASTRUCT valid for this message.
@@ -6094,7 +6134,6 @@ unsafe extern "system" fn hub_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_TIMER if wparam == TREE_TIMER => {
             tree_tick();
             patience();
-            publish_wanted();
             check_front();
             slow_renames();
             // A cut tab's whole name (brief 110), only while a row shows.
@@ -6115,6 +6154,11 @@ unsafe extern "system" fn hub_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_TIMER if wparam == WATCH_TIMER => {
             bevel_winkit::log::watch_gui_resources();
+            check_front();
+            0
+        }
+        m if m == WM_WANTED.id() => {
+            publish_wanted();
             0
         }
         // Something else went onto the clipboard: no icon shows cut any more.
@@ -6575,13 +6619,79 @@ fn make_hub() -> Option<HWND> {
         log_win32("CreateWindowExW(folders' hidden window)");
         return None;
     }
-    // SAFETY: our own window: the resource watch every ten seconds, the clipboard's changes.
+    // SAFETY: our own window: the resource watch every ten seconds, the clipboard's changes. (The
+    // tick only while needed: `arm_tick`.)
     unsafe {
         SetTimer(hwnd, WATCH_TIMER, 10_000, None);
-        SetTimer(hwnd, TREE_TIMER, 100, None);
         AddClipboardFormatListener(hwnd);
     }
     Some(hwnd)
+}
+
+thread_local! {
+    /// The tick (`TREE_TIMER`) runs now.
+    static TICKING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether anything waits for the tick (`TREE_TIMER`): a window still to open, a tree's rows to
+/// ask for, a tree's re-reading or settling selection due later, a slow second click, a cut tab's
+/// tooltip. Unknown (a window busy with a message of its own): yes.
+fn tick_needed() -> bool {
+    if ASKED.with(|a| still_to_open(&a.borrow())) || SLOW_CLICKS.with(|s| !s.borrow().is_empty()) {
+        return true;
+    }
+    if TAB_SETTINGS.with(Cell::get).0 != tabs::Place::Off && tab_tip::busy() {
+        return true;
+    }
+    kit::windows::<FolderHost>().into_iter().any(|hwnd| {
+        kit::scope::<FolderHost, _>(hwnd, || {
+            kit::with::<FolderHost, _>(|h| {
+                h.form.slow_rename_waiting() || (h.form.tree_shown && (h.form.tree.has_wanted() || !h.reread.is_empty() || h.settle.is_some()))
+            })
+        })
+        .unwrap_or(true)
+    })
+}
+
+/// Starts the tick when something waits for it and stops it when nothing does. Looked at after
+/// every message of the program's windows (`kit::after_each_message`, the hidden window's own),
+/// and when a place is asked for.
+fn arm_tick() {
+    let hub = HUB.with(Cell::get);
+    if hub.is_null() {
+        return;
+    }
+    let need = tick_needed();
+    if need == TICKING.with(Cell::get) {
+        return;
+    }
+    TICKING.with(|t| t.set(need));
+    // SAFETY: our own window's timer.
+    unsafe {
+        if need {
+            SetTimer(hub, TREE_TIMER, 100, None);
+        } else {
+            KillTimer(hub, TREE_TIMER);
+        }
+    }
+}
+
+/// After every message of the program's windows: a cut tab under the pointer starts its tooltip's
+/// wait, and the tick follows what waits for it. (A window in front drawn inactive, `check_front`,
+/// is looked for at the ticks and every ten seconds: right after any message it could be a window
+/// in the middle of coming forward, not yet told.)
+fn after_message() {
+    thread_local! {
+        static AT_IT: Cell<bool> = const { Cell::new(false) };
+    }
+    if AT_IT.with(|a| a.replace(true)) {
+        return;
+    }
+    if TAB_SETTINGS.with(Cell::get).0 != tabs::Place::Off {
+        tab_tip::tick();
+    }
+    arm_tick();
+    AT_IT.with(|a| a.set(false));
 }
 
 fn main() {
@@ -6658,6 +6768,8 @@ fn main() {
     let Some(hub) = make_hub() else { return };
     HUB.with(|h| h.set(hub));
     HUB_FOR_THREADS.store(hub as usize, Ordering::SeqCst);
+    // The tick follows what waits for it after every message of the program's windows.
+    kit::after_each_message(after_message);
     log("folders: started");
     bevel_winkit::log::watch_gui_resources();
     open_arg(&arg);

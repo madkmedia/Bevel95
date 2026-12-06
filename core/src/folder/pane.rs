@@ -206,6 +206,11 @@ impl Tree {
         out
     }
 
+    /// Whether `wanted` would ask for any folder now (it asks nothing itself).
+    pub fn has_wanted(&self) -> bool {
+        self.nodes.iter().any(|n| n.open && !n.read && !n.asked && n.has_rows)
+    }
+
     /// Ids of every open row whose rows were read (Refresh reads them again).
     pub fn open_ids(&self) -> Vec<String> {
         self.nodes.iter().filter(|n| n.open && n.read).map(|n| n.id.clone()).collect()

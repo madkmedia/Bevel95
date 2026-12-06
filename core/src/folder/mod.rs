@@ -347,6 +347,13 @@ enum WebArea {
 }
 
 /// The status bar's height in `era` (95: 19 rows, 98 and 2000: 20).
+/// Where two rectangles overlap (empty: a width or height of 0).
+fn meet(a: Rect, b: Rect) -> Rect {
+    let (x0, y0) = (a.x.max(b.x), a.y.max(b.y));
+    let (x1, y1) = (a.right().min(b.right()), a.bottom().min(b.bottom()));
+    Rect::new(x0, y0, (x1 - x0).max(0), (y1 - y0).max(0))
+}
+
 fn status_h(era: Era) -> i32 {
     if era == Era::Win95 { STATUS_H } else { explorer::STATUS_H }
 }
@@ -2155,6 +2162,30 @@ impl FolderWindow {
         }
     }
 
+    /// The status bar's rectangle (1×), while the window shows one: everything `paint_status`
+    /// draws lies in it, and nothing else of the window does.
+    pub fn status_rect(&self) -> Option<Rect> {
+        if !self.status_bar {
+            return None;
+        }
+        let f = self.frame();
+        let (w, h) = self.size;
+        let status = if self.xp { xp_files::STATUS_H } else { status_h(self.era) };
+        let r = Rect::new(f, h - f - status, w - 2 * f, status);
+        (r.w > 0 && r.h > 0).then_some(r)
+    }
+
+    /// Shows `help` in the status bar in place of what it shows (a menu's highlighted entry; `None`:
+    /// the bar's own parts again). The parts of the window this changes: the status bar alone, or
+    /// nothing when the text is the same or the window has no status bar.
+    pub fn set_help(&mut self, help: Option<String>) -> Vec<Rect> {
+        if self.help == help {
+            return Vec::new();
+        }
+        self.help = help;
+        self.status_rect().into_iter().collect()
+    }
+
     fn paint_bars(&self, fb: &mut Framebuffer, theme: &Theme) {
         let c = &theme.colors;
         let (v, h) = self.bar_rects();
@@ -3503,6 +3534,55 @@ impl Form for FolderWindow {
         self.view.blink(on);
     }
 
+    /// The rename box while a name is renamed, else the address bar's box while it has the
+    /// keyboard: a blink changes nothing outside it (`caret_blinks_only_inside_its_rectangle`).
+    fn caret_rect(&self) -> Option<Rect> {
+        if self.view.renaming().is_some() {
+            let font = self.font.as_ref()?;
+            return self.view.rename_box(font).map(|(b, _)| b);
+        }
+        if !(self.field.focused && self.explorer()) {
+            return None;
+        }
+        // The caret's own column in the address bar (a pixel more each side), inside its box.
+        let font = self.font.as_ref()?;
+        let (tx, ty) = self.chrome.address_text_at();
+        let scroll = self.field.fit(font, self.chrome.combo_button.x - tx);
+        let before: String = self.field.text.chars().take(self.field.caret).collect();
+        let x = tx - scroll + font.measure(&before);
+        let r = meet(Rect::new(x - 1, ty, 3, font.height), self.chrome.combo_inside());
+        Some(if r.w > 0 && r.h > 0 { r } else { self.chrome.combo })
+    }
+
+    /// The status bar alone (a menu's help) and the address bar's box alone (its caret), painted
+    /// again into the window's last picture. Anything that may lie over them (the address list,
+    /// a line being dragged, XP's window) paints the whole window instead.
+    fn paint_part(&self, fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, part: Rect) -> bool {
+        if self.xp || self.list.is_some() || self.split_drag.is_some() || self.divider_drag.is_some() {
+            return false;
+        }
+        if Some(part) == self.status_rect() {
+            fb.fill(part, theme.colors.face);
+            self.paint_status(fb, theme, fonts.regular);
+            return true;
+        }
+        // (The whole box is painted; the host copies only `part` of it to the screen.)
+        if self.explorer() && self.field.focused && self.view.renaming().is_none() && meet(part, self.chrome.combo) == part {
+            let f = &self.field;
+            let look = explorer::AddressLook {
+                icon: self.place_icon.as_ref(),
+                text: &f.text,
+                selection: self.active.then(|| f.selection()),
+                caret: (self.active && f.caret_on).then_some(f.caret),
+                list_open: false,
+                scroll: f.fit(fonts.regular, self.chrome.combo_button.x - self.chrome.address_text_at().0),
+            };
+            explorer::paint_address(fb, theme, fonts, &self.chrome, &look);
+            return true;
+        }
+        false
+    }
+
     fn mouse_mods(&mut self, mods: Mods) {
         self.mods = mods;
     }
@@ -3597,6 +3677,115 @@ mod tests {
         w.layout(&Fonts { regular: &r, bold: &b });
         w.set_items(items(n));
         w
+    }
+
+    /// The pixels where two pictures of the same size differ.
+    fn differing(a: &Framebuffer, b: &Framebuffer) -> Vec<(i32, i32)> {
+        let mut out = Vec::new();
+        for y in 0..a.height {
+            for x in 0..a.width {
+                if a.get(x, y) != b.get(x, y) {
+                    out.push((x, y));
+                }
+            }
+        }
+        out
+    }
+
+    /// The redraw job (2026-12-06): a blink of the caret (the address bar's, a rename box's) changes
+    /// the window only inside `caret_rect`, so the host paints that rectangle alone; the address
+    /// bar's box painted alone into the last picture is the whole window's picture.
+    #[test]
+    fn caret_blinks_only_inside_its_rectangle() {
+        let (r, b) = fonts();
+        let f = Fonts { regular: &r, bold: &b };
+        let pic = || Icon { width: 16, height: 16, pixels: vec![0; 256] };
+        for (era, xp) in [(Era::Win95, false), (Era::Win98, false), (Era::Win2000, false), (Era::Win2000, true)] {
+            let theme = crate::theme::theme(era);
+            let mut w = FolderWindow::new(era, "C:\\T", pic(), true, (480, 320));
+            w.set_xp(xp);
+            w.layout(&f);
+            w.show_place("C:\\T", pic(), true, "C:\\T", pic());
+            w.set_items(items(5));
+            w.set_active(true);
+            w.layout(&f);
+            let paint = |w: &FolderWindow| {
+                let mut fb = Framebuffer::new(480, 320, 0);
+                w.paint(&mut fb, theme, &f);
+                fb
+            };
+            assert_eq!(w.caret_rect(), None, "{era:?} xp {xp}: no caret, no rectangle");
+            if w.explorer() {
+                w.field.focus();
+                w.field.key(address::EditKey::End, false);
+                w.blink(true);
+                let on = paint(&w);
+                w.blink(false);
+                let mut off = paint(&w);
+                let rect = w.caret_rect().expect("the address bar's caret");
+                assert!(rect.w <= 3, "{era:?} xp {xp}: the caret's own column, {rect:?}");
+                let changed = differing(&on, &off);
+                assert!(!changed.is_empty(), "{era:?} xp {xp}: the caret shows");
+                assert!(changed.iter().all(|&(x, y)| rect.contains(x, y)), "{era:?} xp {xp}: {changed:?} outside {rect:?}");
+                w.blink(true);
+                if !xp {
+                    assert!(w.paint_part(&mut off, theme, &f, rect), "{era:?}: the box alone");
+                    assert!(differing(&off, &on).is_empty(), "{era:?}: the box painted alone is the whole picture");
+                }
+                w.field.blur();
+                w.layout(&f);
+            }
+            assert!(w.begin_rename(1), "{era:?} xp {xp}");
+            w.blink(true);
+            let on = paint(&w);
+            w.blink(false);
+            let off = paint(&w);
+            let rect = w.caret_rect().expect("the rename box");
+            let changed = differing(&on, &off);
+            assert!(!changed.is_empty(), "{era:?} xp {xp}: the rename box's caret shows");
+            assert!(changed.iter().all(|&(x, y)| rect.contains(x, y)), "{era:?} xp {xp}: {changed:?} outside {rect:?}");
+        }
+    }
+
+    /// The redraw job (2026-12-06): a menu's help in the status bar changes the status bar alone, and
+    /// it painted alone into the last picture is the whole window's picture; the same text again, or
+    /// a window without a status bar, changes nothing.
+    #[test]
+    fn menu_help_repaints_only_the_status_bar() {
+        let (r, b) = fonts();
+        let f = Fonts { regular: &r, bold: &b };
+        let pic = || Icon { width: 16, height: 16, pixels: vec![0; 256] };
+        for era in [Era::Win95, Era::Win98, Era::Win2000] {
+            for maximized in [false, true] {
+                let theme = crate::theme::theme(era);
+                let mut w = FolderWindow::new(era, "C:\\T", pic(), true, (480, 320));
+                w.layout(&f);
+                w.show_place("C:\\T", pic(), true, "C:\\T", pic());
+                w.set_items(items(5));
+                if maximized {
+                    w.resize((480, 320), true);
+                }
+                w.status_bar = true;
+                w.layout(&f);
+                let paint = |w: &FolderWindow| {
+                    let mut fb = Framebuffer::new(480, 320, 0);
+                    w.paint(&mut fb, theme, &f);
+                    fb
+                };
+                let mut last = paint(&w);
+                for help in [Some("Opens the selected items."), Some("Arranges the icons."), None] {
+                    let parts = w.set_help(help.map(str::to_string));
+                    assert_eq!(parts, vec![w.status_rect().unwrap()], "{era:?} {maximized}");
+                    let whole = paint(&w);
+                    assert!(differing(&last, &whole).iter().all(|&(x, y)| parts[0].contains(x, y)), "{era:?} {maximized}: only the status bar changed");
+                    assert!(w.paint_part(&mut last, theme, &f, parts[0]), "{era:?} {maximized}");
+                    assert!(differing(&last, &whole).is_empty(), "{era:?} {maximized} {help:?}: the bar painted alone is the whole picture");
+                }
+                assert!(w.set_help(None).is_empty(), "{era:?}: the same text again changes nothing");
+                w.status_bar = false;
+                assert!(w.set_help(Some("x".into())).is_empty(), "{era:?}: no status bar, nothing to paint");
+            }
+        }
     }
 
     /// XP's hot states (fourth round): the pointer over a scroll arrow, the thumb, a header column

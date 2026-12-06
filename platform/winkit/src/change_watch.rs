@@ -321,6 +321,16 @@ impl ChangeWatch {
         if self.arm() { Change::Changed } else { Change::Failed }
     }
 
+    /// Sleeps up to `ms` milliseconds, less if Windows says the folder changed meanwhile (then
+    /// `look` tells it). A broken watch does not sleep. True if the change came.
+    pub fn wait(&self, ms: u32) -> bool {
+        if !self.armed {
+            return false;
+        }
+        // SAFETY: our own event, open while the watch lives.
+        unsafe { WaitForSingleObject(self.event, ms) == WAIT_OBJECT_0 }
+    }
+
     /// `look` as a yes or no for callers that treat a failure as a change (they read once more,
     /// then see `look` fail again): true for Changed and Failed.
     pub fn changed(&mut self) -> bool {

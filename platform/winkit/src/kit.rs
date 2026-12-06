@@ -308,6 +308,31 @@ impl<H: Hosted> Host<H> {
         (x1 > x0 && y1 > y0).then(|| bevel_core::fb::Rect::new(x0, y0, x1 - x0, y1 - y0))
     }
 
+    /// Only these parts of the form (1×) are painted again (a blink of the caret, the status bar's
+    /// help): into the kept picture by `Form::paint_part` when the window is the plain case and has
+    /// one, else Windows is asked for just their screen pixels (`paint` then enlarges and copies only
+    /// those). The redraw job of 2026-12-06: these used to paint the whole window.
+    fn repaint_parts(&self, parts: &[bevel_core::fb::Rect]) -> Todo<H> {
+        self.uses_parts.set(true);
+        let kept = self.kept.borrow().is_some() && self.plain();
+        let s = self.look.scale;
+        let (ox, oy) = self.origin;
+        let (ew, eh) = (s.len(self.extent.0), s.len(self.extent.1));
+        let mut later = Vec::new();
+        for &r in parts {
+            let d = s.dirty(bevel_core::fb::Rect::new(r.x + ox, r.y + oy, r.w, r.h));
+            let (x0, y0, x1, y1) = (d.x.max(0), d.y.max(0), d.right().min(ew), d.bottom().min(eh));
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            if kept {
+                self.parts.borrow_mut().push(r);
+            }
+            later.push(Later::RepaintPart(RECT { left: x0, top: y0, right: x1, bottom: y1 }));
+        }
+        later
+    }
+
     /// Whether what Windows is about to have painted is exactly the waiting parts (nothing else
     /// was uncovered or invalidated meanwhile).
     fn update_is_parts(&self, hwnd: HWND) -> bool {
@@ -358,7 +383,8 @@ impl<H: Hosted> Host<H> {
         true
     }
 
-    fn paint(&self, hdc: windows_sys::Win32::Graphics::Gdi::HDC, exact: bool) {
+    /// `clip`: what Windows asked to have painted (screen pixels of the window).
+    fn paint(&self, hdc: windows_sys::Win32::Graphics::Gdi::HDC, exact: bool, clip: RECT) {
         if self.uses_parts.get() && self.paint_parts(hdc, exact) {
             return;
         }
@@ -409,6 +435,22 @@ impl<H: Hosted> Host<H> {
                 whole.blit(&list, d.x + ox, d.y + self.origin.1);
             }
             fb = whole;
+        }
+        // Windows asked for part of the window only (a blinking caret, the status bar's help): only
+        // that part of the picture is enlarged and copied, each pixel what the whole would have
+        // there (`Scale::enlarge_part`). Not where pictures are laid over the enlarged one (XP's
+        // masters and icons above size 1).
+        let s = self.look.scale;
+        let (full_w, full_h) = (s.len(fb.width), s.len(fb.height));
+        let (x0, y0) = (clip.left.max(0), clip.top.max(0));
+        let (x1, y1) = (clip.right.min(full_w), clip.bottom.min(full_h));
+        let laid_over = (masters && !ops.is_empty()) || !icons.is_empty() || !frame_icons.is_empty();
+        if !laid_over && x1 > x0 && y1 > y0 && (x0, y0, x1, y1) != (0, 0, full_w, full_h) {
+            let r = bevel_core::fb::Rect::new(x0, y0, x1 - x0, y1 - y0);
+            crate::util::blit_at(hdc, &s.enlarge_part(&fb, r), r.x, r.y);
+            let plain = self.plain() && (fb.width, fb.height) == (w, h) && ops.is_empty();
+            *self.kept.borrow_mut() = (self.uses_parts.get() && plain).then_some(fb);
+            return;
         }
         let mut big = self.look.scale.enlarge(&fb);
         if masters && !ops.is_empty() {
@@ -642,11 +684,20 @@ impl<H: Hosted> Host<H> {
                 (Some(0), form.menu_key(), true)
             }
             WM_TIMER if wparam == CARET => {
-                if form.has_caret() {
-                    self.caret_on = !self.caret_on;
-                    form.blink(self.caret_on);
+                // (No caret shown: nothing to paint; the timer is stopped after this message,
+                // `caret_follow`.)
+                if !form.has_caret() {
+                    return (Some(0), Vec::new());
                 }
-                return (Some(0), vec![Later::Repaint]);
+                self.caret_on = !self.caret_on;
+                form.blink(self.caret_on);
+                // Only what the blink changed, when the form knows it (Notepad names it as a
+                // changed part; most forms give the caret's rectangle); else the whole window.
+                let parts = form.take_dirty().or_else(|| form.caret_rect().map(|r| vec![r]));
+                return match parts {
+                    Some(parts) => (Some(0), self.repaint_parts(&parts)),
+                    None => (Some(0), vec![Later::Repaint]),
+                };
             }
             WM_TIMER => {
                 let changed = self.hosted.timer(wparam);
@@ -892,7 +943,35 @@ pub fn update<H: Hosted>(f: impl FnOnce(&mut H)) {
         reshape::<H>(hwnd);
         // SAFETY: our own window.
         unsafe { InvalidateRect(hwnd, null(), 0) };
+        caret_follow::<H>(hwnd);
     }
+}
+
+/// Changes the open window of kind `H` where `f` says what it changed: `Some(parts)` (1× pixels of
+/// the form): only those are painted again, and nothing when there are none (nothing is laid out
+/// again: for a change that moves nothing, such as the status bar's help); `None`: as `update`.
+pub fn update_parts<H: Hosted>(f: impl FnOnce(&mut H) -> Option<Vec<bevel_core::fb::Rect>>) {
+    let Some((hwnd, later)) = lift::<H, _>(|host| {
+        let later = match f(&mut host.hosted) {
+            Some(parts) => Some(host.repaint_parts(&parts)),
+            None => {
+                host.relayout();
+                None
+            }
+        };
+        (host.hwnd, later)
+    }) else {
+        return;
+    };
+    match later {
+        Some(later) => carry_out::<H>(hwnd, later),
+        None => {
+            reshape::<H>(hwnd);
+            // SAFETY: our own window.
+            unsafe { InvalidateRect(hwnd, null(), 0) };
+        }
+    }
+    caret_follow::<H>(hwnd);
 }
 
 /// Fits the window of kind `H` to its form and its open list (`Form::drop_rect`): bigger and
@@ -1156,7 +1235,7 @@ pub fn open_another<H: Hosted>(
         ShowWindow(hwnd, SW_SHOW);
         take_focus(hwnd);
     }
-    restart_caret(hwnd);
+    caret_follow::<H>(hwnd);
     Some(hwnd)
 }
 
@@ -1178,10 +1257,10 @@ pub fn close<H: Hosted>() {
         host.hosted.closing(slot.hwnd);
     }
     let (owner, icons) = host.as_ref().map_or((null_mut(), [null_mut(); 2]), |h| (h.modal_owner, h.icons));
+    stop_caret(slot.hwnd);
     // SAFETY: our own windows, timers and icons. A dialog's owner is usable again before the
     // dialog goes, so that Windows brings the owner to the front and not some other program.
     unsafe {
-        KillTimer(slot.hwnd, CARET);
         for &(id, _) in H::timers() {
             KillTimer(slot.hwnd, id);
         }
@@ -1395,6 +1474,11 @@ fn icon_handle(icon: &Icon) -> Option<HICON> {
     }
 }
 
+thread_local! {
+    /// The windows whose caret timer runs now (`caret_follow`).
+    static BLINKING: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
+
 /// Shows the caret and starts its blinking afresh, at Windows' rate (unless blinking is off).
 fn restart_caret(hwnd: HWND) {
     // SAFETY: a plain query; our own window's timer.
@@ -1405,6 +1489,70 @@ fn restart_caret(hwnd: HWND) {
             SetTimer(hwnd, CARET, blink, None);
         }
     }
+    BLINKING.with(|b| {
+        let mut b = b.borrow_mut();
+        if !b.contains(&(hwnd as usize)) {
+            b.push(hwnd as usize);
+        }
+    });
+}
+
+/// The caret's timer runs only while a caret is really shown: the form has one (a text field or a
+/// rename box with the keyboard) and the window has the keyboard. Started (the caret on, afresh)
+/// when that begins, stopped when it ends; asked after every message the window handled and after
+/// `update`. Before the redraw job of 2026-12-06 every kit window ran it from its opening and was
+/// painted whole at each blink, caret or not.
+fn caret_follow<H: Hosted>(hwnd: HWND) {
+    // SAFETY: a plain query.
+    let focused = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus() } == hwnd;
+    let Some(caret) = lift::<H, bool>(|host| host.hosted.form().has_caret()) else { return };
+    let need = focused && caret;
+    let running = BLINKING.with(|b| b.borrow().contains(&(hwnd as usize)));
+    if need && !running {
+        let turned_on = lift::<H, bool>(|host| {
+            let was = host.caret_on;
+            host.caret_on = true;
+            host.hosted.form_mut().blink(true);
+            !was
+        });
+        if turned_on == Some(true) {
+            // SAFETY: our own window.
+            unsafe { InvalidateRect(hwnd, null(), 0) };
+        }
+        restart_caret(hwnd);
+    } else if !need && running {
+        stop_caret(hwnd);
+    }
+}
+
+/// Stops a window's caret timer.
+fn stop_caret(hwnd: HWND) {
+    // SAFETY: our own window's timer.
+    unsafe { KillTimer(hwnd, CARET) };
+    BLINKING.with(|b| b.borrow_mut().retain(|&h| h != hwnd as usize));
+}
+
+thread_local! {
+    /// What a program asked to be told after every message one of this thread's kit windows
+    /// handled (`after_each_message`), and whether it is being told now.
+    static AFTER_MESSAGE: Cell<Option<fn()>> = const { Cell::new(None) };
+    static TELLING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// `f` is called after every message any kit window of this thread handled (not WM_PAINT), never
+/// within itself: a program that keeps a timer only while it needs it looks again then (the folder
+/// windows' tick, the redraw job of 2026-12-06).
+pub fn after_each_message(f: fn()) {
+    AFTER_MESSAGE.with(|a| a.set(Some(f)));
+}
+
+fn tell_after_message() {
+    let Some(f) = AFTER_MESSAGE.with(Cell::get) else { return };
+    if TELLING.with(|t| t.replace(true)) {
+        return;
+    }
+    f();
+    TELLING.with(|t| t.set(false));
 }
 
 /// Windows' virtual key as the kit's key.
@@ -1606,7 +1754,7 @@ fn message<H: Hosted>(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> O
         let exact = lift::<H, bool>(|host| host.update_is_parts(hwnd)).unwrap_or(false);
         // SAFETY: paired BeginPaint/EndPaint on our own window.
         let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
-        lift::<H, ()>(|host| host.paint(hdc, exact));
+        lift::<H, ()>(|host| host.paint(hdc, exact, ps.rcPaint));
         // SAFETY: see above.
         unsafe { EndPaint(hwnd, &ps) };
         return Some(0);
@@ -1617,6 +1765,8 @@ fn message<H: Hosted>(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> O
     let (answer, later) = lift::<H, _>(|host| host.message(msg, wparam, lparam))?;
     carry_out::<H>(hwnd, later);
     rest_timers::<H>(hwnd);
+    caret_follow::<H>(hwnd);
+    tell_after_message();
     if matches!(msg, WM_EXITSIZEMOVE | WM_DISPLAYCHANGE)
         || (msg == WM_SETTINGCHANGE && wparam as u32 == SPI_SETWORKAREA)
         || (msg == WM_SIZE && wparam as u32 == SIZE_RESTORED)

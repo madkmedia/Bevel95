@@ -55,6 +55,19 @@ impl Pace {
             None => false,
         }
     }
+
+    /// How long from `now` until `due` says yes, if no change comes meanwhile (0: due now). A
+    /// reader sleeps that long (or until Windows says the folder changed).
+    pub fn wait(&self, now: u64, timed: u64) -> u64 {
+        let since_read = now.saturating_sub(self.last_read);
+        let mut wait = timed.max(MIN_GAP).saturating_sub(since_read);
+        if let Some(first) = self.first_change {
+            let gap = MIN_GAP.saturating_sub(since_read);
+            let quiet = QUIET.saturating_sub(now.saturating_sub(self.last_change)).min(MIN_GAP.saturating_sub(now.saturating_sub(first)));
+            wait = wait.min(gap.max(quiet));
+        }
+        wait
+    }
 }
 
 #[cfg(test)]
@@ -98,6 +111,35 @@ mod tests {
         // A change right after a reading waits for the second to pass.
         let reads = run(3_000, 10, 30_000, |now| now == 100);
         assert_eq!(reads, [MIN_GAP]);
+    }
+
+    /// `wait` is exactly the time until `due` says yes (the redraw job of 2026-12-06: a reader sleeps
+    /// that long instead of looking every 50 ms).
+    #[test]
+    fn wait_is_the_time_until_due() {
+        for timed in [0, 1_000, 5_000, 30_000] {
+            for last_read in [0, 300, 900] {
+                for change in [None, Some((100, 100)), Some((100, 950)), Some((950, 990)), Some((50, 1_500))] {
+                    let mut pace = Pace::default();
+                    pace.read_at(last_read);
+                    let mut now = last_read;
+                    if let Some((first, last)) = change {
+                        pace.changed_at(last_read + first);
+                        pace.changed_at(last_read + last);
+                        now = last_read + last;
+                    }
+                    for later in [0, 10, 400] {
+                        let at = now + later;
+                        let w = pace.wait(at, timed);
+                        let case = format!("timed {timed}, read {last_read}, change {change:?}, at {at}: wait {w}");
+                        assert!(pace.due(at + w, timed), "{case}: due then");
+                        if w > 0 {
+                            assert!(!pace.due(at + w - 1, timed), "{case}: not due before");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Without Windows' word the folder is read every `timed` interval, and never more often than
