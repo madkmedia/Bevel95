@@ -158,13 +158,25 @@ const
   FinishNotDone = 5;
   { The installer's own exit code when the finish step failed (GetCustomSetupExitCode). }
   ExitFinishFailed = 9;
-  { --prepare-uninstall's exit codes (platform/win/src/install.rs: UNINSTALL_PREPARED and the others) }
+  { --prepare-uninstall's exit codes (platform/win/src/install.rs: UNINSTALL_PREPARED and the others).
+    Every one but 0 is a number no older bevel95.exe gives for this argument, and 0 counts only with
+    the answer file's "prepared" line (the review of 2026-12-06, S1, S5). }
   UninstallPrepared = 0;
-  UninstallCancelled = 1;
-  UninstallStopped = 2;
-  UninstallRefused = 3;
+  UninstallCancelled = 21;
+  UninstallStopped = 22;
+  UninstallRefused = 23;
+  UninstallNoArguments = 24;
+  UninstallNoAnswerFile = 25;
+  UninstallPreparedUnsaid = 26;
+  { What an older bevel95.exe, which does not know --prepare-uninstall, answers to an argument it does
+    not know (every version's main.rs). }
+  OlderProgram = 2;
   { The bar's window class (platform/win/src/bar.rs: BAR_CLASS). }
   BarClass = 'Bevel95Bar';
+  { The one lock that lets only one install, update or removal of Bevel95 run at a time for the person
+    (platform/win/src/install.rs: BUSY_MUTEX; Bevel95's own Setup takes it too). }
+  BusyMutex = 'Bevel95.InstallOrRemove';
+  ErrorAlreadyExists = 183;
 
 var
   Answer: TArrayOfString;
@@ -176,6 +188,13 @@ var
   FinishHandledBar: Boolean;
   { --prepare-uninstall's answer file: the closing words ("done", "say" and "warn" lines). }
   UninstallAnswer: TArrayOfString;
+  { Bevel95's own program could not be run, and the person chose to remove the program files only (M1). }
+  FilesOnly: Boolean;
+  { The lock BusyMutex, held while this installer or uninstaller runs. }
+  BusyHandle: THandle;
+
+function CreateMutexW(Attributes: Longint; InitialOwner: Longint; Name: String): THandle;
+  external 'CreateMutexW@kernel32 stdcall';
 
 function HasParam(Name: String): Boolean;
 var
@@ -194,6 +213,38 @@ end;
 function BevelSilent: Boolean;
 begin
   Result := HasParam('/VERYSILENT') or (HasParam('/SILENT') and HasParam('/SUPPRESSMSGBOXES'));
+end;
+
+{ One install, update or removal at a time (the review of 2026-12-06): the lock BusyMutex is taken by
+  CreateMutex itself, so two runs started at the same moment cannot both take it. False when another
+  holds it. When Windows refuses the lock itself, it goes on as before the lock existed (logged). }
+function TakeBusy: Boolean;
+begin
+  BusyHandle := CreateMutexW(0, 0, BusyMutex);
+  if BusyHandle = 0 then
+  begin
+    Log('the install-or-remove lock could not be made (' + SysErrorMessage(DLLGetLastError) + '); going on without it');
+    Result := True;
+  end
+  else
+    Result := DLLGetLastError <> ErrorAlreadyExists;
+end;
+
+{ (platform/win/src/install.rs: BUSY, the same words) }
+function BusyWords: String;
+begin
+  Result := 'Another installation or removal of Bevel95 is running just now. Let it finish, then try again.' + #13#10#13#10 + 'Nothing was changed.';
+end;
+
+function InitializeSetup: Boolean;
+begin
+  Result := TakeBusy;
+  if not Result then
+  begin
+    Log('another install or removal of Bevel95 is running; this installer ends');
+    if not BevelSilent then
+      MsgBox(BusyWords, mbInformation, MB_OK);
+  end;
 end;
 
 { Starts the installed bar through Explorer, as the desktop shortcut starts it (directly in
@@ -450,34 +501,142 @@ begin
     MsgBox(Text, Typ, MB_OK);
 end;
 
+{ Whether Path is a folder of its own: there, a folder, and not a junction or link to another place
+  (FILE_ATTRIBUTE_REPARSE_POINT, $400). }
+function IsPlainFolder(Path: String): Boolean;
+var
+  FindRec: TFindRec;
+begin
+  Result := False;
+  if FindFirst(RemoveBackslashUnlessRoot(Path), FindRec) then
+  try
+    Result := ((FindRec.Attributes and $10) <> 0) and ((FindRec.Attributes and $400) = 0);
+  finally
+    FindClose(FindRec);
+  end;
+end;
+
+function NotOwnFolderWords: String;
+begin
+  Result := 'This uninstaller belongs to Bevel95 in' + #13#10 + ExpandConstant('{app}') + #13#10 + 'which is not Bevel95''s own folder for this account (or not a plain folder).' + #13#10#13#10 + 'Nothing was removed.';
+end;
+
+{ The folder test --prepare-uninstall makes, as far as the uninstaller can make it without Bevel95's
+  program (M1): the recorded folder is Bevel95's own folder of this account as Bevel95's programs find
+  it (the environment's LOCALAPPDATA, else Windows' own folder for it), and it and its programs folder
+  are plain folders, not links to another place. What cannot be checked here: that the account is the
+  signed-in person's (Bevel95's program compares with the desktop's owner), and the folders' identity
+  beyond their names (Bevel95's program compares the files themselves, short names and all). }
+function IsOwnFolder: Boolean;
+var
+  App, Own: String;
+begin
+  App := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+  Own := RemoveBackslashUnlessRoot(ExpandConstant('{%LOCALAPPDATA|{localappdata}}\Bevel95'));
+  Result := (CompareText(App, Own) = 0) and IsPlainFolder(App) and (not DirExists(App + '\programs') or IsPlainFolder(App + '\programs'));
+end;
+
+{ Bevel95's own program is missing (an antivirus may have removed it) or cannot start (M1): its
+  questions cannot be asked. Instead of a removal that can never happen, the person may remove the
+  remaining program files: exactly the [UninstallDelete] list and the entry, nothing of their data.
+  No is the default; a silent uninstall answers No (and ends with a non-zero exit code). Running the
+  installer again repairs the copy instead. }
+procedure ProgramNotRun(Why: String);
+begin
+  Log('Bevel95''s program could not be run to prepare the removal: ' + Why);
+  if not IsOwnFolder then
+  begin
+    TellUninstall(NotOwnFolderWords, mbError);
+    Abort;
+  end;
+  if BevelSilent then
+  begin
+    Log('a silent uninstall removes nothing without Bevel95''s program');
+    Abort;
+  end;
+  if MsgBox(Why + ', so its questions cannot be asked.' + #13#10#13#10 + 'Remove Bevel95''s remaining program files? Your settings and data are kept.' + #13#10#13#10 + 'To repair this copy instead, choose No and run the Bevel95 installer again: it puts the program back, and Bevel95 can then be removed as usual.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then
+  begin
+    Log('the person answered No: nothing was removed');
+    Abort;
+  end;
+  Log('the person answered Yes: only the program files and the entry are removed');
+  FilesOnly := True;
+end;
+
+{ Whether the answer file says that this is Bevel95's own answer (its "prepared" line). }
+function SaidPrepared: Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 0 to GetArrayLength(UninstallAnswer) - 1 do
+    if UninstallAnswer[I] = 'prepared' then
+      Result := True;
+end;
+
+function OlderProgramWords: String;
+begin
+  Result := 'Bevel95''s program in' + #13#10 + ExpandConstant('{app}') + #13#10 + 'is from an older version of Bevel95, which this uninstaller cannot ask to prepare its removal.' + #13#10#13#10 + 'Run the Bevel95 installer again to bring it up to date, then uninstall.' + #13#10#13#10 + 'Nothing was removed.';
+end;
+
 procedure PrepareUninstall;
 var
-  AnswerFile, Params: String;
+  Bar, AnswerFile, Params: String;
   Code: Integer;
   BarRanBefore: Boolean;
 begin
   SetArrayLength(UninstallAnswer, 0);
+  FilesOnly := False;
+  Bar := ExpandConstant('{app}\bevel95.exe');
+  if not FileExists(Bar) then
+  begin
+    ProgramNotRun('Bevel95''s own program is missing (an antivirus may have removed it)');
+    Exit;
+  end;
   AnswerFile := ExpandConstant('{tmp}\uninstall-answer.txt');
   DeleteFile(AnswerFile);
   BarRanBefore := BarRuns;
   Params := '--prepare-uninstall "' + ExpandConstant('{app}') + '" "' + AnswerFile + '"';
   if BevelSilent then
     Params := Params + ' --silent';
-  if not Exec(ExpandConstant('{app}\bevel95.exe'), Params, ExpandConstant('{tmp}'), SW_SHOWNORMAL, ewWaitUntilTerminated, Code) then
+  if not Exec(Bar, Params, ExpandConstant('{tmp}'), SW_SHOWNORMAL, ewWaitUntilTerminated, Code) then
   begin
-    TellUninstall('Bevel95''s program could not be started to prepare its removal (' + SysErrorMessage(Code) + ').' + #13#10#13#10 + 'Nothing was removed.', mbError);
-    Abort;
+    ProgramNotRun('Bevel95''s own program could not be started (' + SysErrorMessage(Code) + ')');
+    Exit;
+  end;
+  if FileExists(AnswerFile) then
+    LoadStringsFromFile(AnswerFile, UninstallAnswer);
+  if (Code = UninstallPrepared) and not SaidPrepared then
+  begin
+    { 0 without Bevel95's "prepared" line: not this job's answer (an older program that ended
+      early). Nothing is deleted. }
+    Log('bevel95.exe --prepare-uninstall ended with 0 but without its answer; taken for an older program');
+    Code := OlderProgram;
   end;
   case Code of
-    UninstallPrepared:
-      if FileExists(AnswerFile) then
-        LoadStringsFromFile(AnswerFile, UninstallAnswer);
+    UninstallPrepared, UninstallPreparedUnsaid: ;
     { No, Cancel, or something that stopped it: Bevel95 said so itself (unless silent). }
     UninstallCancelled, UninstallStopped:
       Abort;
     UninstallRefused:
       begin
-        TellUninstall('This uninstaller belongs to Bevel95 in' + #13#10 + ExpandConstant('{app}') + #13#10 + 'which is not Bevel95''s own folder for this account (or not a plain folder).' + #13#10#13#10 + 'Nothing was removed.', mbError);
+        TellUninstall(NotOwnFolderWords, mbError);
+        Abort;
+      end;
+    UninstallNoArguments:
+      begin
+        TellUninstall('This uninstaller did not give Bevel95''s program what it needs to prepare the removal (code ' + IntToStr(Code) + ').' + #13#10#13#10 + 'Run the Bevel95 installer again to repair it, then uninstall.' + #13#10#13#10 + 'Nothing was removed.', mbError);
+        Abort;
+      end;
+    UninstallNoAnswerFile:
+      begin
+        TellUninstall('Bevel95''s program could not write its answer into the uninstaller''s temporary folder:' + #13#10 + AnswerFile + #13#10#13#10 + 'Try again; if it happens again, restart Windows first.' + #13#10#13#10 + 'Nothing was removed.', mbError);
+        Abort;
+      end;
+    OlderProgram:
+      begin
+        Log('bevel95.exe does not know --prepare-uninstall (an older version)');
+        TellUninstall(OlderProgramWords, mbError);
         Abort;
       end;
   else
@@ -543,7 +702,57 @@ begin
   NoteIfLeft(Result, 'programs\mail.exe');
 end;
 
-{ The closing words: what --prepare-uninstall said, or, when a program file could not be deleted, which. }
+{ When program files are left after the uninstaller (held by something: S3), the entry stays, named as
+  not removed completely, with a command that can still finish the job: bevel95.exe --uninstall when
+  it is among them (Remove without an uninstaller), else Explorer opening the folder, where the person
+  deletes what is left (the uninstaller has deleted itself; nothing else of Bevel95's could run). Only
+  when the entry names this folder; never a quiet command. }
+procedure KeepEntryForLeftFiles;
+var
+  Location, Command: String;
+begin
+  if not RegQueryStringValue(HKCU, EntryKey, 'InstallLocation', Location) then
+  begin
+    Log('program files were left, and there is no installed-apps entry to keep');
+    Exit;
+  end;
+  if CompareText(RemoveBackslashUnlessRoot(Location), RemoveBackslashUnlessRoot(ExpandConstant('{app}'))) <> 0 then
+  begin
+    Log('the installed-apps entry names another folder; it was left');
+    Exit;
+  end;
+  if FileExists(ExpandConstant('{app}\bevel95.exe')) then
+    Command := '"' + ExpandConstant('{app}\bevel95.exe') + '" --uninstall'
+  else
+    Command := '"' + ExpandConstant('{win}\explorer.exe') + '" "' + ExpandConstant('{app}') + '"';
+  if RegWriteStringValue(HKCU, EntryKey, 'UninstallString', Command) and RegWriteStringValue(HKCU, EntryKey, 'DisplayName', 'Bevel95 (not removed completely)') then
+    Log('program files were left: the installed-apps entry was kept, its Uninstall now ' + Command)
+  else
+    Log('program files were left, and the installed-apps entry could not be rewritten');
+  RegDeleteValue(HKCU, EntryKey, 'QuietUninstallString');
+end;
+
+procedure AfterTheFiles;
+begin
+  if LeftFiles <> '' then
+    KeepEntryForLeftFiles
+  else
+    RemoveEntry;
+end;
+
+{ What the person reads when program files are left: Bevel95 is not removed completely, and how to
+  finish (the entry kept by KeepEntryForLeftFiles). }
+function LeftAdvice: String;
+begin
+  if FileExists(ExpandConstant('{app}\bevel95.exe')) then
+    Result := 'So Bevel95 is not removed completely, and it stays in Windows'' list of installed apps. Once nothing uses these files (an antivirus scan may hold them for a moment), choose Uninstall there again.'
+  else
+    Result := 'So Bevel95 is not removed completely, and it stays in Windows'' list of installed apps: its Uninstall there opens this folder. Delete these files by hand once nothing uses them.';
+end;
+
+{ The closing words: what --prepare-uninstall said (or, after Bevel95's own program could not be run,
+  what was removed and kept), then any program file that could not be deleted. They never claim more
+  than happened (S2): Bevel95's own words of a failure stay, and the left program files come after. }
 procedure ShowClosingWords;
 var
   Head, Notes, Line, Left: String;
@@ -571,12 +780,24 @@ begin
     else if Line = 'warn' then
       Warn := True;
   end;
+  if FilesOnly then
+  begin
+    Head := 'Bevel95''s program files were removed. Your settings and data were kept in' + #13#10 + ExpandConstant('{app}');
+    Notes := 'Bevel95''s desktop shortcuts were kept too: delete them by hand. If Bevel95 started with Windows, switch it off in Task Manager''s Startup apps.';
+  end;
   Left := LeftFiles;
   if Left <> '' then
   begin
     Log('program files left after the uninstaller:' + Left);
     Warn := True;
-    Head := 'Bevel95''s settings and shortcuts were removed, but these of its program files could not be:' + Left + #13#10#13#10 + 'Delete them by hand once nothing uses them.';
+    if FilesOnly then
+      Head := 'These of Bevel95''s program files could not be removed:' + Left + #13#10#13#10 + 'Your settings and data were kept in' + #13#10 + ExpandConstant('{app}')
+    else if (Head = '') or (Head = 'Bevel95 was removed from this computer.') then
+      Head := 'Bevel95''s settings and shortcuts were removed, but these of its program files could not be:' + Left
+    else
+      { Bevel95's own words of what else failed stay (S2). }
+      Head := Head + #13#10#13#10 + 'These of its program files could not be removed either:' + Left;
+    Head := Head + #13#10#13#10 + LeftAdvice;
   end;
   if Head = '' then
     Head := 'Bevel95 was removed from this computer.';
@@ -588,11 +809,24 @@ begin
     TellUninstall(Head, mbInformation);
 end;
 
+{ One install, update or removal at a time (BusyMutex): an uninstaller started while an installer or
+  another uninstaller runs says so and ends, before anything is asked or removed. }
+function InitializeUninstall: Boolean;
+begin
+  Result := TakeBusy;
+  if not Result then
+  begin
+    Log('another install or removal of Bevel95 is running; this uninstaller ends');
+    if not BevelSilent then
+      MsgBox(BusyWords, mbInformation, MB_OK);
+  end;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   case CurUninstallStep of
     usUninstall: PrepareUninstall;
-    usPostUninstall: RemoveEntry;
+    usPostUninstall: AfterTheFiles;
     usDone: ShowClosingWords;
   end;
 end;

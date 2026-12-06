@@ -480,6 +480,9 @@ fn hide_with(taskbar: &dyn Taskbar, places: &Places) -> bool {
                         note_seen(shared);
                     } else {
                         log(&format!("saved the Windows taskbar's original state ({original})"));
+                        // Not set to hide itself now: an older note that it was is no longer true,
+                        // and would make a later exit take auto-hide for the person's own (S6).
+                        forget_seen(shared);
                     }
                     true
                 }
@@ -500,10 +503,24 @@ fn hide_with(taskbar: &dyn Taskbar, places: &Places) -> bool {
     recorded
 }
 
+/// A start that finds Windows' taskbar NOT set to hide itself (with no record of Bevel95's) removes
+/// the note of an earlier start that found it on (`SEEN_FILE`): the note now means "the person's own
+/// setting is auto-hide", which the exit's check reads (`known_now`; the review of 2026-12-06, S6).
+fn forget_seen(shared: &Place) {
+    let path = shared.path.with_file_name(SEEN_FILE);
+    if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+        match fs::remove_file(&path) {
+            Ok(()) => log(&format!("removed {SEEN_FILE}: Windows' taskbar is no longer set to hide itself")),
+            Err(e) => log(&format!("could not remove {SEEN_FILE} ({e})")),
+        }
+    }
+}
+
 /// The first time a start finds Windows' taskbar set to hide itself with no record of Bevel95's,
-/// one line in the per-user `SEEN_FILE` beside the record says so and when (written once; never
-/// changed or removed by Bevel95 but Remove), so the README and a diagnosis can tell: after a lost
-/// record (an older Bevel95's), auto-hide stays on until the person switches it off.
+/// one line in the per-user `SEEN_FILE` beside the record says so and when (written once; removed by
+/// a start that finds auto-hide off, `forget_seen`, and by Remove), so the README and a diagnosis can
+/// tell: after a lost record (an older Bevel95's), auto-hide stays on until the person switches it
+/// off; and the exit's check knows auto-hide is the person's own (S6).
 fn note_seen(shared: &Place) {
     let path = shared.path.with_file_name(SEEN_FILE);
     if !matches!(state_file::read(&path), state_file::Read::Missing) {
@@ -787,7 +804,7 @@ impl View for Live {
 
 /// Looks at most `looks` times until what is seen is as it should be after a restore that did
 /// `setting` (`report::settled`); the last look counts.
-fn look_with(view: &dyn View, setting: Setting, looks: usize) -> Looked {
+fn look_with(view: &dyn View, setting: Setting, known: report::Known, looks: usize) -> Looked {
     let mut last = Looked { explorer: false, visible: false, autohide: None };
     for i in 0..looks.max(1) {
         if i > 0 {
@@ -796,17 +813,26 @@ fn look_with(view: &dyn View, setting: Setting, looks: usize) -> Looked {
         let explorer = view.explorer();
         let visible = explorer && view.visible();
         last = Looked { explorer, visible, autohide: if visible { view.autohide() } else { None } };
-        if report::settled(setting, last) {
+        if report::settled(setting, last, known) {
             break;
         }
     }
     last
 }
 
-/// The outcome of a restore that did `restored`, looked at now (a second at most).
+/// What is known of the person's own setting besides the record: auto-hide is theirs when the
+/// per-user note says a start found it on with no record of Bevel95's (`SEEN_FILE`; a start that
+/// finds it off removes the note again, `hide_with`). The review of 2026-12-06, S6.
+fn known_now() -> report::Known {
+    report::Known { own_autohide: crate::log::installed_dir().join(SEEN_FILE).is_file() }
+}
+
+/// The outcome of a restore that did `restored`, looked at now (a second at most; at once when it is
+/// as it should be, the person's own auto-hide included).
 pub fn look_now(restored: Restored) -> Outcome {
     let setting = setting_of(restored);
-    report::outcome(setting, look_with(&Live, setting, LOOKS))
+    let known = known_now();
+    report::outcome(setting, look_with(&Live, setting, known, LOOKS), known)
 }
 
 /// `restore`, then a look at what came of it: the bar's exit, the watchdog and `--restore` say
@@ -1146,9 +1172,13 @@ mod tests {
         fs::write(&seen, "the first one\r\n").unwrap();
         assert!(hide_with(&Fake::new(ABS_AUTOHIDE), &run));
         assert_eq!(fs::read_to_string(&seen).unwrap(), "the first one\r\n");
-        // Auto-hide off at the start: nothing noted.
+        // Auto-hide off at the start: nothing noted, and an older note goes (S6: the note now means
+        // "the person's own setting is auto-hide").
         fs::remove_file(&places[0].path).unwrap();
-        fs::remove_file(&seen).unwrap();
+        assert!(seen.exists());
+        assert!(hide_with(&Fake::new(0), &run));
+        assert!(!seen.exists(), "the note of an earlier start is removed");
+        fs::remove_file(&places[0].path).unwrap();
         assert!(hide_with(&Fake::new(0), &run));
         assert!(!seen.exists());
         assert!(seen_line("2026-12-06 10:00").starts_with("2026-12-06 10:00: Windows' taskbar was set to hide itself"));
@@ -1325,7 +1355,8 @@ mod tests {
     #[test]
     fn a_restore_is_checked_and_the_log_says_what_was_seen() {
         let seen = |explorer, shows_at, autohide| Seen { explorer, shows_at, autohide, looks: 0.into() };
-        let outcome = |view: &Seen, r: Restored| report::outcome(setting_of(r), look_with(view, setting_of(r), LOOKS));
+        let none = report::Known::default();
+        let outcome = |view: &Seen, r: Restored| report::outcome(setting_of(r), look_with(view, setting_of(r), none, LOOKS), none);
         // Put back, the windows visible at the third look: restored and seen, no more looks.
         let v = seen(true, Some(3), false);
         assert_eq!(outcome(&v, Restored::PutBack), Outcome::RestoredAndSeen);
@@ -1346,6 +1377,13 @@ mod tests {
         let kept = Restored::Kept { why: Kept::NotTaken, autohide: false };
         assert_eq!(outcome(&seen(true, Some(1), true), kept), Outcome::NotSeen(report::Why::RecordKept(Setting::KeptNotTaken)));
         assert!(report::words(Outcome::NotSeen(report::Why::AutoHideWithoutRecord)).contains("no record"));
+        // S6: the person's own auto-hide (the note of a start that found it on): restored and seen at
+        // the first look, no second of looks, no advice to untick it.
+        let own = report::Known { own_autohide: true };
+        let v = seen(true, Some(1), true);
+        let r = Restored::Nothing;
+        assert_eq!(report::outcome(setting_of(r), look_with(&v, setting_of(r), own, LOOKS), own), Outcome::RestoredOwnAutoHide);
+        assert_eq!(v.looks.get(), 1, "the one-second wait is skipped");
     }
 
     #[test]

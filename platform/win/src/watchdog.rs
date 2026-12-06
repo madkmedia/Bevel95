@@ -169,15 +169,43 @@ impl Keeper {
 
 static KEEPER: std::sync::Mutex<Keeper> = std::sync::Mutex::new(Keeper { replaced: 0, gave_up: false });
 
+/// A new watchdog is being started on a thread of its own (`keep`): no look meanwhile.
+static REPLACING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The id of a new watchdog that thread started, until the bar's next look takes it (0: none).
+static REPLACED_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// From the bar's tick (every `LOOK_TICKS`): when its watchdog is gone, a new one is started, as
-/// the first was (`start`), with a line in the log. The new watchdog's id, when one was started.
+/// the first was (`start`), with a line in the log. The start waits for the launcher (up to 5 s
+/// under a scanner that holds new processes, the very cause of a dead watchdog), so it runs on a
+/// short-lived thread of its own, never on the bar's (the review of 2026-12-06, S8); its new
+/// watchdog's id is given at the next look. The id of a new watchdog, when one was started.
 pub fn keep(bar_pid: u32, bar_hwnd: HWND) -> Option<u32> {
+    use std::sync::atomic::Ordering;
+    let started = REPLACED_PID.swap(0, Ordering::SeqCst);
+    if started != 0 {
+        return Some(started);
+    }
+    if REPLACING.load(Ordering::SeqCst) {
+        return None;
+    }
     let care = KEEPER.lock().map(|mut k| k.look(watched_alive())).unwrap_or(Care::Nothing);
     match care {
         Care::Nothing => None,
         Care::Replace => {
             log("the watchdog is gone (its process ended while the bar runs): starting a new one");
-            start(bar_pid, bar_hwnd)
+            REPLACING.store(true, Ordering::SeqCst);
+            let window = bar_hwnd as usize;
+            let spawned = std::thread::Builder::new().name("new watchdog".into()).spawn(move || {
+                if let Some(pid) = start(bar_pid, window as HWND) {
+                    REPLACED_PID.store(pid, Ordering::SeqCst);
+                }
+                REPLACING.store(false, Ordering::SeqCst);
+            });
+            if let Err(e) = spawned {
+                REPLACING.store(false, Ordering::SeqCst);
+                log(&format!("the new watchdog could not be started: no thread for it ({e})"));
+            }
+            None
         }
         Care::GiveUp => {
             log(&format!(
@@ -488,6 +516,17 @@ mod tests {
     /// run: a watchdog that keeps dying cannot make the bar loop; the end is said once.
     #[test]
     fn a_dead_watchdog_is_replaced_but_never_in_a_loop() {
+        // S8: the start of a new one runs on a thread of its own; while it runs the bar's look does
+        // nothing (no second start, no wait), and the next look hands over the new watchdog's id.
+        use std::sync::atomic::Ordering;
+        REPLACED_PID.store(4242, Ordering::SeqCst);
+        assert_eq!(keep(0, std::ptr::null_mut()), Some(4242), "the new watchdog is handed over");
+        REPLACING.store(true, Ordering::SeqCst);
+        assert_eq!(keep(0, std::ptr::null_mut()), None, "while it is being started: nothing");
+        REPLACING.store(false, Ordering::SeqCst);
+        let source = include_str!("watchdog.rs");
+        let keep_body = source.split("pub fn keep(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(keep_body.contains("std::thread::Builder::new()") && keep_body.contains("start(bar_pid, window as HWND)"));
         let mut k = Keeper::default();
         assert_eq!(k.look(true), Care::Nothing, "it runs");
         assert_eq!(k.look(false), Care::Replace, "gone: a new one");

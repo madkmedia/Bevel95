@@ -20,6 +20,9 @@ pub fn checks(first: Option<&str>) -> bool {
 
 /// The programs to name once the bar shows (`Verdict::Tell`).
 static TO_TELL: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Whether to say once the bar shows that this whole portable copy is in a temporary folder
+/// (`Verdict::InTempFolder`).
+static TELL_TEMP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// The check at the start: true when the bar's start goes on. A refused start has shown its box
 /// (none in Bevel95's test modes) and logged a line only where that cannot be a temporary folder.
@@ -33,6 +36,10 @@ pub fn at_start() -> bool {
             if let Ok(mut list) = TO_TELL.lock() {
                 *list = names.clone();
             }
+            true
+        }
+        Verdict::InTempFolder => {
+            TELL_TEMP.store(true, std::sync::atomic::Ordering::SeqCst);
             true
         }
         Verdict::FromZip | Verdict::Incomplete => {
@@ -53,13 +60,23 @@ pub fn at_start() -> bool {
 /// log). Not while the first-launch welcome holds the screen: then the log only.
 pub fn tell_once_shown() {
     let names = TO_TELL.lock().map(|mut l| std::mem::take(&mut *l)).unwrap_or_default();
+    let in_temp = TELL_TEMP.swap(false, std::sync::atomic::Ordering::SeqCst);
+    let quiet = crate::welcome_window::held() || std::env::var_os("BEVEL95_NO_SETUP").is_some() || std::env::var_os("BEVEL95_SETUP_TEST").is_some();
+    if in_temp {
+        if let Some(line) = rule::log_line(&Verdict::InTempFolder) {
+            log::log(&line);
+        }
+        if !quiet {
+            crate::confirm_window::message(bevel_core::about::NAME, rule::TEMP_FOLDER);
+        }
+    }
     if names.is_empty() {
         return;
     }
     if let Some(line) = rule::log_line(&Verdict::Tell(names.clone())) {
         log::log(&line);
     }
-    if crate::welcome_window::held() || std::env::var_os("BEVEL95_NO_SETUP").is_some() || std::env::var_os("BEVEL95_SETUP_TEST").is_some() {
+    if quiet {
         return;
     }
     crate::confirm_window::message(bevel_core::about::NAME, &rule::missing_message(&names));
@@ -89,6 +106,31 @@ fn facts_for(exe: &Path, installed: &Path, portable: bool, temps: &[PathBuf], on
 /// The temporary folders a zip program unpacks into: the user's (Windows' `GetTempPath`, TEMP,
 /// TMP, `%LOCALAPPDATA%\Temp`) and Windows' own.
 fn temp_folders() -> Vec<PathBuf> {
+    let profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    narrow_only(candidate_temp_folders(), profile.as_deref())
+}
+
+/// The temporary folders that are not too broad to mean anything (the review of 2026-12-06, S7): a
+/// TEMP or TMP set to a drive's root, to the profile folder or to a folder that holds it would make
+/// every copy below it "temporary", so such a folder is left out.
+fn narrow_only(list: Vec<PathBuf>, profile: Option<&Path>) -> Vec<PathBuf> {
+    list.into_iter()
+        .filter(|t| !t.as_os_str().is_empty() && !is_root(&comparable(t)) && !profile.is_some_and(|p| inside(p, t)))
+        .collect()
+}
+
+/// Whether a folder in `comparable` form is a drive's root (`c:\`) or a share's top
+/// (`\\server\share\`, or `unc\server\share\` as a canonical name reads once its prefix is gone).
+fn is_root(text: &str) -> bool {
+    let t = text.trim_end_matches('\\');
+    if let Some(rest) = t.strip_prefix("unc\\").or_else(|| t.strip_prefix("\\\\")) {
+        return rest.matches('\\').count() <= 1;
+    }
+    t.len() <= 2
+}
+
+/// Every folder that may be a temporary one, before the broad ones are left out.
+fn candidate_temp_folders() -> Vec<PathBuf> {
     let mut list = vec![std::env::temp_dir()];
     for name in ["TEMP", "TMP"] {
         if let Some(v) = std::env::var_os(name) {
@@ -164,7 +206,8 @@ mod tests {
         // Complete.
         assert_eq!(verdict(&copy_in(&installed, true, 0), false), Verdict::Whole);
         assert_eq!(verdict(&copy_in(&elsewhere, true, 0), true), Verdict::Whole);
-        assert_eq!(verdict(&copy_in(&zip, true, 0), true), Verdict::FromZip, "a whole portable copy in a temporary folder");
+        assert_eq!(verdict(&copy_in(&zip, true, 0), true), Verdict::InTempFolder, "a whole portable copy in a temporary folder starts and says so");
+        assert_eq!(verdict(&copy_in(&zip, true, 0), false), Verdict::Whole, "a whole copy there that is not portable goes on to Setup");
         // The art file missing.
         assert_eq!(verdict(&copy_in(&installed, false, 0), false), Verdict::Whole, "the art file's own message follows");
         assert_eq!(verdict(&copy_in(&elsewhere, false, 0), true), Verdict::Incomplete);
@@ -198,5 +241,29 @@ mod tests {
         assert!(!inside(Path::new("C:\\Tempest\\x"), Path::new("C:\\Temp")));
         assert!(inside(Path::new("C:\\TEMP\\x\\"), Path::new("c:\\temp")));
         assert!(!inside(Path::new("C:\\x"), Path::new("")));
+    }
+
+    /// S7: a TEMP or TMP set to a drive's root, the profile folder or a folder above it is left out,
+    /// so it does not make every copy below it "temporary"; an ordinary temporary folder stays.
+    #[test]
+    fn a_broad_temporary_folder_is_left_out() {
+        let profile = Path::new("Q:\\People\\Some One");
+        let list = vec![
+            PathBuf::from("C:\\"),
+            PathBuf::from("Q:\\"),
+            PathBuf::from("Q:\\People\\Some One"),
+            PathBuf::from("Q:\\People"),
+            PathBuf::from(""),
+            PathBuf::from("Q:\\People\\Some One\\AppData\\Local\\Temp"),
+            PathBuf::from("C:\\Windows\\Temp"),
+        ];
+        assert_eq!(
+            narrow_only(list, Some(profile)),
+            [PathBuf::from("Q:\\People\\Some One\\AppData\\Local\\Temp"), PathBuf::from("C:\\Windows\\Temp")]
+        );
+        assert!(is_root("c:\\") && is_root("unc\\server\\share\\") && is_root("\\\\server\\share\\"));
+        assert!(!is_root("c:\\temp\\") && !is_root("unc\\server\\share\\temp\\"));
+        // This PC's own temporary folders are all narrow ones.
+        assert!(temp_folders().iter().any(|t| inside(&std::env::temp_dir().join("x"), t)));
     }
 }

@@ -36,6 +36,10 @@ pub struct Looked {
 pub enum Outcome {
     /// Restored and seen: the setting put back as recorded, the windows visible.
     RestoredAndSeen,
+    /// Restored and seen, and set to hide itself as it was before Bevel95: no record (an earlier
+    /// restore put it back and removed it), but auto-hide is known to be the person's own setting
+    /// (the review of 2026-12-06, S6: the watchdog wrote "not seen" and advice to untick it).
+    RestoredOwnAutoHide,
     /// Nothing to restore: no record, the windows visible, not set to hide itself.
     NothingToRestore,
     /// Asked, but not seen as it should be, and why.
@@ -55,13 +59,21 @@ pub enum Why {
     RecordKept(Setting),
 }
 
-/// Whether what was seen is as it should be (the looks stop then).
-pub fn settled(setting: Setting, looked: Looked) -> bool {
-    matches!(outcome(setting, looked), Outcome::RestoredAndSeen | Outcome::NothingToRestore)
+/// What is known of the person's own setting besides the record.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Known {
+    /// Auto-hide is the person's own setting: a start found it on with no record of Bevel95's
+    /// (the per-user note `windows-taskbar-seen.txt`, removed again by a start that finds it off).
+    pub own_autohide: bool,
 }
 
-/// The outcome of a restore that did `setting` and then saw `looked`.
-pub fn outcome(setting: Setting, looked: Looked) -> Outcome {
+/// Whether what was seen is as it should be (the looks stop then).
+pub fn settled(setting: Setting, looked: Looked, known: Known) -> bool {
+    matches!(outcome(setting, looked, known), Outcome::RestoredAndSeen | Outcome::RestoredOwnAutoHide | Outcome::NothingToRestore)
+}
+
+/// The outcome of a restore that did `setting` and then saw `looked`, with what is `known`.
+pub fn outcome(setting: Setting, looked: Looked, known: Known) -> Outcome {
     if !looked.explorer {
         return Outcome::NotSeen(Why::ExplorerNotRunning);
     }
@@ -74,6 +86,7 @@ pub fn outcome(setting: Setting, looked: Looked) -> Outcome {
     }
     match setting {
         Setting::PutBack => Outcome::RestoredAndSeen,
+        _ if looked.autohide == Some(true) && known.own_autohide => Outcome::RestoredOwnAutoHide,
         _ if looked.autohide == Some(true) => Outcome::NotSeen(Why::AutoHideWithoutRecord),
         _ => Outcome::NothingToRestore,
     }
@@ -83,6 +96,7 @@ pub fn outcome(setting: Setting, looked: Looked) -> Outcome {
 pub fn words(o: Outcome) -> String {
     match o {
         Outcome::RestoredAndSeen => "restored and seen (its own setting put back and read back, its windows visible)".into(),
+        Outcome::RestoredOwnAutoHide => "restored and seen (the taskbar hides itself, as before Bevel95)".into(),
         Outcome::NothingToRestore => "nothing to restore (no record of a change by Bevel95), and its windows are visible".into(),
         Outcome::NotSeen(why) => format!("asked to show, but not seen: {}", why_words(why)),
     }
@@ -113,6 +127,35 @@ mod tests {
     use super::*;
 
     const SEEN: Looked = Looked { explorer: true, visible: true, autohide: Some(false) };
+
+    fn outcome(setting: Setting, looked: Looked) -> Outcome {
+        super::outcome(setting, looked, Known::default())
+    }
+
+    fn settled(setting: Setting, looked: Looked) -> bool {
+        super::settled(setting, looked, Known::default())
+    }
+
+    /// S6: a person whose own setting is auto-hide gets no false alarm: an exit that leaves it on
+    /// and the taskbar visible (sliding) is "restored and seen", with no advice to untick anything,
+    /// and the looks stop at once. Without that knowledge the plain words stay.
+    #[test]
+    fn the_persons_own_auto_hide_is_no_alarm() {
+        let own = Known { own_autohide: true };
+        let sliding = Looked { autohide: Some(true), ..SEEN };
+        assert_eq!(super::outcome(Setting::NoRecord, sliding, own), Outcome::RestoredOwnAutoHide);
+        assert!(super::settled(Setting::NoRecord, sliding, own), "the one-second wait is skipped");
+        let w = words(Outcome::RestoredOwnAutoHide);
+        assert_eq!(w, "restored and seen (the taskbar hides itself, as before Bevel95)");
+        assert!(!w.contains("untick") && !w.contains("not seen"));
+        // Still a failure where one is: Explorer gone, windows hidden, a record kept.
+        assert_eq!(super::outcome(Setting::NoRecord, Looked { visible: false, ..sliding }, own), Outcome::NotSeen(Why::WindowsNotVisible));
+        assert_eq!(super::outcome(Setting::NoRecord, Looked { explorer: false, visible: false, autohide: None }, own), Outcome::NotSeen(Why::ExplorerNotRunning));
+        assert_eq!(super::outcome(Setting::KeptNotTaken, sliding, own), Outcome::NotSeen(Why::RecordKept(Setting::KeptNotTaken)));
+        // Auto-hide off: nothing to restore, known or not.
+        assert_eq!(super::outcome(Setting::NoRecord, SEEN, own), Outcome::NothingToRestore);
+        assert_eq!(outcome(Setting::NoRecord, sliding), Outcome::NotSeen(Why::AutoHideWithoutRecord));
+    }
 
     /// Each outcome the log tells.
     #[test]

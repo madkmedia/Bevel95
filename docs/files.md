@@ -17,10 +17,18 @@ An installed copy is removed by the installer's own uninstaller (`unins000.exe`,
 Bevel95 ask its questions and remove the files above first, then deletes the programs. A silent
 removal (`unins000.exe /VERYSILENT`) asks nothing, removes nothing while one of Bevel95's programs
 is open, and keeps your settings, scores and the two folders (only the programs, the shortcuts,
-the log and the taskbar files go). A copy without that uninstaller (installed by 0.1.12 or 0.1.13
-and never updated since, or a copy you made yourself) removes everything but its own
-`bevel95.exe`, which cannot delete itself while it runs: it says so and opens the folder for you
-to delete it.
+the log and the taskbar files go). If `bevel95.exe` itself is missing (an antivirus may have
+removed it), the uninstaller cannot ask Bevel95's questions: it says so and offers to remove only
+the program files and the entry, keeping your settings and data (No is the default; running the
+installer again repairs the copy instead). If a program file cannot be deleted (something holds
+it), the uninstaller names it and keeps Bevel95's line in Windows' list of installed apps, marked
+"not removed completely", so that Uninstall there can finish later.
+
+Every copy installed or updated by a version after 0.1.13 has that uninstaller. A copy installed by 0.1.10
+to 0.1.13 and never updated since removes itself the way that version did. Only a copy that has no
+uninstaller at all (one whose files were copied into the folder by hand instead of by the
+installer) removes everything but its own `bevel95.exe`, which cannot delete itself while it runs:
+it says so and opens the folder for you to delete it.
 
 - `bevel95.exe` and the `programs` folder: the programs.
 - `bevel95.dat`: the pictures and letters all the programs share (Windows XP's and 7's, the
@@ -103,7 +111,9 @@ to delete it.
   kept it in its own folder; such a file is still read there, and goes once the taskbar is back.
 - `windows-taskbar-seen.txt`: only in `%LOCALAPPDATA%\Bevel95`, one line, written once: the first
   time Bevel95 started and found Windows' taskbar already set to hide itself (with no record of
-  Bevel95's), it kept that as your own setting and noted it here. If your taskbar keeps hiding
+  Bevel95's), it kept that as your own setting and noted it here. A later start that finds it no
+  longer set to hide itself deletes this file again. While it is there, Bevel95's log calls a
+  taskbar that hides itself after an exit your own setting, not a fault. If your taskbar keeps hiding
   itself after you exit Bevel95, untick "Automatically hide the taskbar" in Settings >
   Personalization > Taskbar > Taskbar behaviors.
 - `windows-taskbar-used.txt`: only in the folder of a portable copy of 0.1.13 or before (no longer

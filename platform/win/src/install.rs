@@ -363,6 +363,20 @@ pub fn setup(forced: bool) -> bool {
     if kind != SetupKind::FirstRun {
         log(&format!("setup: {choice:?} (from {kind:?})"));
     }
+    // One install, update or removal at a time (`BUSY_MUTEX`; Remove takes it itself, or leaves it to
+    // the uninstaller it starts).
+    let _busy = if matches!(choice, SetupChoice::Install | SetupChoice::Update) {
+        match take_busy() {
+            Some(busy) => busy,
+            None => {
+                log("setup: another install or removal of Bevel95 is running; nothing was changed");
+                message(BUSY, MB_OK | MB_ICONINFORMATION);
+                return false;
+            }
+        }
+    } else {
+        None
+    };
     match choice {
         SetupChoice::Install => install(&exe, &bundle, &dir),
         SetupChoice::Update => update(&bundle, &dir),
@@ -541,27 +555,45 @@ fn uninstaller_in(dir: &Path) -> Option<PathBuf> {
 /// The uninstaller's arguments when Bevel95 or the installed-apps entry starts it: `/SILENT` skips Inno's
 /// own "Are you sure" (Bevel95's own question, No the default, comes instead) and shows Inno's progress;
 /// Bevel95's questions are still asked (only `/VERYSILENT`, or `/SILENT` with `/SUPPRESSMSGBOXES`, makes
-/// them silent: the script's `BevelSilent`, as for the installer).
+/// them silent: the script's `BevelSilent`, as for the installer). The entry carries no
+/// QuietUninstallString (the review of 2026-12-06): Windows' own tools prefer it when it is there, which
+/// would remove Bevel95 with no question at all; a caller that wants silence adds the switches itself.
 const UNINSTALLER_ASKS: &str = "/SILENT";
-/// The installed-apps entry's QuietUninstallString arguments: nothing is asked.
-const UNINSTALLER_QUIET: &str = "/VERYSILENT /SUPPRESSMSGBOXES";
 
-/// `--prepare-uninstall`'s answers to the uninstaller: go on (Bevel95's data, shortcuts, Start with
-/// Windows are gone; the uninstaller deletes the program files and the entry).
+// `--prepare-uninstall`'s answers to the uninstaller (the review of 2026-12-06, S1 and S5): every
+// answer but 0 is a number no other job of Bevel95's and no older bevel95.exe returns for this
+// argument (an older one, which does not know `--prepare-uninstall`, answers 2 to an unknown argument,
+// and a crash 101), and 0 counts only with the answer file's `prepared` line, which only this job
+// writes. So nothing an older or foreign program does is ever taken for a deliberate answer.
+
+/// Go on (Bevel95's data, shortcuts, Start with Windows are gone; the uninstaller deletes the program
+/// files and the entry). The answer file holds the `prepared` line and the closing words.
 pub const UNINSTALL_PREPARED: u32 = 0;
 /// The person answered No (or Cancel): nothing was removed.
-pub const UNINSTALL_CANCELLED: u32 = 1;
+pub const UNINSTALL_CANCELLED: u32 = 21;
 /// Something stopped the removal before anything was removed (said, unless silent).
-pub const UNINSTALL_STOPPED: u32 = 2;
+pub const UNINSTALL_STOPPED: u32 = 22;
 /// The folder the uninstaller named is not Bevel95's own plain folder, or this is not its program:
 /// nothing was done.
-pub const UNINSTALL_REFUSED: u32 = 3;
+pub const UNINSTALL_REFUSED: u32 = 23;
+/// The job was not given its folder and answer file: nothing was done.
+pub const UNINSTALL_NO_ARGUMENTS: u32 = 24;
+/// The answer file could not be made new (it was there, or its folder could not be written): nothing
+/// was done.
+pub const UNINSTALL_NO_ANSWER_FILE: u32 = 25;
+/// Go on, as `UNINSTALL_PREPARED`, but the closing words could not be written into the answer file
+/// (the uninstaller says the plain words).
+pub const UNINSTALL_PREPARED_UNSAID: u32 = 26;
+/// The answer file's line that makes a 0 count (`UNINSTALL_PREPARED`).
+const UNINSTALL_PREPARED_LINE: &str = "prepared";
 
-/// What `--prepare-uninstall` tells the uninstaller for its end: `done <line>` for what was done (the
-/// uninstaller shows its own words instead when a program file could not be deleted), `say <line>` for
-/// the notes after it (what was kept), and `warn` when they tell of a failure or something to do by hand.
+/// What `--prepare-uninstall` tells the uninstaller for its end: `prepared` first (only this job writes
+/// it), `done <line>` for what was done (the uninstaller adds its own words after it when a program file
+/// could not be deleted), `say <line>` for the notes after it (what was kept), and `warn` when they tell
+/// of a failure or something to do by hand.
 fn uninstall_answer(head: &str, notes: &str, warn: bool) -> PrepareAnswer {
     let mut said = PrepareAnswer::default();
+    said.lines.push(UNINSTALL_PREPARED_LINE.to_string());
     said.lines.extend(head.split('\n').map(|line| format!("done {line}")));
     // (The notes begin with a blank line; the uninstaller puts one between the two parts itself.)
     let notes = notes.trim_start_matches('\n');
@@ -586,7 +618,7 @@ pub fn prepare_uninstall(args: &[String]) -> u32 {
     autostart::test_key(); // a bad test name stops here, before anything is written
     let silent = args.iter().any(|a| a == "--silent");
     let plain: Vec<&String> = args.iter().skip(1).filter(|a| !a.starts_with("--")).collect();
-    let (Some(target), Some(answer)) = (plain.first(), plain.get(1)) else { return UNINSTALL_REFUSED };
+    let (Some(target), Some(answer)) = (plain.first(), plain.get(1)) else { return UNINSTALL_NO_ARGUMENTS };
     let (target, answer, dir) = (Path::new(target.as_str()), Path::new(answer.as_str()), installed_dir());
     let installed = dir.join(package::BAR);
     if folder_refused(target, &dir) || !std::env::current_exe().is_ok_and(|exe| same_file(&exe, &installed)) {
@@ -594,16 +626,21 @@ pub fn prepare_uninstall(args: &[String]) -> u32 {
     }
     // Made new before anything is done; a file that is there is never written over.
     if fs::OpenOptions::new().write(true).create_new(true).open(answer).is_err() {
-        return UNINSTALL_REFUSED;
+        return UNINSTALL_NO_ANSWER_FILE;
     }
     log(&format!("setup: Remove by the uninstaller (Inno Setup's), {NAME} {VERSION}{}", if silent { ", silent" } else { "" }));
-    match remove_with(&mut OnThisPc, &dir, silent, ProgramFiles::ForTheUninstaller) {
+    uninstall_code(remove_with(&mut OnThisPc, &dir, silent, ProgramFiles::ForTheUninstaller), |said| said.write(answer).is_ok())
+}
+
+/// `--prepare-uninstall`'s exit code for how the removal ended; `write` puts the answer file's lines in
+/// place (true when written).
+fn uninstall_code(removal: Removal, write: impl FnOnce(&PrepareAnswer) -> bool) -> u32 {
+    match removal {
         Removal::Cancelled => UNINSTALL_CANCELLED,
         Removal::Stopped => UNINSTALL_STOPPED,
+        // (No log from here: the log file is gone.)
         Removal::Done { head, notes, warn } => {
-            // (No log from here: the log file is gone.)
-            let _ = uninstall_answer(&head, &notes, warn).write(answer);
-            UNINSTALL_PREPARED
+            if write(&uninstall_answer(&head, &notes, warn)) { UNINSTALL_PREPARED } else { UNINSTALL_PREPARED_UNSAID }
         }
     }
 }
@@ -1779,16 +1816,12 @@ fn entry_values(dir: &Path, size_kb: u32) -> Vec<(&'static str, RegValue)> {
     .collect()
 }
 
-/// The entry's Uninstall commands for the copy in `dir`: Inno Setup's uninstaller when the copy has one
-/// (`with_uninstaller`; the installer made it), with QuietUninstallString beside it; else the old
-/// `"bevel95.exe" --uninstall`, Remove without an uninstaller (`remove_here`).
+/// The entry's Uninstall command for the copy in `dir`: Inno Setup's uninstaller when the copy has one
+/// (`with_uninstaller`; the installer made it); else the old `"bevel95.exe" --uninstall`, Remove
+/// without an uninstaller (`remove_here`). Never a QuietUninstallString (`UNINSTALLER_ASKS`).
 fn uninstall_strings(dir: &Path, with_uninstaller: bool) -> Vec<(&'static str, RegValue)> {
     if with_uninstaller {
-        let unins = dir.join(UNINSTALLER);
-        vec![
-            ("UninstallString", RegValue::Text(format!("\"{}\" {UNINSTALLER_ASKS}", unins.display()))),
-            ("QuietUninstallString", RegValue::Text(format!("\"{}\" {UNINSTALLER_QUIET}", unins.display()))),
-        ]
+        vec![("UninstallString", RegValue::Text(format!("\"{}\" {UNINSTALLER_ASKS}", dir.join(UNINSTALLER).display())))]
     } else {
         vec![("UninstallString", RegValue::Text(format!("\"{}\" --uninstall", dir.join(package::BAR).display())))]
     }
@@ -1806,10 +1839,9 @@ fn installed_size_kb(dir: &Path) -> u32 {
 /// Writes (or refreshes) the entry in Windows' list of installed apps for the copy in `dir`. True
 /// when it was written.
 fn write_entry(dir: &Path) -> bool {
-    // A copy without an uninstaller (now) keeps no quiet command of one it had.
-    if uninstaller_in(dir).is_none()
-        && let Err(e) = autostart::delete_value(&entry_key(), "QuietUninstallString")
-    {
+    // No quiet command, whatever an earlier version wrote: Windows' tools would prefer it and remove
+    // Bevel95 without its question (the review of 2026-12-06).
+    if let Err(e) = autostart::delete_value(&entry_key(), "QuietUninstallString") {
         log(&format!("setup: the installed-apps entry's QuietUninstallString could not be removed: {e}"));
     }
     match autostart::write_values(&entry_key(), &entry_values(dir, installed_size_kb(dir))) {
@@ -1995,6 +2027,11 @@ fn remove(dir: &Path, here_installed: bool) {
 /// folder with bevel95.exe selected, once the message is closed.
 fn remove_here(dir: &Path, here_installed: bool) {
     log("setup: Remove without an uninstaller (none in the installed folder)");
+    let Some(_busy) = take_busy() else {
+        log("setup: Remove: another install or removal of Bevel95 is running; nothing was removed");
+        message(BUSY, MB_OK | MB_ICONINFORMATION);
+        return;
+    };
     let Removal::Done { head, notes, warn } = remove_with(&mut OnThisPc, dir, false, ProgramFiles::Here { here_installed }) else { return };
     message(&format!("{head}{notes}"), if warn { MB_OK | MB_ICONWARNING } else { MB_OK | MB_ICONINFORMATION });
     if here_installed && dir.join(package::BAR).exists() {
@@ -2010,7 +2047,56 @@ fn show_left_program(dir: &Path) {
     }
     let system = PathBuf::from(bevel_winkit::shell::system_program("explorer.exe"));
     let explorer = system.parent().and_then(|s| s.parent()).map_or_else(|| PathBuf::from("C:\\Windows\\explorer.exe"), |w| w.join("explorer.exe"));
-    let _ = std::process::Command::new(explorer).arg(format!("/select,{}", dir.join(package::BAR).display())).spawn();
+    use std::os::windows::process::CommandExt;
+    let _ = std::process::Command::new(explorer).raw_arg(select_argument(&dir.join(package::BAR))).spawn();
+}
+
+/// Explorer's argument that opens the folder of `file` with `file` selected, in Explorer's own
+/// documented form `/select,"<path>"`, passed as it is (`raw_arg`): Rust's own quoting would put the
+/// quotes around the whole argument when the path has a space (`"/select,D:\Some Folder\..."`),
+/// which Explorer does not take as a selection (the review of 2026-12-06, S4).
+fn select_argument(file: &Path) -> String {
+    format!("/select,\"{}\"", file.display())
+}
+
+/// The name of the one lock that lets only one install, update or removal of Bevel95 run at a time
+/// for the signed-in person (the review of 2026-12-06): taken by the installer and the uninstaller
+/// (`tools/installer/bevel95.iss`, `BusyMutex`) and by Bevel95's own Setup's Install and Update and
+/// Remove without an uninstaller. Not by `--prepare-install`, `--finish-install` or
+/// `--prepare-uninstall`: they run inside the installer or uninstaller that holds it.
+pub(crate) const BUSY_MUTEX: &str = "Bevel95.InstallOrRemove";
+
+/// What is said when another install, update or removal holds the lock.
+pub const BUSY: &str = "Another installation or removal of Bevel95 is running just now. Let it finish, then try again.\n\nNothing was changed.";
+
+/// The lock `BUSY_MUTEX`, held until dropped.
+pub(crate) struct Busy(windows_sys::Win32::Foundation::HANDLE);
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        // SAFETY: a handle this program opened and still owns.
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
+/// Takes the lock: `None` when another install, update or removal holds it. When Windows refuses the
+/// lock itself, the job goes on as before the lock existed (logged).
+pub(crate) fn take_busy() -> Option<Option<Busy>> {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
+    let name = crate::util::wide(BUSY_MUTEX);
+    // SAFETY: a null-terminated name; the handle is kept in `Busy` or closed here.
+    unsafe {
+        let h = windows_sys::Win32::System::Threading::CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        if h.is_null() {
+            crate::log::log_win32("CreateMutexW(the install-or-remove lock); going on without it");
+            return Some(None);
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            CloseHandle(h);
+            return None;
+        }
+        Some(Some(Busy(h)))
+    }
 }
 
 /// How a removal ended (`remove_with`).
@@ -3358,8 +3444,9 @@ mod tests {
         assert!(names_in(&root.join("Desktop")).is_empty(), "Bevel95's own shortcut went");
         // What the uninstaller is told for its end.
         let said = uninstall_answer(&head, &notes, warn).lines;
-        assert_eq!(said[0], "done Bevel95 was removed from this computer.");
-        assert!(said[1].starts_with("say The web browser's data") && !said.contains(&"warn".to_string()), "{said:?}");
+        assert_eq!(said[0], "prepared", "only this job's answer counts (S1)");
+        assert_eq!(said[1], "done Bevel95 was removed from this computer.");
+        assert!(said[2].starts_with("say The web browser's data") && !said.contains(&"warn".to_string()), "{said:?}");
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -4046,14 +4133,18 @@ mod tests {
         assert!(values.iter().any(|(n, v)| *n == "EstimatedSize" && matches!(v, RegValue::Number(15_000))));
         assert_eq!(entry_key(), "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Bevel95");
         // A copy the installer made has Inno Setup's uninstaller: the entry runs it, /SILENT (Bevel95's own
-        // question instead of Inno's), and quietly with /VERYSILENT.
+        // question instead of Inno's). Never a quiet command (the review of 2026-12-06): Windows' tools
+        // would prefer it and remove Bevel95 without a question.
         let with = uninstall_strings(dir, true);
         let of = |name: &str| match with.iter().find(|(n, _)| *n == name) {
             Some((_, RegValue::Text(t))) => t.clone(),
             _ => panic!("{name}"),
         };
         assert_eq!(of("UninstallString"), "\"C:\\Users\\someone\\AppData\\Local\\Bevel95\\unins000.exe\" /SILENT");
-        assert_eq!(of("QuietUninstallString"), "\"C:\\Users\\someone\\AppData\\Local\\Bevel95\\unins000.exe\" /VERYSILENT /SUPPRESSMSGBOXES");
+        assert_eq!(with.len(), 1, "no QuietUninstallString");
+        let source = include_str!("install.rs");
+        let write_entry_body = source.split("fn write_entry(").nth(1).unwrap().split("\n}\n").next().unwrap();
+        assert!(write_entry_body.starts_with("dir: &Path) -> bool {\n    // No quiet command") && write_entry_body.contains("delete_value(&entry_key(), \"QuietUninstallString\")"), "an earlier quiet command is always deleted");
         // On disk: only with both of Inno's files is there an uninstaller.
         let scratch = std::env::temp_dir().join(format!("bevel95-uninstaller-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&scratch);
@@ -4064,6 +4155,56 @@ mod tests {
         fs::write(scratch.join(UNINSTALLER_DATA), b"data").unwrap();
         assert_eq!(uninstaller_in(&scratch), Some(scratch.join(UNINSTALLER)));
         fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    /// S4: Explorer gets `/select,"<path>"` as one raw argument, also for a path with spaces; and the
+    /// command line it is given holds exactly that after the program's name.
+    #[test]
+    fn explorer_selects_the_program_also_in_a_folder_with_spaces() {
+        let file = Path::new("D:\\Some Folder\\AppData\\Local\\Bevel95\\bevel95.exe");
+        assert_eq!(select_argument(file), "/select,\"D:\\Some Folder\\AppData\\Local\\Bevel95\\bevel95.exe\"");
+        assert_eq!(select_argument(Path::new("C:\\B\\bevel95.exe")), "/select,\"C:\\B\\bevel95.exe\"");
+        let source = include_str!("install.rs");
+        assert!(source.contains(".raw_arg(select_argument(&dir.join(package::BAR)))"));
+        assert!(!source.contains(concat!(".arg(format!(\"/select", ",")), "no quoted-whole argument is left");
+    }
+
+    /// S1, S5: `--prepare-uninstall`'s answers are numbers no other job and no older bevel95.exe gives
+    /// for that argument (2: an unknown argument; 101: a crash; 0: an older program that ended early),
+    /// each cause has its own, and a 0 counts only with the answer file's `prepared` line.
+    #[test]
+    fn the_uninstall_answers_cannot_be_mistaken() {
+        let codes = [UNINSTALL_CANCELLED, UNINSTALL_STOPPED, UNINSTALL_REFUSED, UNINSTALL_NO_ARGUMENTS, UNINSTALL_NO_ANSWER_FILE, UNINSTALL_PREPARED_UNSAID];
+        for (i, code) in codes.iter().enumerate() {
+            assert!(!codes[..i].contains(code), "{code} twice");
+            let others = [0, 1, 2, 3, 4, 5, 9, 10, 101, crate::watchdog::RESTART_EXIT_CODE, PREPARED, PREPARED_BAR_CLOSED, PREPARE_CANCELLED, PREPARE_CANNOT, PREPARE_REFUSED, FINISH_FAILED, FINISH_NOT_DONE];
+            assert!(!others.contains(code), "{code} is another job's or an older program's");
+        }
+        assert_eq!(UNINSTALL_PREPARED, 0);
+        // The answer file: `prepared` first, then the closing words; a file that could not be written
+        // still goes on, with its own code.
+        let mut lines = Vec::new();
+        let done = Removal::Done { head: "Bevel95 was removed from this computer.".into(), notes: "\n\nkept".into(), warn: true };
+        assert_eq!(uninstall_code(done, |a| { lines = a.lines.clone(); true }), UNINSTALL_PREPARED);
+        assert_eq!(lines, ["prepared", "done Bevel95 was removed from this computer.", "say kept", "warn"]);
+        let done = Removal::Done { head: "x".into(), notes: String::new(), warn: false };
+        assert_eq!(uninstall_code(done, |_| false), UNINSTALL_PREPARED_UNSAID);
+        assert_eq!(uninstall_code(Removal::Cancelled, |_| panic!("nothing written")), UNINSTALL_CANCELLED);
+        assert_eq!(uninstall_code(Removal::Stopped, |_| panic!("nothing written")), UNINSTALL_STOPPED);
+        // Missing arguments and an answer file that cannot be made are their own causes.
+        assert_eq!(prepare_uninstall(&["--prepare-uninstall".into()]), UNINSTALL_NO_ARGUMENTS);
+        assert_eq!(prepare_uninstall(&["--prepare-uninstall".into(), "C:\\only-one".into()]), UNINSTALL_NO_ARGUMENTS);
+    }
+
+    /// One install, update or removal at a time: a second taker of the lock is told no while the
+    /// first holds it, and may take it once the first lets go.
+    #[test]
+    fn one_install_or_removal_at_a_time() {
+        let first = take_busy().expect("free at first").expect("Windows gives the lock");
+        assert!(take_busy().is_none(), "held: a second one is refused");
+        drop(first);
+        assert!(take_busy().is_some_and(|b| b.is_some()), "free again");
+        assert!(BUSY.contains("Nothing was changed"));
     }
 
     #[test]
@@ -4130,7 +4271,20 @@ mod tests {
         for (_, file) in start_menu::companions() {
             assert!(iss.contains(&format!("NoteIfLeft(Result, 'programs\\{file}');")), "{file}");
         }
-        assert!(iss.contains("'--prepare-uninstall \"'") && iss.contains("usUninstall: PrepareUninstall;") && iss.contains("usPostUninstall: RemoveEntry;"));
+        assert!(iss.contains("'--prepare-uninstall \"'") && iss.contains("usUninstall: PrepareUninstall;") && iss.contains("usPostUninstall: AfterTheFiles;"));
+        // The review of 2026-12-06. M1: a missing program, or one that cannot start, leads to the
+        // question (No the default; silent: No) after the folder test, never to a dead end. S1: 0 counts
+        // only with the answer's "prepared" line; an older program's 2 has its own words. S3: program
+        // files left keep the entry, never with a quiet command. One install or removal at a time.
+        assert!(iss.contains("ProgramNotRun('Bevel95''s own program is missing (an antivirus may have removed it)');"));
+        assert!(iss.contains("mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then") && iss.contains("run the Bevel95 installer again"));
+        assert!(iss.contains("  if not IsOwnFolder then\n  begin\n    TellUninstall(NotOwnFolderWords, mbError);\n    Abort;\n  end;\n  if BevelSilent then\n  begin"));
+        assert!(iss.contains("ExpandConstant('{%LOCALAPPDATA|{localappdata}}\\Bevel95')"), "the same folder as DefaultDirName");
+        assert!(iss.contains("if UninstallAnswer[I] = 'prepared' then") && iss.contains(&format!("'{UNINSTALL_PREPARED_LINE}'")));
+        assert!(iss.contains("  OlderProgram = 2;") && iss.contains("Run the Bevel95 installer again to bring it up to date, then uninstall."));
+        assert!(iss.contains("procedure KeepEntryForLeftFiles;") && iss.contains("'\" --uninstall'") && !iss.contains("RegWriteStringValue(HKCU, EntryKey, 'QuietUninstallString'"));
+        assert!(iss.contains(&format!("BusyMutex = '{BUSY_MUTEX}';")) && iss.contains("function InitializeSetup: Boolean;\nbegin\n  Result := TakeBusy;") && iss.contains("function InitializeUninstall: Boolean;\nbegin\n  Result := TakeBusy;"));
+        assert!(iss.contains(&format!("Result := '{}';", BUSY.replace("\n\n", "' + #13#10#13#10 + '"))), "the same words on both sides");
         assert!(iss.contains(r"Result := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Bevel95';"));
         assert_eq!(entry_key(), "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Bevel95");
         for setting in [
@@ -4163,6 +4317,9 @@ mod tests {
             ("UninstallCancelled", UNINSTALL_CANCELLED),
             ("UninstallStopped", UNINSTALL_STOPPED),
             ("UninstallRefused", UNINSTALL_REFUSED),
+            ("UninstallNoArguments", UNINSTALL_NO_ARGUMENTS),
+            ("UninstallNoAnswerFile", UNINSTALL_NO_ANSWER_FILE),
+            ("UninstallPreparedUnsaid", UNINSTALL_PREPARED_UNSAID),
         ] {
             assert!(iss.contains(&format!("  {name} = {code};")), "{name}");
         }

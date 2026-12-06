@@ -18,8 +18,13 @@
 //!   have quarantined one) is named once at the start, and the bar runs without it. (Its art file
 //!   missing is the art file's own message, as before.)
 //! - The released one file is Setup's (it carries every program itself).
-//! - A copy in the temporary folder that misses anything of its own, or that is a portable copy
-//!   (its data would be kept there): "started from inside the zip file".
+//! - A copy in the temporary folder that misses anything of its own: "started from inside a zip
+//!   file, or from a temporary folder without the rest of its files" (`FROM_ZIP`).
+//! - A WHOLE portable copy in the temporary folder starts (the review of 2026-12-06, S7: it was
+//!   refused as "started from inside the zip file", which was untrue for a person who unzipped it
+//!   there; and since the taskbar record has its one per-user place, nothing of Windows' taskbar is
+//!   lost with that folder any more). It says once, after the bar shows, that the folder is a
+//!   temporary one that Windows may clear, taking the copy's settings with it (`TEMP_FOLDER`).
 //! - A portable copy elsewhere without its art file or without every one of its programs: "missing
 //!   some of its programs". One with some programs missing starts, and names them once.
 //! - Any other copy (one that Setup would install) goes on to Setup, which refuses an incomplete
@@ -51,7 +56,11 @@ pub enum Verdict {
     Whole,
     /// Go on, and name these missing programs once the bar shows.
     Tell(Vec<String>),
-    /// Refuse: started from inside a zip (`FROM_ZIP`).
+    /// Go on, and say once the bar shows that this whole portable copy is in a temporary folder
+    /// (`TEMP_FOLDER`).
+    InTempFolder,
+    /// Refuse: started from inside a zip, or from a temporary folder without the rest of its files
+    /// (`FROM_ZIP`).
     FromZip,
     /// Refuse: the copy is missing what it needs (`INCOMPLETE_COPY`).
     Incomplete,
@@ -67,8 +76,11 @@ pub fn verdict(f: &Facts) -> Verdict {
     if f.one_file {
         return Verdict::Whole;
     }
-    if f.in_temp && (f.portable || some_missing || !f.art_beside) {
+    if f.in_temp && (some_missing || !f.art_beside) {
         return Verdict::FromZip;
+    }
+    if f.in_temp && f.portable {
+        return Verdict::InTempFolder;
     }
     if f.portable {
         if !f.art_beside || all_missing {
@@ -81,11 +93,22 @@ pub fn verdict(f: &Facts) -> Verdict {
     Verdict::Whole
 }
 
-/// The words when a copy was started from inside a zip file. PROVISIONAL wording.
+/// The words when a copy was started from inside a zip file, or from a temporary folder without the
+/// rest of its files (both look the same from here). PROVISIONAL wording.
 pub const FROM_ZIP: &str = concat!(
     crate::product_name!(),
-    " was started from inside the zip file. Unzip the whole folder first (right-click the zip, Extract All), then \
-     start bevel95.exe from the unzipped folder.\n\nNothing was changed."
+    " was started from inside a zip file, or from a temporary folder without the rest of its files. Unzip the whole \
+     folder first (right-click the zip, Extract All) into a folder of its own, then start bevel95.exe from the \
+     unzipped folder.\n\nNothing was changed."
+);
+
+/// The words once the bar shows, when a whole portable copy runs from a temporary folder. PROVISIONAL.
+pub const TEMP_FOLDER: &str = concat!(
+    "This copy of ",
+    crate::product_name!(),
+    " is in a temporary folder, which Windows or a cleanup program may empty at any time. Its settings, scores and \
+     other files there would go with it.\n\nMove the whole folder somewhere of its own (for example Documents), or \
+     unzip the portable zip there, and start bevel95.exe from that folder."
 );
 
 /// The words when a copy is missing its art file or all of its programs. PROVISIONAL wording.
@@ -114,7 +137,8 @@ pub fn log_line(v: &Verdict) -> Option<String> {
     match v {
         Verdict::Whole => None,
         Verdict::Tell(names) => Some(format!("start: this copy is missing {}; the bar starts without them and says so once", names.join(", "))),
-        Verdict::FromZip => Some("start refused: started from inside a zip file (a temporary folder, the copy incomplete or portable); said so, nothing was changed".into()),
+        Verdict::InTempFolder => Some("start: this whole portable copy is in a temporary folder that Windows may empty; the bar starts and says so once".into()),
+        Verdict::FromZip => Some("start refused: started from inside a zip file, or from a temporary folder without the rest of its files; said so, nothing was changed".into()),
         Verdict::Incomplete => Some("start refused: this portable copy is missing its art file or all of its programs; said so, nothing was changed".into()),
     }
 }
@@ -143,7 +167,7 @@ mod tests {
         assert_eq!(verdict(&facts(true, false, false, true, 0)), Verdict::Whole);
         assert_eq!(verdict(&facts(false, true, false, true, 0)), Verdict::Whole);
         assert_eq!(verdict(&facts(false, false, false, true, 0)), Verdict::Whole);
-        assert_eq!(verdict(&facts(false, true, true, true, 0)), Verdict::FromZip, "WinRAR's whole copy in a folder that goes");
+        assert_eq!(verdict(&facts(false, true, true, true, 0)), Verdict::InTempFolder, "a whole portable copy in a temporary folder starts and says so (S7)");
         assert_eq!(verdict(&facts(false, false, true, true, 0)), Verdict::Whole, "a whole copy Setup offers to install");
         // Windows' own "Run" from inside the zip: only bevel95.exe, in a temporary folder.
         assert_eq!(verdict(&facts(false, false, true, false, 10)), Verdict::FromZip);
@@ -168,7 +192,10 @@ mod tests {
 
     #[test]
     fn the_words() {
-        assert!(FROM_ZIP.starts_with("Bevel95 was started from inside the zip file. Unzip the whole folder first (right-click the zip, Extract All)"));
+        assert!(FROM_ZIP.starts_with("Bevel95 was started from inside a zip file, or from a temporary folder without the rest of its files. Unzip the whole folder first (right-click the zip, Extract All)"));
+        // S7: a whole copy in a temporary folder is never told it was started from inside a zip.
+        assert!(TEMP_FOLDER.contains("is in a temporary folder") && !TEMP_FOLDER.contains("inside") && TEMP_FOLDER.contains("Move the whole folder"));
+        assert!(log_line(&Verdict::InTempFolder).unwrap().starts_with("start: "));
         assert!(INCOMPLETE_COPY.contains("Download it again, or run the installer."));
         let one = missing_message(&["Internet Explorer (explorer-web.exe)".into()]);
         assert!(one.starts_with("This program is missing from Bevel95's folder: Internet Explorer (explorer-web.exe)."), "{one}");
