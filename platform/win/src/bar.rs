@@ -3646,6 +3646,9 @@ fn paint_bar(bar: HWND) {
         app.tray_hidden = hidden.iter().map(|&i| all_keys[i]).collect();
         let mut state = Bar {
             start_pressed,
+            // Both XP and 7 draw hot/pressed artwork from the tracked pointer state (issue 25).
+            pointer: app.pointer,
+            pointer_down: app.pointer_down,
             tasks,
             tray: on_bar.iter().map(|&i| all_pictures[i].clone()).collect(),
             tray_all_shown: hidden.is_empty(),
@@ -3705,9 +3708,7 @@ fn paint_bar(bar: HWND) {
                 })
                 .collect();
             state.date = if app.options.show_clock { short_date(app.clock_offset) } else { String::new() };
-            // Brief 116: the part under the pointer, and each program's windows (a stack).
-            state.pointer = app.pointer;
-            state.pointer_down = app.pointer_down;
+            // Brief 116: each program's windows (a stack).
             state.task_windows = app.groups.iter().map(|g| g.windows.len()).collect();
             // Step 5: at 1.25, 1.5 and 2 the bar as Windows 7 drew those scales, not enlarged.
             state.seven_dpi = app.seven_native().unwrap_or_default();
@@ -4943,6 +4944,8 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             return 0;
         }
         WM_CAPTURECHANGED => {
+            // A press cancelled by another window must not leave XP's or 7's artwork held down.
+            set_pointer_down(bar, false);
             // A drag of the band's grip that loses the mouse ends where it is; the band keeps
             // that width. An arrow held down pops back up.
             end_quick_drag(bar, "the bar lost the mouse");
