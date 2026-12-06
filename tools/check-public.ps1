@@ -39,7 +39,8 @@ $failed = 0
 # is put in by `$at`, so that this file holds no address for section 2 to find.)
 $at = [char]64
 $CoAuthors = @(
-    "mattisking <412168+mattisking${at}users.noreply.github.com>"
+    "mattisking <412168+mattisking${at}users.noreply.github.com>",
+    "ThePfeiffenator <306883484+ThePfeiffenator${at}users.noreply.github.com>"
 )
 $coAuthorShape = '^(?<login>[A-Za-z0-9-]{1,39}) <\d+\+\k<login>\x40users\.noreply\.github\.com>$'
 $aiName = '(?i)claude|anthropic|copilot|openai|gpt|gemini|\[bot\]'
