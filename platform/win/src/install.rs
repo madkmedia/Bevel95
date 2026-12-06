@@ -2953,6 +2953,22 @@ pub fn fit_exit_link_at_start() {
     }
 }
 
+/// Whether the desktop holds an exit shortcut of the copy whose bar is `bar` now (either form, any of
+/// its names, a portable copy's " (portable)" names too), for the welcome's line (the review of
+/// 2026-12-06, finding 10). COM is made usable on this thread.
+pub(crate) fn exit_link_on_desktop(bar: &Path) -> bool {
+    let Some(desktop) = desktop_dir() else { return false };
+    audio::init();
+    exit_link_in(&desktop, bar, windows_build())
+}
+
+fn exit_link_in(desktop: &Path, bar: &Path, build: Option<u32>) -> bool {
+    bevel_core::own_shortcuts::exit_names(build)
+        .iter()
+        .flat_map(|n| [format!("{n}.lnk"), format!("{n} (portable).lnk")])
+        .any(|file| is_exit_link(&desktop.join(file), bar))
+}
+
 /// `fit_exit_link` for the exit shortcut of every name on `desktop` (only those of the copy whose
 /// bar is `bar`). Returns how many were changed.
 fn fit_exit_links_on(desktop: &Path, bar: &Path, build: Option<u32>) -> usize {
@@ -3843,6 +3859,39 @@ mod tests {
         fs::remove_file(&installed).unwrap();
         assert_eq!(fit_exit_links_on(&desktop, &installed, Some(26200)), 0, "with the bar gone too, nothing to point at");
         assert_eq!(own_links_on(&desktop, &installed, Some(26200)), std::slice::from_ref(&eleven));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The welcome's line shows only when this copy's exit shortcut is on the desktop (finding 10):
+    /// none, another copy's, ours in either form, a portable copy's " (portable)" name.
+    #[test]
+    fn the_welcome_line_needs_the_exit_shortcut_there() {
+        use bevel_core::own_shortcuts::RESTORE_PROGRAM;
+        audio::init();
+        let root = std::env::temp_dir().join(format!("bevel95-welcome-exit-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (desktop, dir, other) = (root.join("Desktop"), root.join("Copy"), root.join("Other"));
+        for d in [&desktop, &dir, &other] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let bar = dir.join("bevel95.exe");
+        fs::write(&bar, b"MZ").unwrap();
+        fs::write(dir.join(RESTORE_PROGRAM), b"MZ").unwrap();
+        fs::write(other.join(RESTORE_PROGRAM), b"MZ").unwrap();
+        let build = Some(26200);
+        let eleven = desktop.join("Exit Bevel95 - Return to Windows 11.lnk");
+        assert!(!exit_link_in(&desktop, &bar, build), "no shortcut");
+        save_shortcut(&eleven, &other.join(RESTORE_PROGRAM), "", "theirs", &other).unwrap();
+        assert!(!exit_link_in(&desktop, &bar, build), "another copy's");
+        fs::remove_file(&eleven).unwrap();
+        save_shortcut(&eleven, &dir.join(RESTORE_PROGRAM), "", "ours", &dir).unwrap();
+        assert!(exit_link_in(&desktop, &bar, build));
+        fs::remove_file(&eleven).unwrap();
+        save_shortcut(&eleven, &bar, "--restore", "ours", &dir).unwrap();
+        assert!(exit_link_in(&desktop, &bar, build), "the earlier form");
+        fs::remove_file(&eleven).unwrap();
+        save_shortcut(&desktop.join("Exit Bevel95 - Return to Windows 11 (portable).lnk"), &dir.join(RESTORE_PROGRAM), "", "ours", &dir).unwrap();
+        assert!(exit_link_in(&desktop, &bar, build), "a portable copy's name");
         fs::remove_dir_all(&root).unwrap();
     }
 

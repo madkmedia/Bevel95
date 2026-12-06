@@ -258,9 +258,10 @@ pub fn open(trial: bool) {
         let answers = Answers { era: if style.is_later() { welcome::START_ERA } else { era }, style, desktop, ..Answers::default() };
         (Welcome::new(answers, scale).with_sizes(listed), None)
     };
-    // The line about the desktop's exit shortcut (2026-12-06): for the installed copy, whose
-    // installer makes it, and for a portable copy that made its own shortcuts.
-    let exit_shortcut = crate::portable_links::portable_folder().is_none_or(|folder| crate::portable_links::present(&folder));
+    // The line about the desktop's exit shortcut (2026-12-06): only when this copy's exit shortcut
+    // is on the desktop now, for the installed copy as for a portable one (the review of
+    // 2026-12-06, finding 10); the window is laid out for the lines it shows either way.
+    let exit_shortcut = std::env::current_exe().is_ok_and(|exe| crate::install::exit_link_on_desktop(&exe));
     let welcome = welcome.with_exit_shortcut(exit_shortcut);
     let Some(form) = with_app(|app| WelcomeWindow::new(welcome, &app.fonts().regular.clone())) else {
         return;
