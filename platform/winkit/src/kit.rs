@@ -1546,6 +1546,17 @@ pub fn after_each_message(f: fn()) {
     AFTER_MESSAGE.with(|a| a.set(Some(f)));
 }
 
+thread_local! {
+    static ACTIVATION_SEEN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether one of this thread's kit windows heard WM_ACTIVATE, WM_NCACTIVATE or WM_ACTIVATEAPP since
+/// the last call: the windows in front may be changing (the folder program looks at its windows'
+/// active state for a moment then: the review of 2026-12-06, finding 3).
+pub fn activation_seen() -> bool {
+    ACTIVATION_SEEN.with(|a| a.replace(false))
+}
+
 fn tell_after_message() {
     let Some(f) = AFTER_MESSAGE.with(Cell::get) else { return };
     if TELLING.with(|t| t.replace(true)) {
@@ -1727,6 +1738,8 @@ struct KnownKind {
     id: TypeId,
     message: fn(HWND, u32, WPARAM, LPARAM) -> Option<LRESULT>,
     look_changed: fn(),
+    /// After a change of look: what follows every other message (ollow_all).
+    follow: fn(),
 }
 
 thread_local! {
@@ -1739,7 +1752,7 @@ pub fn register<H: Hosted>() {
     KINDS.with(|k| {
         let mut k = k.borrow_mut();
         if !k.iter().any(|kind| kind.id == id) {
-            k.push(KnownKind { id, message: message::<H>, look_changed: H::look_changed });
+            k.push(KnownKind { id, message: message::<H>, look_changed: H::look_changed, follow: follow_all::<H> });
         }
     });
 }
@@ -1774,6 +1787,16 @@ fn message<H: Hosted>(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> O
         H::placement_changed(hwnd);
     }
     answer
+}
+
+/// After a change of look, for every window of kind `H`: its own timers and its caret follow what
+/// it needs now, as after any message it handled (`message`).
+fn follow_all<H: Hosted>() {
+    for hwnd in windows::<H>() {
+        let _scope = Scope::enter(TypeId::of::<H>(), hwnd);
+        rest_timers::<H>(hwnd);
+        caret_follow::<H>(hwnd);
+    }
 }
 
 thread_local! {
@@ -1851,6 +1874,10 @@ pub unsafe extern "system" fn kit_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
         crate::on_top::pos_changed(lparam);
     }
     let kind = WINDOWS.with(|w| w.borrow().iter().find(|s| s.hwnd == hwnd).map(|s| s.kind));
+    // A window of this thread hears of an activation (`activation_seen`).
+    if kind.is_some() && matches!(msg, WM_ACTIVATE | WM_NCACTIVATE | windows_sys::Win32::UI::WindowsAndMessaging::WM_ACTIVATEAPP) {
+        ACTIVATION_SEEN.with(|a| a.set(true));
+    }
     // The person's input reaches one of this thread's windows: a Cut it leads to puts its text on
     // the clipboard for that window's program window (`cut_writer`).
     if kind.is_some()
@@ -1863,16 +1890,20 @@ pub unsafe extern "system" fn kit_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
         bevel_core::edit::set_clipboard_writer(Some(cut_writer));
     }
     let known = kind.and_then(|id| {
-        KINDS.with(|k| k.borrow().iter().find(|kind| kind.id == id).map(|kind| (kind.message, kind.look_changed)))
+        KINDS.with(|k| k.borrow().iter().find(|kind| kind.id == id).map(|kind| (kind.message, kind.look_changed, kind.follow)))
     });
-    if let Some((_, look_changed)) = known
+    if let Some((_, look_changed, follow)) = known
         && msg >= 0xC000
         && msg == look_changed_message()
     {
         look_changed();
+        // What follows every other message follows this one too (the review of 2026-12-06,
+        // finding 2: a folder window's tree rows left to read waited for the next message).
+        follow();
+        tell_after_message();
         return 0;
     }
-    if let Some(answer) = known.and_then(|(handle, _)| handle(hwnd, msg, wparam, lparam)) {
+    if let Some(answer) = known.and_then(|(handle, _, _)| handle(hwnd, msg, wparam, lparam)) {
         return answer;
     }
     if msg == WM_PAINT && kind.is_some() {

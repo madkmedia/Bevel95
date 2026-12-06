@@ -675,6 +675,60 @@ fn xp_computer_folders() -> Vec<Item> {
         .collect()
 }
 
+/// Each running reader's wake-up call, by its stop flag (the flag's address): `stop_reader` sets
+/// the flag and wakes the reader at once, so it lets its folder go (its watch, which holds the
+/// folder open) and ends now, not at its next half-second look (the review of 2026-12-06, finding 4).
+static READER_WAKES: Mutex<Vec<(usize, Arc<bevel_winkit::wake::Wake>)>> = Mutex::new(Vec::new());
+
+/// Tells a reader to stop, and wakes it.
+fn stop_reader(stop: &Arc<AtomicBool>) {
+    stop.store(true, Ordering::SeqCst);
+    let key = Arc::as_ptr(stop) as usize;
+    if let Ok(wakes) = READER_WAKES.lock() {
+        for (k, w) in wakes.iter() {
+            if *k == key {
+                w.set();
+            }
+        }
+    }
+}
+
+/// A reader's wake-up call, registered by its stop flag until the reader ends (`drop`).
+struct ReaderWake {
+    key: usize,
+    wake: Option<Arc<bevel_winkit::wake::Wake>>,
+}
+
+impl ReaderWake {
+    fn new(stop: &Arc<AtomicBool>) -> ReaderWake {
+        let key = Arc::as_ptr(stop) as usize;
+        let wake = bevel_winkit::wake::Wake::new().map(Arc::new);
+        if let (Some(w), Ok(mut wakes)) = (&wake, READER_WAKES.lock()) {
+            wakes.push((key, w.clone()));
+        }
+        ReaderWake { key, wake }
+    }
+
+    /// Sleeps up to `ms`, less when told to stop.
+    fn sleep(&self, ms: u32) {
+        match &self.wake {
+            Some(w) => {
+                w.sleep(ms);
+            }
+            None => std::thread::sleep(Duration::from_millis(u64::from(ms))),
+        }
+    }
+}
+
+impl Drop for ReaderWake {
+    fn drop(&mut self) {
+        if let Ok(mut wakes) = READER_WAKES.lock() {
+            let mine = self.wake.as_ref().map(Arc::as_ptr);
+            wakes.retain(|(k, w)| !(*k == self.key && Some(Arc::as_ptr(w)) == mine));
+        }
+    }
+}
+
 /// Reads a folder (or My Computer, or the Desktop) again and again on a thread of its own until
 /// `stop`, handing what changed to the program's window (`WM_ITEMS`). Pictures are read only for
 /// new or changed items.
@@ -688,6 +742,8 @@ fn start_reader(id: usize, shows: Shows, era: Era, stop: Arc<AtomicBool>, hub: H
     // The folder window itself (asked on its own thread): whether it can be seen paces the reader.
     let window = window_of(id).map_or(0, |h| h as usize);
     let generation = GENERATIONS.lock().map(|mut g| g.get_or_insert_with(Generations::default).start(id)).unwrap_or(0);
+    // Woken at once when told to stop (registered before the thread starts).
+    let wake = ReaderWake::new(&stop);
     let spawned = bevel_winkit::worker::spawn("folder reader", move || {
         bevel_winkit::com::init();
         let mut last: Option<(Vec<Seen>, usize, u64)> = None;
@@ -891,22 +947,26 @@ fn start_reader(id: usize, shows: Shows, era: Era, stop: Arc<AtomicBool>, hub: H
                     // The thread sleeps until Windows says the Recycle Bin changed, waking only to
                     // see whether its window is still seen and the reader still wanted (twice a
                     // second; soon again while a change waits to be read).
-                    if w.wait(if pace.pending() { 50 } else { 500 }) {
+                    if w.wait_or(if pace.pending() { 50 } else { 500 }, wake.wake.as_deref()) {
                         pace.changed_at(ms());
                     }
                     continue;
                 }
                 if pending.is_empty() {
                     // Asleep until the next reading is due, or Windows says the folder changed;
-                    // awake at least twice a second to see whether the window is still seen and
-                    // the reader still wanted (it slept 50 ms at a time until the redraw job of
-                    // 2026-12-06: twenty wake-ups a second for every open window).
+                    // awake at least twice a second to see whether the window is still seen (it
+                    // slept 50 ms at a time until the redraw job of 2026-12-06: twenty wake-ups a
+                    // second for every open window); told to stop, it wakes at once.
                     let nap = pace.wait(ms(), timed.as_millis() as u64).clamp(1, 500) as u32;
-                    match watch.as_ref() {
-                        Some(w) => {
+                    // Woken at once when told to stop (`stop_reader`).
+                    match (watch.as_ref(), wake.wake.as_deref()) {
+                        (Some(w), Some(k)) => {
+                            w.wait_or(nap, k);
+                        }
+                        (Some(w), None) => {
                             w.wait(nap);
                         }
-                        None => std::thread::sleep(Duration::from_millis(u64::from(nap))),
+                        (None, _) => wake.sleep(nap),
                     }
                     continue;
                 }
@@ -2521,7 +2581,7 @@ fn navigate(hwnd: HWND, to: Option<Shows>, go: Go) {
             to_windows_bin = true;
             return None;
         }
-        h.stop.store(true, Ordering::SeqCst);
+        stop_reader(&h.stop);
         h.stop = Arc::new(AtomicBool::new(false));
         let id = NEXT_ID.with(|n| n.replace(n.get() + 1));
         // The folder left keeps its view for the next time.
@@ -3438,13 +3498,35 @@ fn ask_drive(owner: HWND, letter: char, node: Option<String>) {
     }
 }
 
+/// How many ticks `check_front` looks after an activation was heard (two looks must agree).
+const FRONT_TICKS: u8 = 3;
+
 thread_local! {
+    /// The ticks `check_front` still looks after an activation was heard (`after_message`).
+    static FRONT_CHECKS: Cell<u8> = const { Cell::new(0) };
     /// Windows whose slow second click is waiting, and since when.
     static SLOW_CLICKS: RefCell<HashMap<isize, std::time::Instant>> = RefCell::new(HashMap::new());
 }
 
 /// A slow second click on a selected name: once Windows' double-click time has gone by without a
 /// double-click or a drag, the name becomes a box to type in (as F2 does).
+/// After every message: a slow second click that began waiting is noted with its time (the click's
+/// own message has just been handled), one that stopped waiting is forgotten (`slow_renames`).
+fn note_slow_clicks() {
+    for hwnd in kit::windows::<FolderHost>() {
+        let Some(waiting) = kit::scope::<FolderHost, _>(hwnd, || kit::with::<FolderHost, _>(|h| h.form.slow_rename_waiting())) else { continue };
+        let key = hwnd as isize;
+        SLOW_CLICKS.with(|s| {
+            let mut s = s.borrow_mut();
+            if waiting {
+                s.entry(key).or_insert_with(std::time::Instant::now);
+            } else {
+                s.remove(&key);
+            }
+        });
+    }
+}
+
 fn slow_renames() {
     // SAFETY: a plain query.
     let wait = std::time::Duration::from_millis(u64::from(unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() }));
@@ -3455,9 +3537,12 @@ fn slow_renames() {
             SLOW_CLICKS.with(|s| s.borrow_mut().remove(&key));
             continue;
         }
+        // When the click came: noted right after the click's own message (`note_slow_clicks`), so
+        // the box opens at the first tick after Windows' double-click time, never earlier (until
+        // the review of 2026-12-06, finding 5, it was noted at the first tick, which since the
+        // redraw job comes 100 ms after the click, and 50 ms were allowed for it).
         let since = SLOW_CLICKS.with(|s| *s.borrow_mut().entry(key).or_insert_with(std::time::Instant::now));
-        // The tick comes every 100 ms: the click was up to one tick before it was first seen.
-        if since.elapsed() + std::time::Duration::from_millis(50) < wait {
+        if since.elapsed() < wait {
             continue;
         }
         SLOW_CLICKS.with(|s| s.borrow_mut().remove(&key));
@@ -4059,7 +4144,7 @@ impl Hosted for FolderHost {
     fn closing(&mut self, hwnd: HWND) {
         bevel_winkit::dragdrop::revoke(hwnd);
         tab_tip::owner_closing(hwnd);
-        self.stop.store(true, Ordering::SeqCst);
+        stop_reader(&self.stop);
         let mut placement = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
         // SAFETY: our own window; a valid out-pointer.
         let (ok, maximized) = unsafe { (GetWindowPlacement(hwnd, &mut placement) != 0, IsZoomed(hwnd) != 0) };
@@ -4151,7 +4236,7 @@ impl Hosted for FolderHost {
                         // `file_kinds`): a new reader reads the place again in the new look, as
                         // Refresh does. Until it has, a kind the new look did not know shows no
                         // picture (never the old look's).
-                        h.stop.store(true, Ordering::SeqCst);
+                        stop_reader(&h.stop);
                         h.stop = Arc::new(AtomicBool::new(false));
                         start_reader(h.id, h.shows.clone(), era, h.stop.clone(), HUB.with(Cell::get), StartedBy::LookChange);
                     }
@@ -4670,7 +4755,7 @@ fn run(hwnd: HWND, command: Command, by_keyboard: bool) {
                     save();
                 }
                 kit::with::<FolderHost, _>(|h| {
-                    h.stop.store(true, Ordering::SeqCst);
+                    stop_reader(&h.stop);
                     h.stop = Arc::new(AtomicBool::new(false));
                     start_reader(h.id, h.shows.clone(), h.form.era, h.stop.clone(), HUB.with(Cell::get), StartedBy::Person);
                 });
@@ -4756,7 +4841,7 @@ fn to_back(h: &mut FolderHost, mut form: FolderWindow) -> TabSlot {
     // states go from the tab going behind and from the one coming forward (`forget_passing`).
     h.form.forget_passing();
     form.forget_passing();
-    h.stop.store(true, Ordering::SeqCst);
+    stop_reader(&h.stop);
     h.stop = Arc::new(AtomicBool::new(false));
     if let Ok(mut g) = GENERATIONS.lock()
         && let Some(g) = g.as_mut()
@@ -4885,7 +4970,7 @@ fn restart_reader(hwnd: HWND) {
         h.id = id;
         // The reader before ends (a Recycle Bin window read again after a refused command kept
         // its old reader running beside the new one until 2026-12-06).
-        h.stop.store(true, Ordering::SeqCst);
+        stop_reader(&h.stop);
         h.stop = Arc::new(AtomicBool::new(false));
         h.asked = Some(std::time::Instant::now());
         if h.form.tree_shown {
@@ -6145,6 +6230,7 @@ unsafe fn hub_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> L
             tree_tick();
             patience();
             check_front();
+            FRONT_CHECKS.with(|c| c.set(c.get().saturating_sub(1)));
             slow_renames();
             // A cut tab's whole name (brief 110), only while a row shows.
             if TAB_SETTINGS.with(Cell::get).0 != tabs::Place::Off {
@@ -6647,7 +6733,7 @@ thread_local! {
 /// ask for, a tree's re-reading or settling selection due later, a slow second click, a cut tab's
 /// tooltip. Unknown (a window busy with a message of its own): yes.
 fn tick_needed() -> bool {
-    if ASKED.with(|a| still_to_open(&a.borrow())) || SLOW_CLICKS.with(|s| !s.borrow().is_empty()) {
+    if ASKED.with(|a| still_to_open(&a.borrow())) || SLOW_CLICKS.with(|s| !s.borrow().is_empty()) || FRONT_CHECKS.with(Cell::get) > 0 {
         return true;
     }
     if TAB_SETTINGS.with(Cell::get).0 != tabs::Place::Off && tab_tip::busy() {
@@ -6688,8 +6774,10 @@ fn arm_tick() {
 
 /// After every message of the program's windows: a cut tab under the pointer starts its tooltip's
 /// wait, and the tick follows what waits for it. (A window in front drawn inactive, `check_front`,
-/// is looked for at the ticks and every ten seconds: right after any message it could be a window
-/// in the middle of coming forward, not yet told.)
+/// is looked for at the ticks and every ten seconds, and for the next few ticks after one of the
+/// program's windows heard of an activation (the review of 2026-12-06, finding 3); never right after
+/// a message: it could be a window in the middle of coming forward, not yet told, and two looks in a
+/// row must agree.)
 fn after_message() {
     thread_local! {
         static AT_IT: Cell<bool> = const { Cell::new(false) };
@@ -6699,6 +6787,10 @@ fn after_message() {
     }
     if TAB_SETTINGS.with(Cell::get).0 != tabs::Place::Off {
         tab_tip::tick();
+    }
+    note_slow_clicks();
+    if kit::activation_seen() {
+        FRONT_CHECKS.with(|c| c.set(FRONT_TICKS));
     }
     arm_tick();
     AT_IT.with(|a| a.set(false));

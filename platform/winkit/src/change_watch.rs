@@ -331,6 +331,17 @@ impl ChangeWatch {
         unsafe { WaitForSingleObject(self.event, ms) == WAIT_OBJECT_0 }
     }
 
+    /// `wait`, and woken at once by `wake` too (a reader told to stop: the review of 2026-12-06,
+    /// finding 4). True if the folder's change came.
+    pub fn wait_or(&self, ms: u32, wake: &crate::wake::Wake) -> bool {
+        if !self.armed {
+            return false;
+        }
+        let handles = [self.event, wake.handle()];
+        // SAFETY: two events open while the watch and the wake live.
+        unsafe { windows_sys::Win32::System::Threading::WaitForMultipleObjects(2, handles.as_ptr(), 0, ms) == WAIT_OBJECT_0 }
+    }
+
     /// `look` as a yes or no for callers that treat a failure as a change (they read once more,
     /// then see `look` fail again): true for Changed and Failed.
     pub fn changed(&mut self) -> bool {

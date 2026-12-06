@@ -923,7 +923,18 @@ impl BinWatch {
     /// Waits until a notice comes or `ms` have passed (the thread sleeps meanwhile); true when
     /// Windows or Bevel95 said the Recycle Bin changed since the last call.
     pub fn wait(&mut self, ms: u32) -> bool {
+        self.wait_or(ms, None)
+    }
+
+    /// `wait`, and woken at once by `wake` too (a reader told to stop: the review of 2026-12-06,
+    /// finding 4).
+    pub fn wait_or(&mut self, ms: u32, wake: Option<&crate::wake::Wake>) -> bool {
         use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT};
+        let handles = wake.map(|w| [w.handle()]);
+        let (count, list) = match &handles {
+            Some(h) => (1, h.as_ptr()),
+            None => (0, std::ptr::null()),
+        };
         // SAFETY: waiting on this thread's queue and taking its messages. Windows SENDS its notices:
         // they never come out of PeekMessage but go straight to the window procedure inside it
         // (`watch_proc`; measured on 2026-12-06: until then every notice went to DefWindowProcW
@@ -931,7 +942,7 @@ impl BinWatch {
         // pokes are posted and dispatched to the same procedure.
         unsafe {
             if !self.pump() {
-                MsgWaitForMultipleObjects(0, std::ptr::null(), 0, ms, QS_ALLINPUT);
+                MsgWaitForMultipleObjects(count, list, 0, ms, QS_ALLINPUT);
             }
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
