@@ -31,6 +31,13 @@ installer) removes everything but its own `bevel95.exe`, which cannot delete its
 it says so and opens the folder for you to delete it.
 
 - `bevel95.exe` and the `programs` folder: the programs.
+- `restore-taskbar.exe`: a very small program beside `bevel95.exe` that only brings Windows' own
+  taskbar back; the desktop shortcut "Exit Bevel95 - Return to Windows 11" starts it. It asks a
+  running Bevel95 to close and lets `bevel95.exe --restore` do the rest; when `bevel95.exe` is
+  missing (an antivirus may have removed it), it puts the taskbar's own setting back from
+  `windows-taskbar-state.txt` itself. It needs no other file of Bevel95's, writes nothing, and shows
+  a message only if the taskbar could not be brought back. (Shortcuts of earlier versions start
+  `bevel95.exe --restore`; an update points them at it.)
 - `bevel95.dat`: the pictures and letters all the programs share (Windows XP's and 7's, the
   larger letters, the wallpapers), kept once instead of inside each program. Every running
   program maps it read-only (Windows then keeps one copy in memory for all of them and reads only

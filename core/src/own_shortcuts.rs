@@ -1,8 +1,11 @@
 //! Bevel95's own desktop shortcuts (the owner, 2026-12-03): their names, in this one place, and
 //! the rules by which a shortcut is known as one of them.
 //!
-//! Two shortcuts: "Bevel95" starts the bar, and the exit shortcut runs `bevel95.exe --restore`. The
-//! exit shortcut is named "Exit Bevel95 - Return to Windows 11", or "... Windows 10" on a PC whose
+//! Two shortcuts: "Bevel95" starts the bar, and the exit shortcut runs `restore-taskbar.exe` beside
+//! it (since 2026-12-06: the way back that needs no other file of Bevel95's, `RESTORE_PROGRAM`; a
+//! copy without it, and every earlier install, has `bevel95.exe --restore`, which every maker,
+//! finder and remover still knows as the exit shortcut, and an update rewrites). The exit shortcut
+//! is named "Exit Bevel95 - Return to Windows 11", or "... Windows 10" on a PC whose
 //! Windows is 10 (Windows 11 is build 22000 and up; the Windows side reads the true build with
 //! RtlGetVersion, `tools\install.ps1` reads Windows' own CurrentBuildNumber). Until 2026-12-03 it
 //! was "Restore Windows taskbar" (Bevel95 was only a taskbar then). An update replaces a shortcut of
@@ -20,8 +23,14 @@ pub const START_ARGUMENTS: &str = "";
 pub const START_TEXT: &str = "Start the Windows 95-style taskbar";
 
 /// The exit shortcut's arguments and description (what it does is the old "Restore Windows
-/// taskbar"'s: it closes Bevel95 and gives Windows' own taskbar back).
+/// taskbar"'s: it closes Bevel95 and gives Windows' own taskbar back). `EXIT_ARGUMENTS` are its
+/// earlier form's, with bevel95.exe as its target.
 pub const EXIT_ARGUMENTS: &str = "--restore";
+
+/// The program the exit shortcut starts since 2026-12-06, beside bevel95.exe in the copy's folder,
+/// with no arguments (`RESTORE_ARGUMENTS`).
+pub const RESTORE_PROGRAM: &str = "restore-taskbar.exe";
+pub const RESTORE_ARGUMENTS: &str = "";
 pub const EXIT_TEXT: &str = concat!("Exit ", crate::product_name!(), " and bring back the Windows taskbar");
 
 /// How the exit shortcut's name starts; the Windows number follows (`exit_name`).
@@ -109,6 +118,12 @@ pub fn exits(arguments: &str) -> bool {
     arguments.trim() == EXIT_ARGUMENTS
 }
 
+/// Whether a shortcut to this copy's restore-taskbar.exe with these `arguments` is the exit shortcut
+/// (no arguments: the program takes none).
+pub fn restores(arguments: &str) -> bool {
+    arguments.trim() == RESTORE_ARGUMENTS
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,6 +197,9 @@ mod tests {
         }
         assert!(exits("--restore") && exits(" --restore "));
         assert!(!exits("") && !exits("--restore --setup"));
+        assert!(restores("") && restores("  "));
+        assert!(!restores("--restore") && !restores("x"));
+        assert_eq!(RESTORE_PROGRAM, "restore-taskbar.exe");
     }
 
     /// tools\install.ps1 makes the same two shortcuts on the owner's PC: the same names, the same
@@ -194,5 +212,6 @@ mod tests {
         assert!(script.contains(&format!("\"{}\"", OLD_EXIT_NAMES[0])), "the old name it replaces");
         assert!(script.contains(&format!("\"{EXIT_TEXT}\"")) && script.contains(&format!("\"{START_TEXT}\"")));
         assert!(script.contains(&format!("\"{EXIT_ARGUMENTS}\"")));
+        assert!(script.contains(&format!("\"{RESTORE_PROGRAM}\"")), "the exit shortcut's program since 2026-12-06");
     }
 }

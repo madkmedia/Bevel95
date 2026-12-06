@@ -105,10 +105,50 @@ pub(crate) fn link_to(link: &Path, bar: &Path) -> Option<String> {
     bevel_winkit::shortcut::arguments(&link.to_string_lossy())
 }
 
-/// Whether the shortcut file `link` is Bevel95's exit shortcut of the program `bar`: it points at
-/// it with `--restore` (judged by what it does, never by its name).
+/// The program beside the bar `bar` that gives Windows' taskbar back without any other file of
+/// Bevel95's (`own_shortcuts::RESTORE_PROGRAM`, 2026-12-06), whether it is there or not.
+pub(crate) fn restore_program_of(bar: &Path) -> PathBuf {
+    bar.with_file_name(bevel_core::own_shortcuts::RESTORE_PROGRAM)
+}
+
+/// What a shortcut of `arguments` made for the copy whose bar is `bar` points at: the exit shortcut
+/// (`EXIT_ARGUMENTS`) at restore-taskbar.exe beside the bar with no arguments when it is there, else
+/// (a copy without it) at the bar with `--restore`, as before; every other shortcut at the bar.
+pub(crate) fn shortcut_for(bar: &Path, arguments: &'static str) -> (PathBuf, &'static str) {
+    use bevel_core::own_shortcuts as own;
+    let restore = restore_program_of(bar);
+    if arguments == own::EXIT_ARGUMENTS && restore.is_file() { (restore, own::RESTORE_ARGUMENTS) } else { (bar.to_path_buf(), arguments) }
+}
+
+/// Whether the shortcut file `link` is Bevel95's exit shortcut of the program `bar`, in either form
+/// (judged by what it does, never by its name): it points at restore-taskbar.exe beside `bar` with
+/// no arguments (since 2026-12-06), or at `bar` itself with `--restore` (every earlier install).
 pub(crate) fn is_exit_link(link: &Path, bar: &Path) -> bool {
+    is_old_exit_link(link, bar) || link_to(link, &restore_program_of(bar)).is_some_and(|args| bevel_core::own_shortcuts::restores(&args))
+}
+
+/// Whether the shortcut file `link` is the exit shortcut's earlier form for `bar`: `bar --restore`.
+pub(crate) fn is_old_exit_link(link: &Path, bar: &Path) -> bool {
     link_to(link, bar).is_some_and(|args| bevel_core::own_shortcuts::exits(&args))
+}
+
+/// Rewrites the exit shortcut `link` of the earlier form (`bar --restore`) to point at
+/// restore-taskbar.exe beside `bar`, when that is there: written beside it under a new name, then put
+/// in its place (never a half-written link; its name, and so its place on the classic desktop, kept).
+/// True when it was rewritten.
+pub(crate) fn rewrite_old_exit_link(link: &Path, bar: &Path, dir: &Path) -> Result<bool, String> {
+    use bevel_core::own_shortcuts as own;
+    let restore = restore_program_of(bar);
+    if !restore.is_file() || !is_old_exit_link(link, bar) {
+        return Ok(false);
+    }
+    let fresh = link.with_extension("lnk.new");
+    let _ = fs::remove_file(&fresh);
+    let put = save_shortcut(&fresh, &restore, own::RESTORE_ARGUMENTS, own::EXIT_TEXT, dir).and_then(|()| fs::rename(&fresh, link).map_err(|e| e.to_string()));
+    if put.is_err() {
+        let _ = fs::remove_file(&fresh);
+    }
+    put.map(|()| true)
 }
 
 /// Takes away, from `desktop`, the exit shortcuts of earlier names (`own_shortcuts::
@@ -2379,6 +2419,9 @@ fn remove_with(w: &mut dyn Removing, dir: &Path, silent: bool, files: ProgramFil
         // The shared art file (no program of this copy runs now: `removable_programs` refused else; a
         // mapped one would be taken away too, its bytes going once that program ends).
         remove_file(&dir.join(package::ART), &mut errors);
+        // The way back without Bevel95's program (2026-12-06; Inno's uninstaller deletes it by its
+        // [UninstallDelete] when there is one).
+        remove_file(&restore_program_of(&installed), &mut errors);
         // And every one an update kept for a program left open then (`old_art_files`).
         for old in old_art_files(dir) {
             remove_file(&old, &mut errors);
@@ -2751,9 +2794,19 @@ fn make_shortcuts_on(desktop: &Path, installed: &Path, dir: &Path, build: Option
     for (k, (name, arguments, description)) in shortcuts_for(build).into_iter().enumerate() {
         let link = desktop.join(format!("{name}.lnk"));
         if link.exists() {
+            // An exit shortcut of the earlier form (`bevel95.exe --restore`, an install before
+            // restore-taskbar.exe) now points at it; anything else of that name is left.
+            if k == 1 {
+                match rewrite_old_exit_link(&link, installed, dir) {
+                    Ok(true) => log("setup: the exit shortcut now starts restore-taskbar.exe"),
+                    Ok(false) => {}
+                    Err(what) => log(&format!("setup: the exit shortcut could not be pointed at restore-taskbar.exe ({what}); it keeps bevel95.exe --restore")),
+                }
+            }
             continue;
         }
-        match save_shortcut(&link, installed, arguments, description, dir) {
+        let (target, arguments) = shortcut_for(installed, arguments);
+        match save_shortcut(&link, &target, arguments, description, dir) {
             Ok(()) => made.push(if k == 0 { "start" } else { "exit" }),
             Err(what) => log(&format!("setup: the {} shortcut was not made ({what})", if k == 0 { "start" } else { "exit" })),
         }
@@ -2767,7 +2820,8 @@ fn make_shortcuts_on(desktop: &Path, installed: &Path, dir: &Path, build: Option
 
 /// Bevel95's own shortcuts to `installed` on `desktop`, for Remove: the start shortcut when it
 /// points at `installed`, and the exit shortcut of every name it has had (`own_shortcuts::
-/// exit_names`) when it points at `installed` with `--restore`. Nothing else of that name.
+/// exit_names`) in either form (`is_exit_link`: restore-taskbar.exe beside `installed`, or
+/// `installed` with `--restore`). Nothing else of that name.
 fn own_links_on(desktop: &Path, installed: &Path, build: Option<u32>) -> Vec<PathBuf> {
     let start = desktop.join(format!("{}.lnk", bevel_core::own_shortcuts::START_NAME));
     let mut links: Vec<PathBuf> = link_to(&start, installed).map(|_| start).into_iter().collect();
@@ -3534,6 +3588,82 @@ mod tests {
         assert!(bytes.windows(arguments.len()).any(|w| w == arguments));
     }
 
+    /// The exit shortcut starts restore-taskbar.exe (2026-12-06) when the copy has it: a fresh
+    /// desktop gets the new form; an update over an install with the earlier form (`bevel95.exe
+    /// --restore`) rewrites it in place; a shortcut of that name pointing elsewhere stays byte for
+    /// byte; Remove finds either form when it points at this copy and no other; a copy without the
+    /// program keeps the earlier form. All on scratch folders.
+    #[test]
+    fn the_exit_shortcut_starts_restore_taskbar_in_both_forms() {
+        use bevel_core::own_shortcuts::RESTORE_PROGRAM;
+        audio::init();
+        let root = std::env::temp_dir().join(format!("bevel95-restore-shortcut-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (desktop, dir) = (root.join("Desktop"), root.join("Installed"));
+        fs::create_dir_all(&desktop).unwrap();
+        fs::create_dir_all(&dir).unwrap();
+        let installed = dir.join("bevel95.exe");
+        let restore = dir.join(RESTORE_PROGRAM);
+        fs::write(&installed, b"MZ installed").unwrap();
+        let elsewhere = root.join("Elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::write(elsewhere.join(RESTORE_PROGRAM), b"MZ another copy's").unwrap();
+        let eleven = desktop.join("Exit Bevel95 - Return to Windows 11.lnk");
+        let clear = || {
+            for e in fs::read_dir(&desktop).unwrap().flatten() {
+                fs::remove_file(e.path()).unwrap();
+            }
+        };
+        // A copy without restore-taskbar.exe: the earlier form, as before.
+        assert_eq!(shortcut_for(&installed, "--restore"), (installed.clone(), "--restore"));
+        make_shortcuts_on(&desktop, &installed, &dir, Some(26200));
+        assert!(is_old_exit_link(&eleven, &installed));
+        // With it: a fresh desktop gets the new form.
+        fs::write(&restore, b"MZ restore").unwrap();
+        clear();
+        assert_eq!(shortcut_for(&installed, "--restore"), (restore.clone(), ""));
+        assert_eq!(shortcut_for(&installed, ""), (installed.clone(), ""), "the start shortcut is the bar's");
+        make_shortcuts_on(&desktop, &installed, &dir, Some(26200));
+        assert_eq!(link_to(&eleven, &restore).as_deref(), Some(""));
+        assert!(is_exit_link(&eleven, &installed) && !is_old_exit_link(&eleven, &installed));
+        assert_eq!(own_links_on(&desktop, &installed, Some(26200)), [desktop.join("Bevel95.lnk"), eleven.clone()]);
+        // An update over the earlier form: rewritten in place, one exit shortcut, a second run changes nothing.
+        clear();
+        save_shortcut(&desktop.join("Bevel95.lnk"), &installed, "", "old", &dir).unwrap();
+        save_shortcut(&eleven, &installed, "--restore", "old", &dir).unwrap();
+        make_shortcuts_on(&desktop, &installed, &dir, Some(26200));
+        assert_eq!(link_to(&eleven, &restore).as_deref(), Some(""), "now the new form");
+        let names: Vec<_> = fs::read_dir(&desktop).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(names.len(), 2, "{names:?}: no .new file left");
+        let once = fs::read(&eleven).unwrap();
+        make_shortcuts_on(&desktop, &installed, &dir, Some(26200));
+        assert_eq!(fs::read(&eleven).unwrap(), once);
+        // An update over a desktop with the earlier name in the earlier form: the old one goes.
+        clear();
+        save_shortcut(&desktop.join("Restore Windows taskbar.lnk"), &installed, "--restore", "old", &dir).unwrap();
+        make_shortcuts_on(&desktop, &installed, &dir, Some(26200));
+        assert!(!desktop.join("Restore Windows taskbar.lnk").exists() && is_exit_link(&eleven, &installed));
+        // Decoys of that name stay byte for byte, and Remove leaves them: another copy's program, our
+        // program with arguments, another program with --restore.
+        let other = root.join("other.exe");
+        fs::write(&other, b"MZ other").unwrap();
+        for (target, args) in [(elsewhere.join(RESTORE_PROGRAM), ""), (restore.clone(), "--restore"), (other.clone(), "--restore")] {
+            clear();
+            save_shortcut(&eleven, &target, args, "theirs", &root).unwrap();
+            let theirs = fs::read(&eleven).unwrap();
+            make_shortcuts_on(&desktop, &installed, &dir, Some(26200));
+            assert_eq!(fs::read(&eleven).unwrap(), theirs, "{target:?} {args:?}: byte for byte");
+            assert_eq!(own_links_on(&desktop, &installed, Some(26200)), [desktop.join("Bevel95.lnk")], "{target:?} {args:?}");
+        }
+        // Remove finds the new form also when the program itself is gone (an antivirus took it).
+        clear();
+        save_shortcut(&eleven, &restore, "", "ours", &dir).unwrap();
+        fs::remove_file(&restore).unwrap();
+        fs::remove_file(&installed).unwrap();
+        assert_eq!(own_links_on(&desktop, &installed, Some(26200)), std::slice::from_ref(&eleven));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     /// The exit shortcut's new name (the owner, 2026-12-03): a fresh desktop gets "Bevel95" and "Exit
     /// Bevel95 - Return to Windows 11" (10 on Windows 10); an update over a desktop with Bevel95's
     /// "Restore Windows taskbar" leaves exactly one exit shortcut, of the new name; an old-named
@@ -4241,13 +4371,16 @@ mod tests {
     fn the_installer_script_carries_every_program() {
         let iss = include_str!("../../../tools/installer/bevel95.iss");
         let files: Vec<&str> = iss.lines().filter(|l| l.starts_with("Source: ")).collect();
-        assert_eq!(files.len(), 2 + start_menu::companions().count());
+        assert_eq!(files.len(), 3 + start_menu::companions().count());
         // The art file first, then the bar (Setup's order), never skipped (the bar is closed and the
         // art file set aside by then); a companion skipped while it is left open. Nothing is taken
         // away again by Inno's roll-back of a failed install (it deleted the new art file and left
         // the new bar, in a trial): what was put in place stays a pair that fits.
         assert_eq!(files[0], r#"Source: "bevel95.dat"; DestDir: "{app}"; Flags: ignoreversion uninsneveruninstall; BeforeInstall: WaitForFile('bevel95.dat')"#);
         assert_eq!(files[1], r#"Source: "bevel95.exe"; DestDir: "{app}"; Flags: ignoreversion uninsneveruninstall; BeforeInstall: WaitForFile('bevel95.exe')"#);
+        // The way back without bevel95.exe (2026-12-06), beside it in the folder.
+        assert_eq!(files[2], r#"Source: "restore-taskbar.exe"; DestDir: "{app}"; Flags: ignoreversion uninsneveruninstall; BeforeInstall: WaitForFile('restore-taskbar.exe')"#);
+        assert_eq!(bevel_core::own_shortcuts::RESTORE_PROGRAM, "restore-taskbar.exe");
         for (_, file) in start_menu::companions() {
             let line = format!(
                 r#"Source: "{file}"; DestDir: "{{app}}\programs"; Flags: ignoreversion uninsneveruninstall; Check: NotLeftOpen('{file}'); BeforeInstall: WaitForFile('programs\{file}')"#
@@ -4262,6 +4395,7 @@ mod tests {
             r#"Type: files; Name: "{app}\bevel95.exe""#.to_string(),
             r#"Type: files; Name: "{app}\bevel95.dat""#.to_string(),
             r#"Type: files; Name: "{app}\bevel95.old.*.dat""#.to_string(),
+            r#"Type: files; Name: "{app}\restore-taskbar.exe""#.to_string(),
         ];
         expected.extend(start_menu::companions().map(|(_, file)| format!(r#"Type: files; Name: "{{app}}\programs\{file}""#)));
         expected.push(r#"Type: dirifempty; Name: "{app}\programs""#.to_string());
@@ -4271,6 +4405,7 @@ mod tests {
         for (_, file) in start_menu::companions() {
             assert!(iss.contains(&format!("NoteIfLeft(Result, 'programs\\{file}');")), "{file}");
         }
+        assert!(iss.contains("NoteIfLeft(Result, 'restore-taskbar.exe');"));
         assert!(iss.contains("'--prepare-uninstall \"'") && iss.contains("usUninstall: PrepareUninstall;") && iss.contains("usPostUninstall: AfterTheFiles;"));
         // The review of 2026-12-06. M1: a missing program, or one that cannot start, leads to the
         // question (No the default; silent: No) after the folder test, never to a dead end. S1: 0 counts
@@ -4295,6 +4430,12 @@ mod tests {
             assert!(iss.contains(&format!("RemoveOwnLink(Result, '{name}', True);")), "{name}");
         }
         assert!(iss.contains(&format!("(Trim(Args) <> '{}')", bevel_core::own_shortcuts::EXIT_ARGUMENTS)));
+        // Both forms of the exit shortcut (2026-12-06): restore-taskbar.exe with no arguments too.
+        assert!(iss.contains(&format!(
+            "ToRestore := ExitShortcut and (CompareText(Target, ExpandConstant('{{app}}\\{}')) = 0);",
+            bevel_core::own_shortcuts::RESTORE_PROGRAM
+        )));
+        assert!(iss.contains(&format!("(ToRestore and (Trim(Args) <> '{}'))", bevel_core::own_shortcuts::RESTORE_ARGUMENTS)));
         assert!(iss.contains("  RunValue = 'Bevel95';"));
         assert!(iss.contains(r"Result := 'Software\Microsoft\Windows\CurrentVersion\Run';"));
         assert!(iss.contains(r"Result := 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run';"));

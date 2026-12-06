@@ -2,9 +2,11 @@
 #   - copies the program to %LOCALAPPDATA%\Bevel95\bevel95.exe (next to settings.txt and the log),
 #     the shared art file bevel95.dat beside it, and its bundled applications in the programs
 #     subfolder
+#     and restore-taskbar.exe beside the bar (the way back that needs no other file of Bevel95's)
 #   - puts two shortcuts on the desktop: "Bevel95" (start it) and
-#     "Exit Bevel95 - Return to Windows 11" (10 on Windows 10; the emergency button: bevel95
-#     --restore), replacing Bevel95's own "Restore Windows taskbar" of earlier versions
+#     "Exit Bevel95 - Return to Windows 11" (10 on Windows 10; the emergency button: it starts
+#     restore-taskbar.exe; until 2026-12-06 bevel95 --restore, which is rewritten), replacing
+#     Bevel95's own "Restore Windows taskbar" of earlier versions
 # If Bevel95 is running, it is closed first (a running program can't be replaced; closing
 # brings the Windows taskbar back meanwhile) and started again afterwards.
 #
@@ -30,12 +32,15 @@ $dir = Join-Path $env:LOCALAPPDATA "Bevel95"
 $installed = Join-Path $dir "bevel95.exe"
 $programDir = Join-Path $dir "programs"
 $programs = @("bevel-help.exe", "folders.exe", "minefield.exe", "solitaire.exe", "hearts.exe", "calculator.exe", "explorer-web.exe", "paint.exe", "notepad.exe", "mail.exe")
-foreach ($file in @("bevel95.exe") + $programs) {
+# The way back to Windows' taskbar that needs no other file of Bevel95's, beside the bar (2026-12-06).
+$restoreName = "restore-taskbar.exe"
+$restore = Join-Path $dir $restoreName
+foreach ($file in @("bevel95.exe", $restoreName) + $programs) {
     if (!(Test-Path -LiteralPath (Join-Path $release $file) -PathType Leaf)) { throw "Build did not produce $file." }
 }
 # Never a program built by cargo test (the third safety review of 2026-11-18, suspected 1).
 . (Join-Path $PSScriptRoot "no-test-build.ps1")
-Assert-NoTestBuild (@("bevel95.exe") + $programs | ForEach-Object { Join-Path $release $_ }) "installed"
+Assert-NoTestBuild (@("bevel95.exe", $restoreName) + $programs | ForEach-Object { Join-Path $release $_ }) "installed"
 # The shared art file every program reads at its start (decisions.md, "The shared art file"),
 # made by its one maker (core/examples/artfile.rs) from this build's pictures, beside the built bar
 # (so the copy as built runs too). The maker checks it against the bar that was built and fails
@@ -185,16 +190,18 @@ function Get-InstalledBar { Get-Process bevel95 -ErrorAction SilentlyContinue | 
 # while the bar is closed, so the classic desktop finds the exit shortcut's new name in place of the
 # old one at its start and keeps its place. The exit shortcut of an earlier name ("Restore Windows
 # taskbar", or the other Windows') goes once the new one is there, but only one of Bevel95's own:
-# its target this installed bevel95.exe, its arguments --restore. Any other file of that name stays.
+# its target this installed restore-taskbar.exe with no arguments, or (its earlier form, until
+# 2026-12-06) this installed bevel95.exe with --restore. Any other file of that name stays. The exit
+# shortcut of the current name is (re)written each time to start restore-taskbar.exe.
 $desktop = [Environment]::GetFolderPath("Desktop")
 $shell = New-Object -ComObject WScript.Shell
 $build = [int](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuildNumber
 $windows = if ($build -ge 22000) { 11 } else { 10 }
 $exitName = "Exit Bevel95 - Return to Windows $windows"
 $earlierExitNames = @("Exit Bevel95 - Return to Windows $(21 - $windows)", "Restore Windows taskbar")
-function Set-Shortcut([string]$name, [string]$arguments, [string]$description) {
+function Set-Shortcut([string]$name, [string]$target, [string]$arguments, [string]$description) {
     $link = $shell.CreateShortcut((Join-Path $desktop "$name.lnk"))
-    $link.TargetPath = $installed
+    $link.TargetPath = $target
     $link.Arguments = $arguments
     $link.WorkingDirectory = $dir
     $link.Description = $description
@@ -203,11 +210,13 @@ function Set-Shortcut([string]$name, [string]$arguments, [string]$description) {
 function Test-ExitShortcut([string]$path) {
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) { return $false }
     $link = $shell.CreateShortcut($path)
-    return ([string]::Equals($link.TargetPath, $installed, [StringComparison]::OrdinalIgnoreCase)) -and ($link.Arguments.Trim() -eq "--restore")
+    $toRestore = [string]::Equals($link.TargetPath, $restore, [StringComparison]::OrdinalIgnoreCase) -and ($link.Arguments.Trim() -eq "")
+    $toBar = [string]::Equals($link.TargetPath, $installed, [StringComparison]::OrdinalIgnoreCase) -and ($link.Arguments.Trim() -eq "--restore")
+    return $toRestore -or $toBar
 }
 function Update-Shortcuts {
-    Set-Shortcut "Bevel95" "" "Start the Windows 95-style taskbar"
-    Set-Shortcut $exitName "--restore" "Exit Bevel95 and bring back the Windows taskbar"
+    Set-Shortcut "Bevel95" $installed "" "Start the Windows 95-style taskbar"
+    Set-Shortcut $exitName $restore "" "Exit Bevel95 and bring back the Windows taskbar"
     if (Test-ExitShortcut (Join-Path $desktop "$exitName.lnk")) {
         foreach ($earlier in $earlierExitNames) {
             $path = Join-Path $desktop "$earlier.lnk"
@@ -288,6 +297,8 @@ try {
         }
         throw
     }
+    # restore-taskbar.exe beside the bar (as the installer puts it), before the shortcut that starts it.
+    Install-Program (Join-Path $release $restoreName) $restore
     # The companions last, as Setup does.
     $left = @()
     foreach ($program in $programs) {
@@ -329,7 +340,7 @@ Remove-LegacyMedia $release
 # like "folders.exe~RF1669db9a.TMP" (Windows' backup of the replaced file, still in use then).
 # Such leftovers of Bevel95's own eleven programs go at the next install; one still in use stays.
 function Remove-ReplaceLeftovers([string]$folder) {
-    $names = @("bevel95.exe", "bevel95.dat", "bevel95.old.dat") + $programs
+    $names = @("bevel95.exe", "bevel95.dat", "bevel95.old.dat", $restoreName) + $programs
     $pattern = '^(' + (($names | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')~RF[0-9a-f]+\.TMP$'
     Get-ChildItem -LiteralPath $folder -File -Force -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -match $pattern -and !($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } |
@@ -341,7 +352,7 @@ function Remove-ReplaceLeftovers([string]$folder) {
 Remove-ReplaceLeftovers $dir
 Remove-ReplaceLeftovers $programDir
 
-foreach ($file in @($installed, (Join-Path $dir "bevel95.dat")) + @($programs | ForEach-Object { Join-Path $programDir $_ })) {
+foreach ($file in @($installed, (Join-Path $dir "bevel95.dat"), $restore) + @($programs | ForEach-Object { Join-Path $programDir $_ })) {
     $item = Get-Item -LiteralPath $file
     Write-Host ("Installed {0} ({1:N0} bytes, built {2:yyyy-MM-dd HH:mm})" -f $item.FullName, $item.Length, $item.LastWriteTime)
 }

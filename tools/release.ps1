@@ -76,7 +76,9 @@ if (-not $Rehearsal) {
 }
 $release = Join-Path $meta.target_directory "release"
 $companions = @("bevel-help.exe", "folders.exe", "minefield.exe", "solitaire.exe", "hearts.exe", "calculator.exe", "explorer-web.exe", "paint.exe", "notepad.exe", "mail.exe")
-$files = @("bevel95.exe") + $companions | ForEach-Object { Join-Path $release $_ }
+# restore-taskbar.exe: the way back to Windows' taskbar that needs no other file of Bevel95's, beside
+# the bar in the installed folder and in the zip's root (2026-12-06).
+$files = @("bevel95.exe", "restore-taskbar.exe") + $companions | ForEach-Object { Join-Path $release $_ }
 foreach ($file in $files) { if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "The build did not produce $file." } }
 # Never a program built by cargo test (the third safety review of 2026-11-18, suspected 1).
 . (Join-Path $PSScriptRoot "no-test-build.ps1")
@@ -153,8 +155,8 @@ for ($i = 0; $i -lt $inputs.Count; $i++) { Write-Host ("    {0,-18} sha256 {1}" 
 Write-Host "  SHA-256 $hash"
 
 # The portable zip beside it (the owner, 2026-11-23: "Yes, add the zip"; since 2026-12-03 the only
-# way to a portable copy; decisions.md, "Bevel95 Setup"): bevel95.exe, bevel95.dat, programs\
-# with the ten companions, and settings.txt with Bevel95's mark (Bevel95's defaults: `pack
+# way to a portable copy; decisions.md, "Bevel95 Setup"): bevel95.exe, bevel95.dat,
+# restore-taskbar.exe, programs\ with the ten companions, and settings.txt with Bevel95's mark (Bevel95's defaults: `pack
 # --settings`). Made with .NET's own zip classes, the entries in a fixed order and dated with the
 # commit's time, so the same commit gives the same zip. It is written under a temporary name and
 # gets its real name only once its own checks below passed; a zip that fails them, and the
@@ -172,7 +174,8 @@ try {
     # Each entry with the fingerprint taken right after the build (the installer's inputs).
     $entries = @(, @("bevel95.exe", (Join-Path $release "bevel95.exe"), $built[0]))
     $entries += , @("bevel95.dat", $art, $built[$inputs.Count - 1])
-    for ($i = 0; $i -lt $companions.Count; $i++) { $entries += , @("programs/$($companions[$i])", (Join-Path $release $companions[$i]), $built[$i + 1]) }
+    $entries += , @("restore-taskbar.exe", (Join-Path $release "restore-taskbar.exe"), $built[1])
+    for ($i = 0; $i -lt $companions.Count; $i++) { $entries += , @("programs/$($companions[$i])", (Join-Path $release $companions[$i]), $built[$i + 2]) }
     $entries += , @("settings.txt", $settings, "")
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem

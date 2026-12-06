@@ -100,6 +100,9 @@ SolidCompression=yes
 ; The uninstaller deletes them all the same, by [UninstallDelete] below, which only the uninstaller does.
 Source: "bevel95.dat"; DestDir: "{app}"; Flags: ignoreversion uninsneveruninstall; BeforeInstall: WaitForFile('bevel95.dat')
 Source: "bevel95.exe"; DestDir: "{app}"; Flags: ignoreversion uninsneveruninstall; BeforeInstall: WaitForFile('bevel95.exe')
+; The way back to Windows' taskbar that needs no other file of Bevel95's: the desktop's exit shortcut
+; starts it (decisions.md, "A way back without bevel95.exe").
+Source: "restore-taskbar.exe"; DestDir: "{app}"; Flags: ignoreversion uninsneveruninstall; BeforeInstall: WaitForFile('restore-taskbar.exe')
 ; A program the person left open keeps its old file (and its old version, which still opens).
 Source: "bevel-help.exe"; DestDir: "{app}\programs"; Flags: ignoreversion uninsneveruninstall; Check: NotLeftOpen('bevel-help.exe'); BeforeInstall: WaitForFile('programs\bevel-help.exe')
 Source: "folders.exe"; DestDir: "{app}\programs"; Flags: ignoreversion uninsneveruninstall; Check: NotLeftOpen('folders.exe'); BeforeInstall: WaitForFile('programs\folders.exe')
@@ -120,6 +123,7 @@ Source: "mail.exe"; DestDir: "{app}\programs"; Flags: ignoreversion uninsneverun
 Type: files; Name: "{app}\bevel95.exe"
 Type: files; Name: "{app}\bevel95.dat"
 Type: files; Name: "{app}\bevel95.old.*.dat"
+Type: files; Name: "{app}\restore-taskbar.exe"
 Type: files; Name: "{app}\programs\bevel-help.exe"
 Type: files; Name: "{app}\programs\folders.exe"
 Type: files; Name: "{app}\programs\minefield.exe"
@@ -753,6 +757,7 @@ begin
   Result := '';
   NoteIfLeft(Result, 'bevel95.exe');
   NoteIfLeft(Result, 'bevel95.dat');
+  NoteIfLeft(Result, 'restore-taskbar.exe');
   NoteIfLeft(Result, 'programs\bevel-help.exe');
   NoteIfLeft(Result, 'programs\folders.exe');
   NoteIfLeft(Result, 'programs\minefield.exe');
@@ -848,21 +853,25 @@ end;
 
 { Removes the desktop shortcut Name when it is Bevel95's own of this copy, as Bevel95's own Remove
   judges (install.rs: own_links_on): it points at this copy's bevel95.exe (by its path: the file
-  itself is gone), and for an exit shortcut its arguments are exactly --restore. Anything else of that
-  name is left. One that could not be deleted is added to NotRemoved. }
+  itself is gone); an exit shortcut either at this copy's restore-taskbar.exe with no arguments
+  (since 2026-12-06) or at its bevel95.exe with exactly --restore (every earlier install). Anything
+  else of that name is left. One that could not be deleted is added to NotRemoved. }
 procedure RemoveOwnLink(var NotRemoved: String; Name: String; ExitShortcut: Boolean);
 var
   Link, Target, Args: String;
+  ToBar, ToRestore: Boolean;
 begin
   Link := AddBackslash(DesktopFolder) + Name + '.lnk';
   if not ShortcutOf(Link, Target, Args) then
     Exit;
-  if CompareText(Target, ExpandConstant('{app}\bevel95.exe')) <> 0 then
+  ToBar := CompareText(Target, ExpandConstant('{app}\bevel95.exe')) = 0;
+  ToRestore := ExitShortcut and (CompareText(Target, ExpandConstant('{app}\restore-taskbar.exe')) = 0);
+  if not ToBar and not ToRestore then
   begin
     Log('the desktop shortcut "' + Name + '" points elsewhere; it was left');
     Exit;
   end;
-  if ExitShortcut and (Trim(Args) <> '--restore') then
+  if (ToBar and ExitShortcut and (Trim(Args) <> '--restore')) or (ToRestore and (Trim(Args) <> '')) then
   begin
     Log('the desktop shortcut "' + Name + '" does something else; it was left');
     Exit;

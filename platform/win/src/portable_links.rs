@@ -116,12 +116,20 @@ fn target_of(link: &Path) -> Option<PathBuf> {
 }
 
 /// Whether the recorded `link` is still this copy's to change: it exists, and it points at a
-/// `bevel95.exe` that is not the installed copy's (a person who pointed it elsewhere, or a file of
-/// another kind put in its place, keeps theirs).
+/// `bevel95.exe`, or (the exit shortcut since 2026-12-06) a `restore-taskbar.exe`, that is not the
+/// installed copy's (a person who pointed it elsewhere, or a file of another kind put in its place,
+/// keeps theirs). Gives the bar of the copy it points into (the `bevel95.exe` of that folder).
 fn still_ours(link: &Path, installed: &Path) -> Option<PathBuf> {
     let target = target_of(link)?;
-    let named = target.file_name().is_some_and(|n| n.eq_ignore_ascii_case(bevel_core::package::BAR));
-    (named && !crate::install::same_file(&target, installed)).then_some(target)
+    let named = |name: &str| target.file_name().is_some_and(|n| n.eq_ignore_ascii_case(name));
+    let bar = if named(bevel_core::package::BAR) {
+        target
+    } else if named(bevel_core::own_shortcuts::RESTORE_PROGRAM) {
+        target.with_file_name(bevel_core::package::BAR)
+    } else {
+        return None;
+    };
+    (!crate::install::same_file(&bar, installed)).then_some(bar)
 }
 
 /// The installed copy's program (never touched here).
@@ -159,7 +167,9 @@ fn make_beside(folder: &Path, desktop: &Path, exe: &Path, installed: &Path, buil
     let mut done = Vec::new();
     let mut failed = None;
     for (link, (_, arguments, description)) in paths.iter().zip(crate::install::shortcuts_for(build)) {
-        match crate::install::save_shortcut(link, exe, arguments, description, folder) {
+        // (The exit shortcut starts restore-taskbar.exe beside the copy's bar when it is there.)
+        let (target, arguments) = crate::install::shortcut_for(exe, arguments);
+        match crate::install::save_shortcut(link, &target, arguments, description, folder) {
             Ok(()) => done.push(link.clone()),
             Err(what) => failed = Some(what),
         }
@@ -215,15 +225,23 @@ fn follow_beside(folder: &Path, exe: &Path, installed: &Path, build: Option<u32>
     rename_earlier(folder, exe, installed, build);
     let mut fixed = 0;
     for link in recorded(folder) {
-        let Some(target) = still_ours(&link, installed) else { continue };
-        if crate::install::same_file(&target, exe) {
+        let Some(bar) = still_ours(&link, installed) else { continue };
+        if crate::install::same_file(&bar, exe) {
+            // Its own exit shortcut of the earlier form (`bevel95.exe --restore`, made before the copy
+            // had restore-taskbar.exe, which an unzipped update brings) now starts that program.
+            match crate::install::rewrite_old_exit_link(&link, exe, folder) {
+                Ok(true) => log("portable shortcuts: the exit shortcut now starts restore-taskbar.exe"),
+                Ok(false) => {}
+                Err(what) => log(&format!("portable shortcuts: the exit shortcut could not be pointed at restore-taskbar.exe ({what})")),
+            }
             continue;
         }
         let (arguments, description) = shortcut_kind(&link);
+        let (target, arguments) = crate::install::shortcut_for(exe, arguments);
         // Written beside it under a new name, then put in its place (never a half-written link).
         let fresh = link.with_extension("lnk.new");
         let _ = std::fs::remove_file(&fresh);
-        let put = crate::install::save_shortcut(&fresh, exe, arguments, description, folder)
+        let put = crate::install::save_shortcut(&fresh, &target, arguments, description, folder)
             .and_then(|()| std::fs::rename(&fresh, &link).map_err(|e| e.to_string()));
         match put {
             Ok(()) => fixed += 1,
@@ -259,13 +277,13 @@ fn rename_earlier(folder: &Path, exe: &Path, installed: &Path, build: Option<u32
     let mut renamed = 0;
     for k in 0..links.len() {
         let link = links[k].clone();
-        let Some(target) = still_ours(&link, installed) else { continue };
+        let Some(bar) = still_ours(&link, installed) else { continue };
         let stem = link.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
         let (plain, suffix) = match stem.strip_suffix(own::PORTABLE_SUFFIX) {
             Some(plain) => (plain.to_string(), own::PORTABLE_SUFFIX),
             None => (stem.clone(), ""),
         };
-        if !earlier.iter().any(|n| n.eq_ignore_ascii_case(&plain)) || !crate::install::is_exit_link(&link, &target) {
+        if !earlier.iter().any(|n| n.eq_ignore_ascii_case(&plain)) || !crate::install::is_exit_link(&link, &bar) {
             continue;
         }
         let fresh = link.with_file_name(format!("{}{suffix}.lnk", own::exit_name(build)));
@@ -273,7 +291,8 @@ fn rename_earlier(folder: &Path, exe: &Path, installed: &Path, build: Option<u32
             log("portable shortcuts: the exit shortcut's current name is taken; the one of an earlier name stays");
             continue;
         }
-        if let Err(what) = crate::install::save_shortcut(&fresh, exe, own::EXIT_ARGUMENTS, own::EXIT_TEXT, folder) {
+        let (target, arguments) = crate::install::shortcut_for(exe, own::EXIT_ARGUMENTS);
+        if let Err(what) = crate::install::save_shortcut(&fresh, &target, arguments, own::EXIT_TEXT, folder) {
             log(&format!("portable shortcuts: the exit shortcut of the current name could not be made ({what})"));
             continue;
         }

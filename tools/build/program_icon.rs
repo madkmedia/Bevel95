@@ -60,6 +60,7 @@ fn description(program: &str) -> &'static str {
         "paint" => "Bevel95 Paint",
         "notepad" => "Bevel95 Notepad",
         "mail" => "Bevel95 mail reader",
+        "restore-taskbar" => "Bevel95 Restore Windows taskbar",
         _ => panic!("no description for {program}"),
     }
 }
@@ -71,8 +72,13 @@ fn main() {
         return;
     }
     let program = env::var("CARGO_PKG_NAME").unwrap();
+    if program == "restore-taskbar" {
+        build_stamp();
+    }
     let (small, large) = match program.as_str() {
-        "bevel95" => (bevel_icon::icon(16), bevel_icon::icon(32)),
+        // restore-taskbar.exe wears the bar's own silver B: the desktop's exit shortcut points at it
+        // and keeps the picture it always had.
+        "bevel95" | "restore-taskbar" => (bevel_icon::icon(16), bevel_icon::icon(32)),
         "bevel-help" => (WIN95_SMALL_HELP.icon(), WIN95_HELP.icon()),
         "minefield" => (art::icon(Era::Win95, 16), art::icon(Era::Win95, 32)),
         "solitaire" => (solitaire::art::icon(Era::Win95, 16), solitaire::art::icon(Era::Win95, 32)),
@@ -117,6 +123,36 @@ fn main() {
     let path = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("program-icon.res");
     fs::write(&path, res).expect("write executable icon resource");
     println!("cargo:rustc-link-arg-bin={program}={}", path.display());
+}
+
+// Every process started without a window (`platform/winkit/src/quiet.rs`, as winkit's build script).
+#[path = "../../platform/winkit/src/quiet.rs"]
+#[allow(dead_code)]
+mod quiet;
+
+/// The commit and its time for the build stamp of restore-taskbar.exe, the one program without
+/// `bevel-winkit` (whose build script does this for every other program): `BEVEL95_BUILD` and
+/// `BEVEL95_BUILD_TIME`, "unknown" and 0 without git, asked again when the commit changes.
+fn build_stamp() {
+    let dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default());
+    let git = |args: &[&str]| -> Option<String> {
+        let out = quiet::command("git").arg("-C").arg(&dir).args(args).output().ok()?;
+        let text = String::from_utf8(out.stdout).ok()?.trim().to_string();
+        (out.status.success() && !text.is_empty()).then_some(text)
+    };
+    let build = git(&["rev-parse", "--short=7", "HEAD"]).unwrap_or_else(|| "unknown".to_string());
+    println!("cargo:rustc-env=BEVEL95_BUILD={build}");
+    let time = git(&["log", "-1", "--format=%ct"]).filter(|t| t.bytes().all(|b| b.is_ascii_digit()));
+    println!("cargo:rustc-env=BEVEL95_BUILD_TIME={}", time.unwrap_or_else(|| "0".to_string()));
+    if let Some(git_dir) = git(&["rev-parse", "--absolute-git-dir"]) {
+        let git_dir = PathBuf::from(git_dir);
+        for file in ["HEAD", "index"] {
+            println!("cargo:rerun-if-changed={}", git_dir.join(file).display());
+        }
+        if let Some(head) = git(&["symbolic-ref", "-q", "HEAD"]) {
+            println!("cargo:rerun-if-changed={}", git_dir.join(head).display());
+        }
+    }
 }
 
 /// The VS_VERSIONINFO block: the fixed numbers, then the strings in US English, Unicode.

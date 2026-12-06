@@ -1,0 +1,36 @@
+[package]
+name = "restore-taskbar"
+build = "../../tools/build/program_icon.rs"
+description = "Brings Windows' own taskbar back; needs no other file of Bevel95's"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[test]]
+name = "program_icon"
+path = "../../platform/tests/program_icon.rs"
+
+[build-dependencies]
+bevel-core = { path = "../../core" }
+
+# No bevel-winkit on purpose: this program must run with no other file of Bevel95's beside it (no
+# art file, no settings.txt, no window host). It shares only the core's reading and deciding of the
+# taskbar record (`bevel_core::taskbar_record`), which needs nothing at run time.
+[dependencies]
+bevel-core = { path = "../../core" }
+# Raw Win32 bindings, the same pinned version as the bar's.
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    # CreateMutexW's and CreateProcessW's SECURITY_ATTRIBUTES.
+    "Win32_Security",
+    # GetSystemDirectoryW: Windows' own explorer.exe.
+    "Win32_System_SystemInformation",
+    # The locks, starting bevel95.exe --restore and waiting for it, a process's file name.
+    "Win32_System_Threading",
+    # A sharp message box on a screen above 100 %.
+    "Win32_UI_HiDpi",
+    # SHAppBarMessage (ABM_GETSTATE, ABM_SETSTATE).
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

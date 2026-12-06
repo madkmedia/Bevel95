@@ -195,6 +195,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "restore-taskbar"
+version = "0.1.13"
+dependencies = [
+ "bevel-core",
+ "windows-sys",
+]
+
+[[package]]
 name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
