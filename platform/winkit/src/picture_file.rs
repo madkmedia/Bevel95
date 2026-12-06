@@ -755,8 +755,9 @@ pub mod tests {
         }
     }
 
-    /// About 20 pictures read and let go: the process's handles and GDI objects come back. Run
-    /// in a process of its own (other tests beside it open handles of their own).
+    /// 80 pictures read and let go in two batches: the process's handles and GDI objects do not
+    /// grow with the readings (the rule is in the test below). Run in a process of its own (other
+    /// tests beside it open handles of their own).
     #[test]
     fn reading_leaves_nothing_behind() {
         let me = std::env::current_exe().unwrap();
@@ -775,7 +776,12 @@ pub mod tests {
         let path = scratch("leak.png");
         save(&path, w, h, &test_pixels(w, h), "image/png");
         let bytes = std::fs::read(&path).unwrap();
-        let _ = read_bytes(&bytes);
+        // A warm-up of both ways measured below (from bytes, from the file): GDI+ starts, its
+        // codec and the file system's machinery load once.
+        for _ in 0..3 {
+            assert!(read_bytes(&bytes).is_ok());
+            assert!(read_file(&path).is_ok());
+        }
         let handles = || {
             let mut n = 0u32;
             // SAFETY: a plain query about this process.
@@ -789,8 +795,19 @@ pub mod tests {
         // GDI+'s own background thread (started by the first reading above) makes or lets go of a
         // few objects of its own when it gets to run: under a loaded PC that was after the first
         // count (seen: 5 against 3 in full runs). So the count is taken once it has stood still,
-        // and the readings go in three rounds: a leak of one object a reading grows every round by
-        // 40; Windows' own once-only objects can move one round by a few.
+        // and the readings go in two equal batches of 40 (20 from bytes, 20 from the file): a leak
+        // of one object a reading grows each batch by 40; Windows' own once-only objects can move
+        // one batch by a few.
+        //
+        // Handles are judged the same way. Measured on this PC (2026-12-06): after one warm-up,
+        // 480 readings left the handle count exactly where it was. But Windows starts and ends
+        // threads of its own in the process (a thread pool's workers, GDI+'s background thread)
+        // when it likes, and each brings a few handles: GitHub's machine once saw 5 more during
+        // the readings, with no change in the code. Such growth comes once and does not follow
+        // the readings; a leak does. So the test fails when the second batch alone grew by one
+        // handle a pass or more, or when the whole grew beyond 8 (more than one such thread
+        // explains) and the second batch grew as well; a single start of Windows' own anywhere
+        // passes.
         let settled = || {
             let started = std::time::Instant::now();
             let mut last = gdi();
@@ -803,20 +820,24 @@ pub mod tests {
             }
             last
         };
-        let (h0, g0) = (handles(), settled());
+        const PASSES: u32 = 20;
+        let g0 = settled();
         let mut counts = vec![g0];
-        for _ in 0..3 {
-            for _ in 0..20 {
+        let mut held = vec![handles()];
+        for _ in 0..2 {
+            for _ in 0..PASSES {
                 assert!(read_bytes(&bytes).is_ok());
                 assert!(read_file(&path).is_ok());
             }
             counts.push(gdi());
+            held.push(handles());
         }
-        let h1 = handles();
-        // A little room for Windows' own (a thread pool's), far less than one a reading.
-        assert!(h1 <= h0 + 4, "handles {h0} -> {h1}");
+        let (h0, ha, hb) = (held[0], held[1], held[2]);
+        let second = hb.saturating_sub(ha);
+        let whole = hb.saturating_sub(h0);
+        assert!(second < PASSES && !(whole > 8 && second > 0), "handles batch by batch: {held:?}");
         let moved: u32 = counts.windows(2).map(|w| w[0].abs_diff(w[1])).sum();
-        assert!(moved <= 4 && counts.windows(2).filter(|w| w[0] != w[1]).count() <= 1, "GDI objects round by round: {counts:?}");
-        println!("handles {h0} -> {h1}, GDI objects round by round {counts:?}");
+        assert!(moved <= 4 && counts.windows(2).filter(|w| w[0] != w[1]).count() <= 1, "GDI objects batch by batch: {counts:?}");
+        println!("handles batch by batch {held:?}, GDI objects batch by batch {counts:?}");
     }
 }
