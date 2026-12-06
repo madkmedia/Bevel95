@@ -22,7 +22,7 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{LazyLock, Mutex, OnceLock};
 
-use bevel_core::window_icons::is_control_panel_place;
+use bevel_core::window_icons::{ShellPlace, is_control_panel_place};
 use bevel_winkit::com::{method, release};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::Com::{
@@ -30,7 +30,7 @@ use windows_sys::Win32::System::Com::{
 };
 use windows_sys::Win32::System::Variant::{VARIANT, VT_I4};
 use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
-use windows_sys::Win32::UI::Shell::{SHGetNameFromIDList, SIGDN_DESKTOPABSOLUTEPARSING, ShellWindows};
+use windows_sys::Win32::UI::Shell::{SHGetNameFromIDList, SIGDN, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY, ShellWindows};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GA_ROOT, GetAncestor, GetWindowTextLengthW, GetWindowTextW, PostMessageW,
 };
@@ -41,11 +41,17 @@ use crate::util::wide;
 
 /// What the thread last read about one of Explorer's top-level windows: the title it had just
 /// before its place was read (so a later navigation, which changes the title, asks again), and
-/// whether that place was the Control Panel or one of its pages.
+/// that place as its shell view gave it (None: not read).
 #[derive(Clone)]
 struct Answer {
     title: String,
-    control_panel: bool,
+    place: Option<ShellPlace>,
+}
+
+impl Answer {
+    fn control_panel(&self) -> bool {
+        self.place.as_ref().is_some_and(|p| is_control_panel_place(&p.parsing))
+    }
 }
 
 #[derive(Default)]
@@ -59,16 +65,22 @@ struct State {
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::default()));
 static READER: OnceLock<Mutex<Sender<()>>> = OnceLock::new();
 
-/// Whether File Explorer's window `hwnd` (class `CabinetWClass`), whose title is now `title`, shows
-/// the Control Panel or one of its pages: the last answer read (false before the first), and a new
-/// read asked for when the title is not the one the answer was read with. Never waits.
-pub fn control_panel(hwnd: HWND, title: &str) -> bool {
-    let Ok(mut state) = STATE.lock() else { return false };
+/// The place File Explorer's window `hwnd` (class `CabinetWClass`), whose title is now `title`,
+/// shows, as its shell view gave it (`window_icons::classify` and `classic_title` decide by it, in
+/// any language): the last answer read, when it was read with this very title. Otherwise a new read
+/// is asked for, and meanwhile None (the title is the fallback), except that a window last read at
+/// the Control Panel keeps that answer until the new one comes (a page opened from another stays on
+/// Control Panel's button, as before 2026-12-06). Never waits.
+pub fn place_of(hwnd: HWND, title: &str) -> Option<ShellPlace> {
+    let Ok(mut state) = STATE.lock() else { return None };
     let known = state.known.get(&(hwnd as usize)).cloned();
-    if known.as_ref().is_none_or(|a| a.title != title) {
-        ask(&mut state);
+    match known {
+        Some(a) if a.title == title => a.place,
+        other => {
+            ask(&mut state);
+            other.and_then(|a| a.place).filter(|p| is_control_panel_place(&p.parsing))
+        }
     }
-    known.is_some_and(|a| a.control_panel)
 }
 
 /// Starts a read on the thread, or marks one more after the running one.
@@ -109,11 +121,11 @@ fn reader(requests: Receiver<()>) {
             let changed = {
                 let Ok(mut state) = STATE.lock() else { return };
                 // Only an answer that changed matters: a window not known yet counts as a folder.
-                let was = |h: &usize| state.known.get(h).is_some_and(|k| k.control_panel);
-                let changed = read.iter().any(|(h, a)| was(h) != a.control_panel);
+                let was = |h: &usize| state.known.get(h).and_then(|k| k.place.clone());
+                let changed = read.iter().any(|(h, a)| was(h) != a.place);
                 state.known = read;
                 if !logged {
-                    let control = state.known.values().filter(|a| a.control_panel).count();
+                    let control = state.known.values().filter(|a| a.control_panel()).count();
                     log(&format!("explorer places: first read, {} windows, {control} of them Control Panel's", state.known.len()));
                     logged = true;
                 }
@@ -167,11 +179,11 @@ fn read_all() -> HashMap<usize, Answer> {
             break;
         }
         // The title first: a navigation after it changes the title, so the bar asks again.
-        read.insert(hwnd as usize, Answer { title: title_of(hwnd), control_panel: false });
+        read.insert(hwnd as usize, Answer { title: title_of(hwnd), place: None });
     }
     for (top, place) in shown_places() {
         if let Some(answer) = read.get_mut(&top) {
-            answer.control_panel = is_control_panel_place(&place);
+            answer.place = Some(place);
         }
     }
     read
@@ -210,7 +222,7 @@ const GET_CUR_FOLDER: usize = 5;
 /// The place each shown shell view of Explorer's windows is at: (its top-level window, the
 /// place's desktop-absolute parsing name). With Windows 11's tabs a window has a view per tab;
 /// only the tab in front counts (its title is the window's).
-fn shown_places() -> Vec<(usize, String)> {
+fn shown_places() -> Vec<(usize, ShellPlace)> {
     let mut found = Vec::new();
     let mut windows: *mut c_void = null_mut();
     // SAFETY: CoCreateInstance with valid GUIDs; every method through the interfaces' documented
@@ -245,7 +257,7 @@ fn shown_places() -> Vec<(usize, String)> {
 
 /// # Safety
 /// `item` is a live reference to one of `IShellWindows`' items.
-unsafe fn view_place(item: *mut c_void) -> Option<(usize, String)> {
+unsafe fn view_place(item: *mut c_void) -> Option<(usize, ShellPlace)> {
     // SAFETY: as in `shown_places`.
     unsafe {
         let mut provider: *mut c_void = null_mut();
@@ -299,16 +311,16 @@ static WAYS: Mutex<(usize, usize, usize, usize, usize)> = Mutex::new((0, 0, 0, 0
 ///
 /// # Safety
 /// `item` is a live reference to one of `IShellWindows`' items.
-unsafe fn location_of(item: *mut c_void) -> Option<String> {
+unsafe fn location_of(item: *mut c_void) -> Option<ShellPlace> {
     // SAFETY: as in `shown_places`; the item list is freed.
     unsafe {
         let mut list: *mut ITEMIDLIST = null_mut();
         if windows_sys::Win32::UI::Shell::SHGetIDListFromObject(item, &mut list) < 0 || list.is_null() {
             return None;
         }
-        let name = parsing_name(list);
+        let place = place_of_list(list);
         CoTaskMemFree(list as *const c_void);
-        name
+        place
     }
 }
 
@@ -326,7 +338,7 @@ fn in_front(top: HWND, view: HWND) -> bool {
 
 /// # Safety
 /// `browser` is a live `IShellBrowser`.
-unsafe fn browser_place(browser: *mut c_void) -> Option<String> {
+unsafe fn browser_place(browser: *mut c_void) -> Option<ShellPlace> {
     // SAFETY: as in `shown_places`.
     unsafe {
         let mut view: *mut c_void = null_mut();
@@ -344,7 +356,7 @@ unsafe fn browser_place(browser: *mut c_void) -> Option<String> {
                 let mut list: *mut ITEMIDLIST = null_mut();
                 let hr = method::<GetCurFolder>(persist, GET_CUR_FOLDER)(persist, &mut list);
                 if hr >= 0 && !list.is_null() {
-                    found = parsing_name(list);
+                    found = place_of_list(list);
                     CoTaskMemFree(list as *const c_void);
                 }
                 release(persist);
@@ -356,13 +368,26 @@ unsafe fn browser_place(browser: *mut c_void) -> Option<String> {
     }
 }
 
+/// A place's parsing name and the name Explorer shows for it (none when the parsing name cannot be had).
+///
 /// # Safety
 /// `list` is a live absolute item list.
-unsafe fn parsing_name(list: *const ITEMIDLIST) -> Option<String> {
+unsafe fn place_of_list(list: *const ITEMIDLIST) -> Option<ShellPlace> {
+    // SAFETY: as the caller promises.
+    unsafe {
+        let parsing = name_of(list, SIGDN_DESKTOPABSOLUTEPARSING)?;
+        let display = name_of(list, SIGDN_NORMALDISPLAY).unwrap_or_default();
+        Some(ShellPlace { parsing, display })
+    }
+}
+
+/// # Safety
+/// `list` is a live absolute item list.
+unsafe fn name_of(list: *const ITEMIDLIST, kind: SIGDN) -> Option<String> {
     let mut text: windows_sys::core::PWSTR = null_mut();
     // SAFETY: a valid item list and out-pointer; the name is freed with the COM allocator.
     unsafe {
-        if SHGetNameFromIDList(list, SIGDN_DESKTOPABSOLUTEPARSING, &mut text) != 0 || text.is_null() {
+        if SHGetNameFromIDList(list, kind, &mut text) != 0 || text.is_null() {
             return None;
         }
         let len = (0..).take_while(|&i| *text.add(i) != 0).count();
@@ -374,6 +399,39 @@ unsafe fn parsing_name(list: *const ITEMIDLIST) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    /// On this PC (ignored): for the test's own Explorer windows only (their handles in
+    /// `BEVEL95_OWN_WINDOWS`, separated by commas), the kind and the button text the title alone
+    /// gives (the way before 2026-12-06, the Control Panel by the view) beside what the view gives
+    /// now. Prints counts per kind and how many texts are equal, never a title.
+    #[test]
+    #[ignore = "reads the test's own Explorer windows on the PC it runs on (counts only)"]
+    fn the_views_place_classifies_as_the_title_did_in_english() {
+        use bevel_core::window_icons::{Places, classic_title, classify};
+        let own: Vec<usize> = std::env::var("BEVEL95_OWN_WINDOWS").unwrap_or_default().split(',').filter_map(|s| s.trim().parse().ok()).collect();
+        assert!(!own.is_empty(), "BEVEL95_OWN_WINDOWS names the test's windows");
+        // SAFETY: plain call (as the reader does it).
+        unsafe { super::CoInitializeEx(std::ptr::null(), super::COINIT_APARTMENTTHREADED as u32) };
+        let all = super::read_all();
+        let places: &Places = crate::window_list::places_for_tests();
+        let (mut before, mut after) = (std::collections::BTreeMap::new(), std::collections::BTreeMap::new());
+        let (mut same_text, mut read) = (0, 0);
+        for h in &own {
+            let Some(a) = all.get(h) else { continue };
+            read += usize::from(a.place.is_some());
+            let cp = a.place.clone().filter(|p| super::is_control_panel_place(&p.parsing));
+            let old = classify("explorer.exe", "CabinetWClass", &a.title, places, cp.as_ref());
+            let new = classify("explorer.exe", "CabinetWClass", &a.title, places, a.place.as_ref());
+            *before.entry(format!("{old:?}")).or_insert(0) += 1;
+            *after.entry(format!("{new:?}")).or_insert(0) += 1;
+            if classic_title("explorer.exe", "CabinetWClass", &a.title, places, cp.as_ref()) == classic_title("explorer.exe", "CabinetWClass", &a.title, places, a.place.as_ref()) {
+                same_text += 1;
+            }
+        }
+        println!("own windows {}, places read {read}; by the title: {before:?}; by the view: {after:?}; equal button texts {same_text}", own.len());
+        assert_eq!(before, after);
+        assert_eq!(same_text, own.len());
+    }
+
     /// On this PC (ignored: it reads the person's open Explorer windows, counts only): every view
     /// in front gives a place, and the Control Panel's are told apart.
     #[test]
@@ -385,7 +443,7 @@ mod tests {
         let views = super::shown_places();
         let (by_view, by_location, none, no_browser, behind) = *super::WAYS.lock().unwrap();
         let all = super::read_all();
-        let control = all.values().filter(|a| a.control_panel).count();
+        let control = all.values().filter(|a| a.control_panel()).count();
         let tops: std::collections::HashSet<usize> = views.iter().map(|(t, _)| *t).collect();
         // What kind the windows without a view are (no title is read): shown, minimized, cloaked
         // (Windows keeps Explorer windows ready, out of sight).

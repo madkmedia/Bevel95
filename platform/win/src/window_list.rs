@@ -255,11 +255,14 @@ pub fn window_info(hwnd: HWND, programs: &mut Programs) -> WindowInfo {
     let program = programs.of(hwnd);
     let exe = Path::new(&program.path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
     let (class, raw_title) = (class_name(hwnd), title(hwnd));
-    // Asked of the window's shell view, off this thread (`explorer_place`), never of its title.
-    let control_panel =
-        exe.eq_ignore_ascii_case("explorer.exe") && class == "CabinetWClass" && crate::explorer_place::control_panel(hwnd, &raw_title);
-    let classic = window_icons::classify(&exe, &class, &raw_title, places(), control_panel);
-    let title = window_icons::classic_title(&exe, &class, &raw_title, places(), control_panel);
+    // The place File Explorer's window shows, asked of its shell view off this thread
+    // (`explorer_place`); the kind and the name come from it in any language, the title only until
+    // it is read.
+    let place = (exe.eq_ignore_ascii_case("explorer.exe") && class == "CabinetWClass")
+        .then(|| crate::explorer_place::place_of(hwnd, &raw_title))
+        .flatten();
+    let classic = window_icons::classify(&exe, &class, &raw_title, places(), place.as_ref());
+    let title = window_icons::classic_title(&exe, &class, &raw_title, places(), place.as_ref());
     let (group, app_name) = if exe.eq_ignore_ascii_case("ApplicationFrameHost.exe") {
         // Modern apps (Settings, Calculator, ...) all run inside this one helper program;
         // tell them apart by title rather than lumping them together.
@@ -299,6 +302,12 @@ fn places() -> &'static Places {
         ));
         places
     })
+}
+
+/// `places` for the ignored tests of `explorer_place`.
+#[cfg(test)]
+pub(crate) fn places_for_tests() -> &'static Places {
+    places()
 }
 
 /// The name Explorer shows for a file or folder.
