@@ -72,13 +72,24 @@ impl Drop for Open {
     }
 }
 
-/// The program file of the copy's companion `file` in `dir`.
-fn program_in(dir: &Path, file: &str) -> PathBuf {
-    dir.join("programs").join(file)
+/// restore-taskbar.exe's plain name among the open programs (as in the copy check's message).
+pub(crate) const RESTORE_NAME: &str = "Restore Windows taskbar";
+
+/// The copy's programs whose files Setup and the installer replace while they may run: the
+/// companions, then restore-taskbar.exe beside the bar (the review of 2026-12-06, finding 2: an
+/// update met it in use, its message box open), as (plain name, file).
+pub(crate) fn programs_of_a_copy() -> Vec<(&'static str, &'static str)> {
+    crate::start_menu::companions().chain([(RESTORE_NAME, bevel_core::own_shortcuts::RESTORE_PROGRAM)]).collect()
 }
 
-/// The copy's programs (`dir\programs\<file>`, by each process's full program path) running now,
-/// in the companions' order. Setup's own process is left out.
+/// The program file of the copy's program `file` in `dir`: a companion in `programs\`,
+/// restore-taskbar.exe beside the bar.
+fn program_in(dir: &Path, file: &str) -> PathBuf {
+    if file.eq_ignore_ascii_case(bevel_core::own_shortcuts::RESTORE_PROGRAM) { dir.join(file) } else { dir.join("programs").join(file) }
+}
+
+/// The copy's programs (`dir\programs\<file>`, and `dir\restore-taskbar.exe`, by each process's full
+/// program path) running now, in `programs_of_a_copy`'s order. Setup's own process is left out.
 pub(crate) fn open_programs(dir: &Path) -> Vec<Open> {
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -87,7 +98,7 @@ pub(crate) fn open_programs(dir: &Path) -> Vec<Open> {
         OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
         QueryFullProcessImageNameW,
     };
-    let companions: Vec<(&'static str, &'static str)> = crate::start_menu::companions().collect();
+    let companions = programs_of_a_copy();
     let me = std::process::id();
     let mut found = Vec::new();
     // SAFETY: a process snapshot walked with a correctly sized entry and closed after use; each
@@ -420,7 +431,7 @@ fn wait_for_close(open: &[Open]) -> Vec<usize> {
     if let Some(seam) = &kept_open {
         log(&format!("setup: test mode: {seam} is left unasked (it stands for a program that does not close)"));
     }
-    let files: Vec<(&'static str, &'static str)> = crate::start_menu::companions().collect();
+    let files = programs_of_a_copy();
     let file_of = |p: &Open| files.iter().find(|(n, _)| *n == p.name).map_or("", |(_, f)| *f);
     let mut asked = HashSet::new();
     let started = Instant::now();
@@ -535,6 +546,37 @@ mod tests {
         let _ = theirs.kill();
         let _ = theirs.wait();
         drop(found);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// restore-taskbar.exe beside the copy's bar is one of its open programs (the review of
+    /// 2026-12-06, finding 2); one of that name in programs\ or in another copy is not.
+    #[test]
+    fn restore_taskbar_beside_the_bar_is_an_open_program() {
+        let base = std::env::temp_dir().join(format!("bevel95-setup-close-restore-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (copy, other) = (base.join("copy"), base.join("other"));
+        let file = bevel_core::own_shortcuts::RESTORE_PROGRAM;
+        for place in [copy.clone(), copy.join("programs"), other.clone()] {
+            std::fs::create_dir_all(&place).unwrap();
+            std::fs::copy(bevel_winkit::shell::system_program("PING.EXE"), place.join(file)).unwrap();
+        }
+        let start = |exe: PathBuf| bevel_winkit::quiet::command(exe).args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let mut decoys = [start(copy.join("programs").join(file)), start(other.join(file))];
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(open_programs(&copy).is_empty(), "not the copy's");
+        let mut ours = start(copy.join(file));
+        std::thread::sleep(Duration::from_millis(300));
+        let found = open_programs(&copy);
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].name, found[0].pid), (RESTORE_NAME, ours.id()));
+        drop(found);
+        let _ = ours.kill();
+        let _ = ours.wait();
+        for d in &mut decoys {
+            let _ = d.kill();
+            let _ = d.wait();
+        }
         std::fs::remove_dir_all(&base).unwrap();
     }
 

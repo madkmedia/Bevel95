@@ -1000,6 +1000,23 @@ fn another_user_than_the_shells() -> bool {
     refused_for(shell_user())
 }
 
+/// How long a silent install gives a running restore-taskbar.exe of the copy to end by itself (its
+/// own work is bounded at about 45 s; it usually takes a second or two).
+const RESTORE_PROGRAM_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Waits at most `limit` for the copy's running restore-taskbar.exe (if any) to end by itself.
+fn wait_for_restore_program(dir: &Path, limit: std::time::Duration) {
+    let started = std::time::Instant::now();
+    let restore = |o: &crate::setup_close::Open| o.name == crate::setup_close::RESTORE_NAME;
+    while crate::setup_close::open_programs(dir).iter().any(restore) {
+        if started.elapsed() >= limit {
+            log("setup: restore-taskbar.exe is still open; its file is left as it is");
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
 /// `prepare_install` for the folder the installer named (`target`), which must be the installed
 /// folder Bevel95 knows (`dir`: `log::installed_dir`, %LOCALAPPDATA%\Bevel95); any other is refused.
 fn prepare_in(target: &Path, dir: &Path, silent: bool, said: &mut PrepareAnswer) -> u32 {
@@ -1024,6 +1041,9 @@ fn prepare_in(target: &Path, dir: &Path, silent: bool, said: &mut PrepareAnswer)
     // a second question (`setup_close`). Cancel changes nothing. A silent install asks nothing and
     // leaves them open: their files are left as they are and they keep their old version.
     let closed = if silent {
+        // restore-taskbar.exe ends by itself within seconds unless its message box is open: given that
+        // long before it is counted as left open (its file then kept, as any open program's).
+        wait_for_restore_program(&dir, RESTORE_PROGRAM_WAIT);
         // (Bevel95's own programs' plain names.)
         let names: Vec<&'static str> = crate::setup_close::open_programs(&dir).iter().map(|o| o.name).collect();
         if !names.is_empty() {
@@ -1066,9 +1086,10 @@ fn prepare_in(target: &Path, dir: &Path, silent: bool, said: &mut PrepareAnswer)
         said.say(&after_closing(&format!("{NAME} could not set its pictures (bevel95.dat) aside in\n{}\n({e}).\n\nNothing was changed.", dir.display()), closed));
         return PREPARE_CANNOT;
     }
-    // What is still open now keeps its file and its old version.
+    // What is still open now keeps its file and its old version (restore-taskbar.exe too: the
+    // installer never meets one of these files in use).
     let left: Vec<&'static str> = crate::setup_close::open_programs(&dir).iter().map(|o| o.name).collect();
-    for (name, file) in start_menu::companions() {
+    for (name, file) in crate::setup_close::programs_of_a_copy() {
         if left.contains(&name) {
             said.left(file);
         }
@@ -1162,7 +1183,9 @@ pub fn finish_install(args: &[String]) -> u32 {
     // Programs left open by the person, or whose file the installer could not replace, keep their
     // old version and their old art file (each finds it by its own fingerprint); when there is none,
     // every old art file goes.
-    let mut left: Vec<&'static str> = crate::setup_close::open_programs(&dir).iter().map(|o| o.name).collect();
+    // (restore-taskbar.exe reads no art file: one left open keeps none.)
+    let mut left: Vec<&'static str> =
+        crate::setup_close::open_programs(&dir).iter().map(|o| o.name).filter(|&n| n != crate::setup_close::RESTORE_NAME).collect();
     for name in programs_of_another_art(&dir) {
         if !left.contains(&name) {
             left.push(name);
@@ -4708,8 +4731,10 @@ mod tests {
         // the new bar, in a trial): what was put in place stays a pair that fits.
         assert_eq!(files[0], r#"Source: "bevel95.dat"; DestDir: "{app}"; Flags: ignoreversion uninsneveruninstall; BeforeInstall: WaitForFile('bevel95.dat')"#);
         assert_eq!(files[1], r#"Source: "bevel95.exe"; DestDir: "{app}"; Flags: ignoreversion uninsneveruninstall; BeforeInstall: WaitForFile('bevel95.exe')"#);
-        // The way back without bevel95.exe (2026-12-06), beside it in the folder.
-        assert_eq!(files[2], r#"Source: "restore-taskbar.exe"; DestDir: "{app}"; Flags: ignoreversion uninsneveruninstall; BeforeInstall: WaitForFile('restore-taskbar.exe')"#);
+        // The way back without bevel95.exe (2026-12-06), beside it in the folder; left as it is while
+        // it is open, like a companion (the review of 2026-12-06, finding 2).
+        assert_eq!(files[2], r#"Source: "restore-taskbar.exe"; DestDir: "{app}"; Flags: ignoreversion uninsneveruninstall; Check: NotLeftOpen('restore-taskbar.exe'); BeforeInstall: WaitForFile('restore-taskbar.exe')"#);
+        assert!(crate::setup_close::programs_of_a_copy().contains(&(crate::setup_close::RESTORE_NAME, "restore-taskbar.exe")), "among the open programs");
         assert_eq!(bevel_core::own_shortcuts::RESTORE_PROGRAM, "restore-taskbar.exe");
         for (_, file) in start_menu::companions() {
             let line = format!(

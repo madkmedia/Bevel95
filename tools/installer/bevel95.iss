@@ -101,8 +101,9 @@ SolidCompression=yes
 Source: "bevel95.dat"; DestDir: "{app}"; Flags: ignoreversion uninsneveruninstall; BeforeInstall: WaitForFile('bevel95.dat')
 Source: "bevel95.exe"; DestDir: "{app}"; Flags: ignoreversion uninsneveruninstall; BeforeInstall: WaitForFile('bevel95.exe')
 ; The way back to Windows' taskbar that needs no other file of Bevel95's: the desktop's exit shortcut
-; starts it (decisions.md, "A way back without bevel95.exe").
-Source: "restore-taskbar.exe"; DestDir: "{app}"; Flags: ignoreversion uninsneveruninstall; BeforeInstall: WaitForFile('restore-taskbar.exe')
+; starts it. Open (its message box up), it is among the open programs of --prepare-install and, left
+; open, keeps its old file like them: the installer never meets it in use.
+Source: "restore-taskbar.exe"; DestDir: "{app}"; Flags: ignoreversion uninsneveruninstall; Check: NotLeftOpen('restore-taskbar.exe'); BeforeInstall: WaitForFile('restore-taskbar.exe')
 ; A program the person left open keeps its old file (and its old version, which still opens).
 Source: "bevel-help.exe"; DestDir: "{app}\programs"; Flags: ignoreversion uninsneveruninstall; Check: NotLeftOpen('bevel-help.exe'); BeforeInstall: WaitForFile('programs\bevel-help.exe')
 Source: "folders.exe"; DestDir: "{app}\programs"; Flags: ignoreversion uninsneveruninstall; Check: NotLeftOpen('folders.exe'); BeforeInstall: WaitForFile('programs\folders.exe')
