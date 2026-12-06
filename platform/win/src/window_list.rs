@@ -473,7 +473,7 @@ pub fn read_default_program_icon(size: i32) -> Option<Icon> {
 }
 
 /// Picture `index` of the system's image list `list_kind` (`native` square), `None` when only its
-/// top-left `smaller` square holds anything (a smaller picture in the corner).
+/// top-left fallback square holds anything (a smaller picture in the corner, possibly DPI-scaled).
 fn list_picture(index: i32, list_kind: u32, native: i32, smaller: i32) -> Option<Icon> {
     use windows_sys::Win32::UI::Controls::{HIMAGELIST, ILD_TRANSPARENT, ImageList_GetIcon};
     use windows_sys::Win32::UI::Shell::SHGetImageList;
@@ -496,12 +496,23 @@ fn list_picture(index: i32, list_kind: u32, native: i32, smaller: i32) -> Option
         DestroyIcon(handle);
         pixels?
     };
-    // A smaller picture in the square's corner: nothing outside its top-left `smaller` square.
-    let outside_corner = (0..native).flat_map(|y| (0..native).map(move |x| (x, y))).filter(|&(x, y)| x >= smaller || y >= smaller);
-    if outside_corner.clone().all(|(x, y)| icon.pixels[(y * native + x) as usize] >> 24 == 0) {
+    if is_padded_small_icon(&icon, smaller) {
         return None;
     }
     Some(icon)
+}
+
+fn is_padded_small_icon(icon: &Icon, smaller: i32) -> bool {
+    // Issue 25: Bambu Studio's shortcut at 125% desktop DPI supplied 60x60 artwork in the
+    // top-left corner of the 256x256 jumbo canvas, not a true large picture. The old 48px
+    // cutoff accepted it and reduced its visible artwork to about 10x10 at a 40px final size.
+    // PROVISIONAL heuristic: detect DPI-scaled fallbacks up to half the jumbo canvas. Keep
+    // the existing cutoff for smaller lists, and keep large or intentionally centred artwork.
+    let corner = if icon.width >= 128 { smaller.max(icon.width / 2) } else { smaller };
+    (0..icon.height)
+        .flat_map(|y| (0..icon.width).map(move |x| (x, y)))
+        .filter(|&(x, y)| x >= corner || y >= corner)
+        .all(|(x, y)| icon.pixels[(y * icon.width + x) as usize] >> 24 == 0)
 }
 
 /// A window's own large picture at its own size (32×32 mostly; larger where the program gives
@@ -784,6 +795,47 @@ pub fn log_all() {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::window_kind;
+
+    fn test_icon(side: i32, artwork: bevel_core::fb::Rect) -> bevel_core::fb::Icon {
+        let mut icon = bevel_core::fb::Icon { width: side, height: side, pixels: vec![0; (side * side) as usize] };
+        for y in artwork.y..artwork.bottom() {
+            for x in artwork.x..artwork.right() {
+                icon.pixels[(y * side + x) as usize] = 0xFFFFFFFF;
+            }
+        }
+        icon
+    }
+
+    #[test]
+    fn dpi_scaled_fallbacks_are_not_jumbo_artwork() {
+        use bevel_core::fb::Rect;
+        for side in [16, 32, 48, 60, 72, 96, 128] {
+            let icon = test_icon(256, Rect::new(0, 0, side, side));
+            assert!(super::is_padded_small_icon(&icon, 48), "{side}px fallback on a 256px canvas");
+        }
+    }
+
+    #[test]
+    fn large_and_centred_jumbo_artwork_is_kept() {
+        use bevel_core::fb::Rect;
+        for artwork in [Rect::new(0, 0, 256, 256), Rect::new(98, 98, 60, 60)] {
+            assert!(!super::is_padded_small_icon(&test_icon(256, artwork), 48));
+        }
+        // Even a faint pixel outside the fallback corner is real artwork, on either axis.
+        for (x, y) in [(128, 0), (0, 128)] {
+            let mut icon = test_icon(256, Rect::new(0, 0, 60, 60));
+            icon.pixels[(y * 256 + x) as usize] = 0x01000000;
+            assert!(!super::is_padded_small_icon(&icon, 48));
+        }
+    }
+
+    #[test]
+    fn the_extra_large_list_keeps_its_existing_fallback_cutoff() {
+        use bevel_core::fb::Rect;
+        assert!(super::is_padded_small_icon(&test_icon(48, Rect::new(0, 0, 32, 32)), 32));
+        assert!(!super::is_padded_small_icon(&test_icon(48, Rect::new(0, 0, 48, 48)), 32));
+        assert!(!super::is_padded_small_icon(&test_icon(48, Rect::new(8, 8, 32, 32)), 32));
+    }
 
     /// The owner, 2026-11-25: a program's true picture at each final size (Notepad has one up
     /// to 256), its soft edges and see-through corners kept; a file that is not there has none.

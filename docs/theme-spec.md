@@ -2257,6 +2257,20 @@ base units, page origin 14, 58; where the capture differs from the formula the c
 | Change Icon..., Restore Default | 168 and 264, y 256, 90 x 24 | grayed in Bevel95 |
 | "Desktop cleanup" group | lines at y 301 and 393 | its sentence ink from 318, its box at 340, Clean Desktop Now 224, 361, 120 x 25 |
 | OK, Cancel | 212 and 293 at y 422, 75 x 23 | no Apply |
+## XP's and 7's program pictures: jumbo fallback (2026-12-06, GitHub issue 25)
+
+A Windows shell probe of Bambu Studio's shortcut at 125% desktop DPI returned a 256x256
+jumbo image with only 60x60 artwork in its top-left corner. Shrinking the full canvas to
+40x40 made that artwork approximately 10x10. The extra-large list returned a filled 48x48
+picture, which shrank correctly to 40x40. These measurements came from `SHGetFileInfoW`
+and `SHGetImageList` on the current Windows host, not an XP reference capture.
+
+`window_list::list_picture` rejects such corner fallbacks and tries the existing smaller
+source. PROVISIONAL detection rule: on a jumbo canvas, all nontransparent pixels within
+the top-left half are treated as a scaled fallback (including 60, 72, 96 and 128px cases).
+Large artwork and centred padding are retained. The 48px list keeps its existing 32px
+corner cutoff. The rule does not crop or enlarge an icon's contents.
+
 ## XP's and 7's notification pictures (2026-12-03)
 
 From the owner's own XP SP3 and 7 SP1 files (their 32-bit images, straight alpha; decisions.md, "XP's and
