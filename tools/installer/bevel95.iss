@@ -7,12 +7,16 @@
 ;     its exit code decides whether the install goes on;
 ;   - after every file is in place, the installed bevel95.exe runs `--finish-install`: the desktop
 ;     shortcuts, the installed-apps entry (Bevel95's own, `...\Uninstall\Bevel95`, whose Uninstall
-;     runs `bevel95.exe --uninstall`), and the bar started again through Explorer when the install
-;     closed it. It asks nothing: since 2026-12-04 the bar's first start shows its welcome window.
+;     runs this installer's uninstaller, unins000.exe /SILENT), and the bar started again through
+;     Explorer when the install closed it. It asks nothing: since 2026-12-04 the bar's first start
+;     shows its welcome window.
 ; Inno's Finished page is the only closing page, with "Start Bevel95" ticked (through Explorer,
-; never as the installer's child). Inno writes no registry value and no uninstaller of its own,
-; closes no program (Windows' Restart Manager would end the bar without giving Windows' taskbar
-; back), and never touches settings.txt or any other data file: they are not in its list.
+; never as the installer's child). Inno writes no registry value of its own, closes no program
+; (Windows' Restart Manager would end the bar without giving Windows' taskbar back), and never
+; touches settings.txt or any other data file: they are not in its list.
+; Its uninstaller (unins000.exe) runs `bevel95.exe --prepare-uninstall` before it deletes anything:
+; Remove's questions, the open programs, the bar (Windows' taskbar given back), the data files,
+; shortcuts and Start with Windows; then it deletes the program files and Bevel95's entry.
 ;
 ; Built by tools\release.ps1:
 ;   ISCC.exe /DAppVersion=<version> /DSourceDir=<folder of the built programs> /DOutputDir=<folder>
@@ -72,8 +76,12 @@ DisableProgramGroupPage=yes
 DisableWelcomePage=yes
 DisableReadyPage=no
 DisableFinishedPage=no
-; No uninstaller and no entry of Inno's own: Bevel95 keeps its own entry and its own Remove.
-Uninstallable=no
+; Inno's own uninstaller (unins000.exe and unins000.dat in {app}), but no entry of Inno's own (it would be
+; ...\Uninstall\{AppId}_is1, a second line in Windows' list): Bevel95's --finish-install keeps its one entry,
+; ...\Uninstall\Bevel95, whose Uninstall runs this uninstaller. The uninstaller runs Bevel95's
+; --prepare-uninstall first (its questions; everything but the program files), then deletes the program
+; files ([UninstallDelete]) and the entry ([Code]).
+Uninstallable=yes
 CreateUninstallRegKey=no
 ; Inno closes nothing: Bevel95's --prepare-install does, its own way.
 CloseApplications=no
@@ -89,6 +97,7 @@ SolidCompression=yes
 ; The art file first, then the bar (Setup's order: an old bar beside a new art file still finds its own,
 ; renamed aside by --prepare-install, by its fingerprint), the companions last. Never taken away by
 ; Inno's roll-back of a failed install (uninsneveruninstall): what was put in place stays a fitting pair.
+; The uninstaller deletes them all the same, by [UninstallDelete] below, which only the uninstaller does.
 Source: "bevel95.dat"; DestDir: "{app}"; Flags: ignoreversion uninsneveruninstall; BeforeInstall: WaitForFile('bevel95.dat')
 Source: "bevel95.exe"; DestDir: "{app}"; Flags: ignoreversion uninsneveruninstall; BeforeInstall: WaitForFile('bevel95.exe')
 ; A program the person left open keeps its old file (and its old version, which still opens).
@@ -102,6 +111,27 @@ Source: "explorer-web.exe"; DestDir: "{app}\programs"; Flags: ignoreversion unin
 Source: "paint.exe"; DestDir: "{app}\programs"; Flags: ignoreversion uninsneveruninstall; Check: NotLeftOpen('paint.exe'); BeforeInstall: WaitForFile('programs\paint.exe')
 Source: "notepad.exe"; DestDir: "{app}\programs"; Flags: ignoreversion uninsneveruninstall; Check: NotLeftOpen('notepad.exe'); BeforeInstall: WaitForFile('programs\notepad.exe')
 Source: "mail.exe"; DestDir: "{app}\programs"; Flags: ignoreversion uninsneveruninstall; Check: NotLeftOpen('mail.exe'); BeforeInstall: WaitForFile('programs\mail.exe')
+
+[UninstallDelete]
+; The program files, by name (the [Files] above carry uninsneveruninstall, for the roll-back), the old art
+; files an update kept for a program left open (bevel95.old.<fingerprint>.dat), and the two folders when
+; empty. Never a data file: --prepare-uninstall removed Bevel95's own by name, and kept what the person
+; chose to keep (then the folder stays).
+Type: files; Name: "{app}\bevel95.exe"
+Type: files; Name: "{app}\bevel95.dat"
+Type: files; Name: "{app}\bevel95.old.*.dat"
+Type: files; Name: "{app}\programs\bevel-help.exe"
+Type: files; Name: "{app}\programs\folders.exe"
+Type: files; Name: "{app}\programs\minefield.exe"
+Type: files; Name: "{app}\programs\solitaire.exe"
+Type: files; Name: "{app}\programs\hearts.exe"
+Type: files; Name: "{app}\programs\calculator.exe"
+Type: files; Name: "{app}\programs\explorer-web.exe"
+Type: files; Name: "{app}\programs\mail.exe"
+Type: files; Name: "{app}\programs\notepad.exe"
+Type: files; Name: "{app}\programs\paint.exe"
+Type: dirifempty; Name: "{app}\programs"
+Type: dirifempty; Name: "{app}"
 
 [Run]
 ; The Finished page's "Start Bevel95", ticked: through Explorer, so the bar is an ordinary program of
@@ -128,6 +158,11 @@ const
   FinishNotDone = 5;
   { The installer's own exit code when the finish step failed (GetCustomSetupExitCode). }
   ExitFinishFailed = 9;
+  { --prepare-uninstall's exit codes (platform/win/src/install.rs: UNINSTALL_PREPARED and the others) }
+  UninstallPrepared = 0;
+  UninstallCancelled = 1;
+  UninstallStopped = 2;
+  UninstallRefused = 3;
   { The bar's window class (platform/win/src/bar.rs: BAR_CLASS). }
   BarClass = 'Bevel95Bar';
 
@@ -139,6 +174,8 @@ var
   FinishFailed: Boolean;
   { The finish step got as far as the bar and decided about it itself (0 or FinishFailedCode). }
   FinishHandledBar: Boolean;
+  { --prepare-uninstall's answer file: the closing words ("done", "say" and "warn" lines). }
+  UninstallAnswer: TArrayOfString;
 
 function HasParam(Name: String): Boolean;
 var
@@ -396,4 +433,166 @@ procedure DeinitializeSetup;
 begin
   if BarWasClosed and not FinishRan then
     StartBarIfItFits;
+end;
+
+{ ---- The uninstaller (decisions.md, "Bevel95 Setup": Inno Setup's uninstaller removes the files) ----
+  Bevel95's installed-apps entry runs it with /SILENT, so Inno's own "Are you sure" is skipped and
+  Bevel95's own question (No the default) comes instead; Bevel95's questions are silent only under
+  /VERYSILENT, or /SILENT with /SUPPRESSMSGBOXES (BevelSilent, as for the installer). The order:
+  --prepare-uninstall (usUninstall, before anything is deleted; anything but 0 ends the uninstaller
+  with nothing deleted by it), then Inno deletes the program files ([UninstallDelete]) and its own
+  files, then the entry goes (usPostUninstall), then the closing words (usDone). }
+
+{ A message of the uninstaller's own, never under BevelSilent. }
+procedure TellUninstall(Text: String; Typ: TMsgBoxType);
+begin
+  if not BevelSilent then
+    MsgBox(Text, Typ, MB_OK);
+end;
+
+procedure PrepareUninstall;
+var
+  AnswerFile, Params: String;
+  Code: Integer;
+  BarRanBefore: Boolean;
+begin
+  SetArrayLength(UninstallAnswer, 0);
+  AnswerFile := ExpandConstant('{tmp}\uninstall-answer.txt');
+  DeleteFile(AnswerFile);
+  BarRanBefore := BarRuns;
+  Params := '--prepare-uninstall "' + ExpandConstant('{app}') + '" "' + AnswerFile + '"';
+  if BevelSilent then
+    Params := Params + ' --silent';
+  if not Exec(ExpandConstant('{app}\bevel95.exe'), Params, ExpandConstant('{tmp}'), SW_SHOWNORMAL, ewWaitUntilTerminated, Code) then
+  begin
+    TellUninstall('Bevel95''s program could not be started to prepare its removal (' + SysErrorMessage(Code) + ').' + #13#10#13#10 + 'Nothing was removed.', mbError);
+    Abort;
+  end;
+  case Code of
+    UninstallPrepared:
+      if FileExists(AnswerFile) then
+        LoadStringsFromFile(AnswerFile, UninstallAnswer);
+    { No, Cancel, or something that stopped it: Bevel95 said so itself (unless silent). }
+    UninstallCancelled, UninstallStopped:
+      Abort;
+    UninstallRefused:
+      begin
+        TellUninstall('This uninstaller belongs to Bevel95 in' + #13#10 + ExpandConstant('{app}') + #13#10 + 'which is not Bevel95''s own folder for this account (or not a plain folder).' + #13#10#13#10 + 'Nothing was removed.', mbError);
+        Abort;
+      end;
+  else
+    begin
+      { It crashed or was ended part way: nothing is claimed about what it removed. A bar that ran
+        before and runs no more is started again. }
+      if BarRanBefore and not BarRuns then
+        StartBarIfItFits;
+      TellUninstall('Bevel95 could not prepare its removal (it ended with code ' + IntToStr(Code) + ').' + #13#10#13#10 + 'Its program files were not removed. Run the uninstaller again.', mbError);
+      Abort;
+    end;
+  end;
+end;
+
+{ Bevel95's own installed-apps entry, as Bevel95 writes it (platform/win/src/install.rs: entry_key;
+  under the scratch key in Bevel95's test mode). }
+function EntryKey: String;
+begin
+  if GetEnv('BEVEL95_SETUP_TEST') <> '' then
+    Result := 'Software\' + GetEnv('BEVEL95_SETUP_TEST') + '\Uninstall\Bevel95'
+  else
+    Result := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Bevel95';
+end;
+
+{ The entry goes last, and only when it names this folder (as Bevel95's own remove_entry). }
+procedure RemoveEntry;
+var
+  Location: String;
+begin
+  if RegQueryStringValue(HKCU, EntryKey, 'InstallLocation', Location) then
+  begin
+    if CompareText(RemoveBackslashUnlessRoot(Location), RemoveBackslashUnlessRoot(ExpandConstant('{app}'))) = 0 then
+    begin
+      if not RegDeleteKeyIncludingSubkeys(HKCU, EntryKey) then
+        Log('the installed-apps entry could not be removed');
+    end
+    else
+      Log('the installed-apps entry names another folder; it was left');
+  end;
+end;
+
+{ The program files still there after the uninstaller (held by something else), one a line. }
+procedure NoteIfLeft(var List: String; Name: String);
+begin
+  if FileExists(ExpandConstant('{app}\' + Name)) then
+    List := List + #13#10 + ExpandConstant('{app}\' + Name);
+end;
+
+function LeftFiles: String;
+begin
+  Result := '';
+  NoteIfLeft(Result, 'bevel95.exe');
+  NoteIfLeft(Result, 'bevel95.dat');
+  NoteIfLeft(Result, 'programs\bevel-help.exe');
+  NoteIfLeft(Result, 'programs\folders.exe');
+  NoteIfLeft(Result, 'programs\minefield.exe');
+  NoteIfLeft(Result, 'programs\solitaire.exe');
+  NoteIfLeft(Result, 'programs\hearts.exe');
+  NoteIfLeft(Result, 'programs\calculator.exe');
+  NoteIfLeft(Result, 'programs\explorer-web.exe');
+  NoteIfLeft(Result, 'programs\paint.exe');
+  NoteIfLeft(Result, 'programs\notepad.exe');
+  NoteIfLeft(Result, 'programs\mail.exe');
+end;
+
+{ The closing words: what --prepare-uninstall said, or, when a program file could not be deleted, which. }
+procedure ShowClosingWords;
+var
+  Head, Notes, Line, Left: String;
+  I: Integer;
+  Warn: Boolean;
+begin
+  Head := '';
+  Notes := '';
+  Warn := False;
+  for I := 0 to GetArrayLength(UninstallAnswer) - 1 do
+  begin
+    Line := UninstallAnswer[I];
+    if (Copy(Line, 1, 5) = 'done ') or (Line = 'done') then
+    begin
+      if Head <> '' then
+        Head := Head + #13#10;
+      Head := Head + Copy(Line, 6, Length(Line));
+    end
+    else if (Copy(Line, 1, 4) = 'say ') or (Line = 'say') then
+    begin
+      if Notes <> '' then
+        Notes := Notes + #13#10;
+      Notes := Notes + Copy(Line, 5, Length(Line));
+    end
+    else if Line = 'warn' then
+      Warn := True;
+  end;
+  Left := LeftFiles;
+  if Left <> '' then
+  begin
+    Log('program files left after the uninstaller:' + Left);
+    Warn := True;
+    Head := 'Bevel95''s settings and shortcuts were removed, but these of its program files could not be:' + Left + #13#10#13#10 + 'Delete them by hand once nothing uses them.';
+  end;
+  if Head = '' then
+    Head := 'Bevel95 was removed from this computer.';
+  if Notes <> '' then
+    Head := Head + #13#10#13#10 + Notes;
+  if Warn then
+    TellUninstall(Head, mbError)
+  else
+    TellUninstall(Head, mbInformation);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  case CurUninstallStep of
+    usUninstall: PrepareUninstall;
+    usPostUninstall: RemoveEntry;
+    usDone: ShowClosingWords;
+  end;
 end;

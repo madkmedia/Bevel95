@@ -100,7 +100,7 @@ Bevel95 also keeps a log in `bevel95.log` that is useful to include when reporti
 
 ### Uninstalling Bevel95
 
-Open Windows' Settings > Apps > Installed apps > **Bevel95** > **Uninstall**. It removes the programs, the shortcuts and your Bevel95 settings. If you used its Internet Explorer, it asks first whether to delete that browser's history, cookies and cache too.
+Open Windows' Settings > Apps > Installed apps > **Bevel95** > **Uninstall**. It removes the programs, the shortcuts and your Bevel95 settings. If you used its Internet Explorer, it asks first whether to delete that browser's history, cookies and cache too. If any of Bevel95's programs are open, it asks before closing them. A copy installed by 0.1.12 or 0.1.13 and not updated since removes everything but its own `bevel95.exe`, then opens its folder so you can delete that last file yourself.
 
 A portable copy is removed by exiting it and deleting its folder.
 

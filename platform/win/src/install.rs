@@ -511,13 +511,101 @@ fn refused(bundle: &Bundle, kind: SetupKind) -> bool {
     kind != SetupKind::Installed && !bundle.complete()
 }
 
-/// `bevel95 --uninstall`, what Windows' list of installed apps runs: Remove, with its question.
+/// `bevel95 --uninstall`: what the installed-apps entry of 0.1.10 to 0.1.13 ran, kept as a thin alias
+/// (decisions.md, "Bevel95 Setup", "Inno Setup's uninstaller removes the files"): the installed
+/// folder's uninstaller is started when it has one; otherwise Remove without one (`remove_here`).
 pub fn uninstall() {
     autostart::test_key();
     let dir = installed_dir();
     let here_installed = std::env::current_exe().is_ok_and(|exe| same_file(&exe, &dir.join("bevel95.exe")));
     log("setup: Remove (from the list of installed apps)");
     remove(&dir, here_installed);
+}
+
+/// Inno Setup's uninstaller in the installed folder, made by the installer since the release after
+/// 0.1.13 (with its data file `unins000.dat` beside it). A copy installed by 0.1.12 or 0.1.13 and never
+/// updated since, by Bevel95's own Setup (0.1.11 and before), or by the developer's
+/// tools\install.ps1 has none.
+pub(crate) const UNINSTALLER: &str = "unins000.exe";
+/// The uninstaller's own record of what it removes (Inno's).
+const UNINSTALLER_DATA: &str = "unins000.dat";
+
+/// The installed folder's uninstaller, when it is there with its data file (plain files, never a link
+/// to another place).
+fn uninstaller_in(dir: &Path) -> Option<PathBuf> {
+    let plain_file = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_file() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0);
+    let exe = dir.join(UNINSTALLER);
+    (plain_dir(dir) && plain_file(&exe) && plain_file(&dir.join(UNINSTALLER_DATA))).then_some(exe)
+}
+
+/// The uninstaller's arguments when Bevel95 or the installed-apps entry starts it: `/SILENT` skips Inno's
+/// own "Are you sure" (Bevel95's own question, No the default, comes instead) and shows Inno's progress;
+/// Bevel95's questions are still asked (only `/VERYSILENT`, or `/SILENT` with `/SUPPRESSMSGBOXES`, makes
+/// them silent: the script's `BevelSilent`, as for the installer).
+const UNINSTALLER_ASKS: &str = "/SILENT";
+/// The installed-apps entry's QuietUninstallString arguments: nothing is asked.
+const UNINSTALLER_QUIET: &str = "/VERYSILENT /SUPPRESSMSGBOXES";
+
+/// `--prepare-uninstall`'s answers to the uninstaller: go on (Bevel95's data, shortcuts, Start with
+/// Windows are gone; the uninstaller deletes the program files and the entry).
+pub const UNINSTALL_PREPARED: u32 = 0;
+/// The person answered No (or Cancel): nothing was removed.
+pub const UNINSTALL_CANCELLED: u32 = 1;
+/// Something stopped the removal before anything was removed (said, unless silent).
+pub const UNINSTALL_STOPPED: u32 = 2;
+/// The folder the uninstaller named is not Bevel95's own plain folder, or this is not its program:
+/// nothing was done.
+pub const UNINSTALL_REFUSED: u32 = 3;
+
+/// What `--prepare-uninstall` tells the uninstaller for its end: `done <line>` for what was done (the
+/// uninstaller shows its own words instead when a program file could not be deleted), `say <line>` for
+/// the notes after it (what was kept), and `warn` when they tell of a failure or something to do by hand.
+fn uninstall_answer(head: &str, notes: &str, warn: bool) -> PrepareAnswer {
+    let mut said = PrepareAnswer::default();
+    said.lines.extend(head.split('\n').map(|line| format!("done {line}")));
+    // (The notes begin with a blank line; the uninstaller puts one between the two parts itself.)
+    let notes = notes.trim_start_matches('\n');
+    if !notes.is_empty() {
+        said.say(notes);
+    }
+    if warn {
+        said.lines.push("warn".to_string());
+    }
+    said
+}
+
+/// `bevel95.exe --prepare-uninstall <folder> <answer file> [--silent]`, run by Inno Setup's uninstaller
+/// (its `CurUninstallStepChanged(usUninstall)`, after its own start and before it deletes anything) with
+/// the installed bar: everything Remove does but deleting the program files (`remove_with`,
+/// `ProgramFiles::ForTheUninstaller`). Its exit code decides whether the uninstaller goes on. On the
+/// way it shows its own questions and messages; the closing words, which only make sense once the
+/// uninstaller has deleted the program files, go into the answer file (`say` lines, UTF-8 with a
+/// byte-order mark; a `warn` line when they tell of a failure) and the uninstaller shows them at its
+/// end. Silent: nothing is asked or shown; an open program of the copy stops it (see `remove_with`).
+pub fn prepare_uninstall(args: &[String]) -> u32 {
+    autostart::test_key(); // a bad test name stops here, before anything is written
+    let silent = args.iter().any(|a| a == "--silent");
+    let plain: Vec<&String> = args.iter().skip(1).filter(|a| !a.starts_with("--")).collect();
+    let (Some(target), Some(answer)) = (plain.first(), plain.get(1)) else { return UNINSTALL_REFUSED };
+    let (target, answer, dir) = (Path::new(target.as_str()), Path::new(answer.as_str()), installed_dir());
+    let installed = dir.join(package::BAR);
+    if folder_refused(target, &dir) || !std::env::current_exe().is_ok_and(|exe| same_file(&exe, &installed)) {
+        return UNINSTALL_REFUSED;
+    }
+    // Made new before anything is done; a file that is there is never written over.
+    if fs::OpenOptions::new().write(true).create_new(true).open(answer).is_err() {
+        return UNINSTALL_REFUSED;
+    }
+    log(&format!("setup: Remove by the uninstaller (Inno Setup's), {NAME} {VERSION}{}", if silent { ", silent" } else { "" }));
+    match remove_with(&mut OnThisPc, &dir, silent, ProgramFiles::ForTheUninstaller) {
+        Removal::Cancelled => UNINSTALL_CANCELLED,
+        Removal::Stopped => UNINSTALL_STOPPED,
+        Removal::Done { head, notes, warn } => {
+            // (No log from here: the log file is gone.)
+            let _ = uninstall_answer(&head, &notes, warn).write(answer);
+            UNINSTALL_PREPARED
+        }
+    }
 }
 
 /// `--prepare-install`'s answers to the installer (decisions.md, "The installer is Inno Setup"):
@@ -1673,18 +1761,37 @@ fn entry_key() -> String {
 /// What the installed-apps entry holds for an installed copy in `dir`.
 fn entry_values(dir: &Path, size_kb: u32) -> Vec<(&'static str, RegValue)> {
     let exe = dir.join(package::BAR);
-    vec![
+    [
         ("DisplayName", RegValue::Text(NAME.to_string())),
         ("DisplayVersion", RegValue::Text(VERSION.to_string())),
         // PROVISIONAL: the publisher is the name until the owner decides.
         ("Publisher", RegValue::Text(NAME.to_string())),
         ("DisplayIcon", RegValue::Text(format!("{},0", exe.display()))),
         ("InstallLocation", RegValue::Text(dir.display().to_string())),
-        ("UninstallString", RegValue::Text(format!("\"{}\" --uninstall", exe.display()))),
+    ]
+    .into_iter()
+    .chain(uninstall_strings(dir, uninstaller_in(dir).is_some()))
+    .chain([
         ("NoModify", RegValue::Number(1)),
         ("NoRepair", RegValue::Number(1)),
         ("EstimatedSize", RegValue::Number(size_kb)),
-    ]
+    ])
+    .collect()
+}
+
+/// The entry's Uninstall commands for the copy in `dir`: Inno Setup's uninstaller when the copy has one
+/// (`with_uninstaller`; the installer made it), with QuietUninstallString beside it; else the old
+/// `"bevel95.exe" --uninstall`, Remove without an uninstaller (`remove_here`).
+fn uninstall_strings(dir: &Path, with_uninstaller: bool) -> Vec<(&'static str, RegValue)> {
+    if with_uninstaller {
+        let unins = dir.join(UNINSTALLER);
+        vec![
+            ("UninstallString", RegValue::Text(format!("\"{}\" {UNINSTALLER_ASKS}", unins.display()))),
+            ("QuietUninstallString", RegValue::Text(format!("\"{}\" {UNINSTALLER_QUIET}", unins.display()))),
+        ]
+    } else {
+        vec![("UninstallString", RegValue::Text(format!("\"{}\" --uninstall", dir.join(package::BAR).display())))]
+    }
 }
 
 /// The installed programs' size in KB (Windows shows it in its list).
@@ -1699,6 +1806,12 @@ fn installed_size_kb(dir: &Path) -> u32 {
 /// Writes (or refreshes) the entry in Windows' list of installed apps for the copy in `dir`. True
 /// when it was written.
 fn write_entry(dir: &Path) -> bool {
+    // A copy without an uninstaller (now) keeps no quiet command of one it had.
+    if uninstaller_in(dir).is_none()
+        && let Err(e) = autostart::delete_value(&entry_key(), "QuietUninstallString")
+    {
+        log(&format!("setup: the installed-apps entry's QuietUninstallString could not be removed: {e}"));
+    }
     match autostart::write_values(&entry_key(), &entry_values(dir, installed_size_kb(dir))) {
         Ok(()) => {
             log(&format!("setup: the installed-apps entry was written (version {VERSION})"));
@@ -1850,176 +1963,398 @@ fn removable_programs(dir: &Path) -> std::io::Result<Vec<(PathBuf, fs::File)>> {
 /// focus starts on Remove in Setup's page) removes nothing (the review of 2026-12-03, finding 8).
 const REMOVE_QUESTION: MESSAGEBOX_STYLE = MB_YESNO | MB_ICONWARNING | windows_sys::Win32::UI::WindowsAndMessaging::MB_DEFBUTTON2;
 
-/// Remove the installed programs, state, matching shortcuts and the installed-apps entry.
-/// Directory removal is nonrecursive, so any files the owner has added stay in place; the two
-/// exceptions are `Web data` and `Mail`, removed whole only after the person answered Yes.
+/// Remove from any of its ways in (Windows' list of installed apps through `--uninstall`, Setup's
+/// Remove page): the installed folder's uninstaller when it has one (Inno Setup's: it runs
+/// `--prepare-uninstall`, which asks the questions, then deletes the program files), started and left
+/// to do it; otherwise Remove without an uninstaller (`remove_here`). Nothing here deletes or schedules
+/// the deletion of the running program itself.
 fn remove(dir: &Path, here_installed: bool) {
+    if let Some(uninstaller) = uninstaller_in(dir) {
+        // Started without a shell, from the temporary folder (never with the installed folder as its
+        // working folder, which would hold it); this process ends at once, so the uninstaller's
+        // `--prepare-uninstall` does not wait for it.
+        match std::process::Command::new(&uninstaller).arg(UNINSTALLER_ASKS).current_dir(std::env::temp_dir()).spawn() {
+            Ok(_) => log("setup: Remove: the installed folder's uninstaller was started; it asks the questions"),
+            Err(e) => {
+                log(&format!("setup: Remove: the installed folder's uninstaller could not be started ({e}); nothing was removed"));
+                message(
+                    &format!("{NAME}'s uninstaller could not be started ({e}):\n{}\n\nNothing was removed.", uninstaller.display()),
+                    MB_OK | MB_ICONWARNING,
+                );
+            }
+        }
+        return;
+    }
+    remove_here(dir, here_installed);
+}
+
+/// Remove without an uninstaller: a copy installed by 0.1.12 or 0.1.13 and never updated, by Bevel95's
+/// own Setup, or by tools\install.ps1. Everything Remove does, the program files too, except the
+/// running program itself: Bevel95 never deletes itself and never leaves a process behind to do it.
+/// When this program is the installed one, it says that its folder can now be deleted and opens that
+/// folder with bevel95.exe selected, once the message is closed.
+fn remove_here(dir: &Path, here_installed: bool) {
+    log("setup: Remove without an uninstaller (none in the installed folder)");
+    let Removal::Done { head, notes, warn } = remove_with(&mut OnThisPc, dir, false, ProgramFiles::Here { here_installed }) else { return };
+    message(&format!("{head}{notes}"), if warn { MB_OK | MB_ICONWARNING } else { MB_OK | MB_ICONINFORMATION });
+    if here_installed && dir.join(package::BAR).exists() {
+        show_left_program(dir);
+    }
+}
+
+/// Opens the installed folder in Explorer with bevel95.exe selected (Remove without an uninstaller, by
+/// the installed program itself): the person deletes it. Not in Setup's test mode.
+fn show_left_program(dir: &Path) {
+    if autostart::test_key().is_some() {
+        return;
+    }
+    let system = PathBuf::from(bevel_winkit::shell::system_program("explorer.exe"));
+    let explorer = system.parent().and_then(|s| s.parent()).map_or_else(|| PathBuf::from("C:\\Windows\\explorer.exe"), |w| w.join("explorer.exe"));
+    let _ = std::process::Command::new(explorer).arg(format!("/select,{}", dir.join(package::BAR).display())).spawn();
+}
+
+/// How a removal ended (`remove_with`).
+#[derive(Debug, PartialEq, Eq)]
+enum Removal {
+    /// The person answered No to Remove's question, or Cancel to the open programs': nothing was
+    /// removed (open programs may have been closed by then, as they chose).
+    Cancelled,
+    /// Something stopped it before anything was removed (an open program, the browser, a bar still
+    /// finishing a file job, another copy's bar, the folder not a plain one): said (unless silent),
+    /// and a bar it had closed was started again.
+    Stopped,
+    /// Removed: the closing words to show, what was done (`head`) and the notes after it (`notes`:
+    /// what was kept); `warn`: they tell of something that failed or must be done by hand.
+    Done { head: String, notes: String, warn: bool },
+}
+
+/// What a removal does with the program files (bevel95.exe, bevel95.dat and the old art files beside
+/// it, the programs in `programs\`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProgramFiles {
+    /// Left for Inno Setup's uninstaller, which deletes them after `--prepare-uninstall` (its
+    /// `[UninstallDelete]`). Only an old game of the time before `programs\` (by its own marks) goes
+    /// here: the uninstaller does not know it.
+    ForTheUninstaller,
+    /// No uninstaller: deleted here, but bevel95.exe only when it is not this very program
+    /// (`here_installed` false); the installed-apps entry goes here too.
+    Here { here_installed: bool },
+}
+
+/// What a removal meets outside the folder, and what it asks: the seam of the tests (`OnThisPc` is the
+/// real one).
+trait Removing {
+    /// A question or a message (Windows' own box).
+    fn ask(&mut self, text: &str, style: MESSAGEBOX_STYLE) -> i32;
+    /// The copy's open programs: asked about, closed politely (`setup_close`).
+    fn close_programs(&mut self, dir: &Path) -> crate::setup_close::Outcome;
+    /// The copy's programs open now (their plain names), without asking.
+    fn open_programs(&mut self, dir: &Path) -> Vec<&'static str>;
+    fn browser_open(&mut self, dir: &Path) -> bool;
+    /// Closes the running bar if it is `installed` (Windows' taskbar given back, `--restore`); whether
+    /// it ran.
+    fn close_bar(&mut self, installed: &Path) -> bool;
+    /// The other copies of `installed` still running after the wait.
+    fn copies_left(&mut self, installed: &Path) -> Vec<u32>;
+    fn start_bar(&mut self, installed: &Path, dir: &Path);
+    fn other_bar(&mut self) -> bool;
+    /// Windows' taskbar setting put back from the record (`explorer::restore_before_remove`).
+    fn restore(&mut self, dir: &Path) -> crate::explorer::Restored;
+    fn start_with_windows_off(&mut self, installed: &Path);
+    fn remove_entry(&mut self, dir: &Path);
+    /// Bevel95's own desktop shortcuts to `installed`.
+    fn own_shortcuts(&mut self, installed: &Path) -> Vec<PathBuf>;
+    fn log(&mut self, line: &str);
+}
+
+/// The removal on this PC (Setup's test mode keeps it to the scratch place: the registry key, the
+/// desktop folder, a stand-in taskbar).
+struct OnThisPc;
+
+impl Removing for OnThisPc {
+    fn ask(&mut self, text: &str, style: MESSAGEBOX_STYLE) -> i32 {
+        message(text, style)
+    }
+    fn close_programs(&mut self, dir: &Path) -> crate::setup_close::Outcome {
+        close_open_programs(dir, bevel_core::setup_close::Job::Remove)
+    }
+    fn open_programs(&mut self, dir: &Path) -> Vec<&'static str> {
+        crate::setup_close::open_programs(dir).iter().map(|o| o.name).collect()
+    }
+    fn browser_open(&mut self, dir: &Path) -> bool {
+        browser_open(dir)
+    }
+    fn close_bar(&mut self, installed: &Path) -> bool {
+        close_running_bar(installed)
+    }
+    fn copies_left(&mut self, installed: &Path) -> Vec<u32> {
+        let started = std::time::Instant::now();
+        let left = wait_for_copies(installed, std::process::id(), REMOVE_WAIT);
+        if left.is_empty() {
+            log(&format!("setup: Remove waited {} ms for the bar and its watchdog to end", started.elapsed().as_millis()));
+        }
+        left
+    }
+    fn start_bar(&mut self, installed: &Path, dir: &Path) {
+        if start_bar(installed, dir) {
+            log("setup: Remove stopped; the bar it had closed was started again");
+        }
+    }
+    fn other_bar(&mut self) -> bool {
+        crate::explorer::other_bar_running()
+    }
+    fn restore(&mut self, dir: &Path) -> crate::explorer::Restored {
+        let restored = crate::explorer::restore_before_remove(dir);
+        // Looked at, as every restore is since 2026-12-06 (never in Setup's test mode, whose taskbar
+        // is a stand-in): the log says what was seen.
+        if autostart::test_key().is_none() {
+            log(&format!("setup: Remove: Windows' taskbar: {}", bevel_core::taskbar_report::words(crate::explorer::look_now(restored))));
+        }
+        restored
+    }
+    fn start_with_windows_off(&mut self, installed: &Path) {
+        if autostart::points_to(installed) {
+            autostart::set(false);
+        }
+    }
+    fn remove_entry(&mut self, dir: &Path) {
+        remove_entry(dir);
+    }
+    fn own_shortcuts(&mut self, installed: &Path) -> Vec<PathBuf> {
+        let Some(desktop) = desktop_dir() else { return Vec::new() };
+        audio::init();
+        own_links_on(&desktop, installed, windows_build())
+    }
+    fn log(&mut self, line: &str) {
+        log(line);
+    }
+}
+
+/// The data files a silent removal keeps (the person's settings, scores and lists, as a silent
+/// uninstall should): every one but the log and the per-user taskbar files, which are Bevel95's own
+/// bookkeeping.
+fn kept_when_silent() -> Vec<&'static str> {
+    DATA_FILES.iter().copied().filter(|name| !matches!(*name, "bevel95.log" | "bevel95.old.log") && !name.starts_with("windows-taskbar-")).collect()
+}
+
+/// Remove: the installed programs' data, state, Bevel95's own shortcuts, Start with Windows and (for
+/// `ProgramFiles::Here`) the program files and the installed-apps entry. Directory removal is
+/// nonrecursive, so any files the person added stay in place; the two exceptions are `Web data` and
+/// `Mail`, removed whole only after the person answered Yes.
+///
+/// Every place something is deleted: the desktop shortcuts that are Bevel95's own (`own_shortcuts`);
+/// for `Here`, the programs in `programs\`, bevel95.dat, the old art files, `programs\` if empty, and
+/// bevel95.exe and the folder when this is not that program; for `ForTheUninstaller`, only an old flat
+/// game; `Mail\` and `Web data\` after a Yes; the files of earlier versions by their fingerprints
+/// (`clean_legacy_files`), a cut-short save's temporary files, and the data files of `DATA_FILES`
+/// (`clear_data`). The registry: the Run value (only when it points at this copy) and, for `Here`, the
+/// installed-apps entry (only when it names this folder).
+///
+/// `silent` (the uninstaller's /VERYSILENT): nothing is asked or shown; the question is taken as Yes,
+/// the questions about `Web data` and `Mail` as their default No; an open program of the copy (it
+/// cannot be asked to close) stops the removal before anything is removed, so the uninstaller ends
+/// with a failure instead of leaving a copy half removed; the person's data files are kept
+/// (`kept_when_silent`).
+fn remove_with(w: &mut dyn Removing, dir: &Path, silent: bool, files: ProgramFiles) -> Removal {
+    let tell = |w: &mut dyn Removing, text: &str, style: MESSAGEBOX_STYLE| {
+        if !silent {
+            w.ask(text, style);
+        }
+    };
     let question = format!(
         "Remove Bevel95 from this computer?\n\n\
          This removes the installed programs, their shortcuts, settings, game scores and logs from\n{}",
         dir.display()
     );
-    if message(&question, REMOVE_QUESTION) != IDYES {
-        return;
+    if !silent && w.ask(&question, REMOVE_QUESTION) != IDYES {
+        w.log("setup: Remove: the person answered No; nothing was removed");
+        return Removal::Cancelled;
     }
     if !plain_dir(dir) {
-        message(concat!("The installed folder is missing or redirected. Setup could not remove ", bevel_core::product_name!(), "."), MB_OK | MB_ICONWARNING);
-        return;
+        w.log("setup: Remove: the installed folder is missing or redirected; nothing was removed");
+        tell(w, concat!("The installed folder is missing or redirected. Setup could not remove ", bevel_core::product_name!(), "."), MB_OK | MB_ICONWARNING);
+        return Removal::Stopped;
     }
     // The copy's open programs: asked about, closed politely, ended only after a second question
     // (`setup_close`). Cancel: nothing is removed. One still open afterwards stops Remove below, as
     // before. A refusal after this point says that the programs were closed (`after_closing`; the
-    // review of 2026-12-03, finding 1).
-    let closed = match close_open_programs(dir, bevel_core::setup_close::Job::Remove) {
-        crate::setup_close::Outcome::Cancelled => return,
-        crate::setup_close::Outcome::GoOn { closed } => closed,
+    // review of 2026-12-03, finding 1). Silent: nothing can be asked, so an open one stops it.
+    let closed = if silent {
+        let open = w.open_programs(dir);
+        if !open.is_empty() {
+            w.log(&format!("setup: a silent Remove found the copy's programs open ({}); nothing was removed", open.join(", ")));
+            return Removal::Stopped;
+        }
+        false
+    } else {
+        match w.close_programs(dir) {
+            crate::setup_close::Outcome::Cancelled => {
+                w.log("setup: Remove: Cancel at the open programs; nothing was removed");
+                return Removal::Cancelled;
+            }
+            crate::setup_close::Outcome::GoOn { closed } => closed,
+        }
     };
     // An open web browser (its program and the web engine's helper programs hold its file and its
     // data): nothing is removed (brief 124, R6).
-    if browser_open(dir) {
-        log("setup: Remove found Internet Explorer open; nothing was removed");
-        message(&after_closing(BROWSER_OPEN_REMOVE, closed), MB_OK | MB_ICONINFORMATION);
-        return;
+    if w.browser_open(dir) {
+        w.log("setup: Remove found Internet Explorer open; nothing was removed");
+        tell(w, &after_closing(BROWSER_OPEN_REMOVE, closed), MB_OK | MB_ICONINFORMATION);
+        return Removal::Stopped;
     }
-    let files = match removable_programs(dir) {
+    let held = match removable_programs(dir) {
         Ok(files) => files,
         Err(e) => {
+            w.log("setup: Remove found one of the copy's programs in use; nothing was removed");
             let then = if closed { format!("\n\n{AFTER_CLOSING_REMOVE}") } else { String::new() };
-            message(&format!("Setup cannot remove this program:\n{e}\n\nClose this program and try Remove again.{then}"), MB_OK | MB_ICONWARNING);
-            return;
+            tell(w, &format!("Setup cannot remove this program:\n{e}\n\nClose this program and try Remove again.{then}"), MB_OK | MB_ICONWARNING);
+            return Removal::Stopped;
         }
     };
     // The web engine's data: taken away only after asking, in plain words, what it holds (it keeps
     // the person signed in to sites). Without a yes it stays, and with it the folder.
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_DEFBUTTON2, MB_ICONQUESTION};
     let web_data = dir.join(WEB_DATA);
     let has_web_data = plain_dir(&web_data);
-    let take_web_data = has_web_data && {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_DEFBUTTON2, MB_ICONQUESTION};
-        // (No is the default: nothing of the person's goes by a stray Enter)
-        message(&web_data_question(dir), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES
-    };
+    // (No is the default: nothing of the person's goes by a stray Enter, nor by a silent removal)
+    let take_web_data = has_web_data && !silent && w.ask(&web_data_question(dir), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
     // Outlook Express's play mailbox: the same rule as the web data (asked, No the default; without
     // a yes it stays, and with it the folder).
     let mail_data = dir.join(MAIL_DATA);
     let has_mail = plain_dir(&mail_data);
-    let take_mail = has_mail && {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{MB_DEFBUTTON2, MB_ICONQUESTION};
-        message(&mail_question(dir), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES
-    };
-    let installed = dir.join("bevel95.exe");
-    close_running_bar(&installed);
-    // The bar's watchdog (a second bevel95.exe) wakes when the bar ends and writes its last log
-    // line a few milliseconds later: deleting before it has ended left a new bevel95.log, and with
-    // it the folder (the real Remove of 2026-11-17). So wait for every other copy of the installed
-    // program to end first.
-    let started = std::time::Instant::now();
-    let still_running = wait_for_copies(&installed, std::process::id(), REMOVE_WAIT);
-    let waited = started.elapsed().as_millis();
+    let take_mail = has_mail && !silent && w.ask(&mail_question(dir), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
+    // The bar, closed the way the exit shortcut closes it (`--restore`: Windows' taskbar given back
+    // and looked at). Its watchdog (a second bevel95.exe) wakes when the bar ends and writes its last
+    // log line a few milliseconds later: deleting before it has ended left a new bevel95.log, and with
+    // it the folder (the real Remove of 2026-11-17). So every other copy of the installed program is
+    // waited for first.
+    let installed = dir.join(package::BAR);
+    let was_running = w.close_bar(&installed);
+    let still_running = w.copies_left(&installed);
     if !still_running.is_empty() {
-        // The bar's windows are gone, but it is still finishing a copy or move of the owner's
-        // files (it holds the mark that says so), or another copy did not end: it is never ended
-        // by force, and nothing is removed.
+        // The bar's windows are gone, but it is still finishing a copy or move of the person's files
+        // (it holds the mark that says so), or another copy did not end: it is never ended by force,
+        // and nothing is removed. The bar that was closed comes back (its place is free).
         let said = still_running_message(&still_running, false);
-        log(&format!(
-            "setup: Remove waited {waited} ms; {} other copy(ies) of bevel95.exe still running ({}); nothing was removed",
+        w.log(&format!(
+            "setup: Remove: {} other copy(ies) of bevel95.exe still running ({}); nothing was removed",
             still_running.len(),
             if said == STILL_FINISHING_REMOVE { "an old bar finishing a file job" } else { "not finishing a file job" }
         ));
-        message(&after_closing(said, closed), MB_OK | MB_ICONINFORMATION);
-        return;
+        if was_running {
+            w.start_bar(&installed, dir);
+        }
+        tell(w, &after_closing(said, closed), MB_OK | MB_ICONINFORMATION);
+        return Removal::Stopped;
     }
-    log(&format!("setup: Remove waited {waited} ms for the bar and its watchdog to end"));
     // Another copy's bar (a portable one) still holds the taskbar: nothing is removed until it is
     // closed (the review of 2026-12-03, C1).
-    if crate::explorer::other_bar_running() {
-        log("setup: Remove found another copy's bar running; nothing was removed");
-        message(&after_closing(OTHER_BAR_REMOVE, closed), MB_OK | MB_ICONINFORMATION);
-        return;
+    if w.other_bar() {
+        w.log("setup: Remove found another copy's bar running; nothing was removed");
+        tell(w, &after_closing(OTHER_BAR_REMOVE, closed), MB_OK | MB_ICONINFORMATION);
+        return Removal::Stopped;
     }
-    // Windows' taskbar setting is put back from the record FIRST, also when no bar ran (a power
-    // cut, a bar and watchdog both killed), and the record goes only once that took (the audit of
-    // 2026-12-02, finding 1: it was deleted unread, and the taskbar stayed auto-hidden for good).
-    let kept_record = match crate::explorer::restore_before_remove(dir) {
+    // From here on things are removed. Windows' taskbar setting is put back from the record FIRST,
+    // also when no bar ran (a power cut, a bar and watchdog both killed), and the record goes only
+    // once that took (the audit of 2026-12-02, finding 1: it was deleted unread, and the taskbar
+    // stayed auto-hidden for good).
+    let kept_record = match w.restore(dir) {
         crate::explorer::Restored::Kept { why, autohide } => {
-            log(&format!("setup: Remove could not put Windows' taskbar setting back ({why:?}); its record is kept"));
+            w.log(&format!("setup: Remove could not put Windows' taskbar setting back ({why:?}); its record is kept"));
             Some(autohide)
         }
         crate::explorer::Restored::PutBack => {
-            log("setup: Remove put Windows' taskbar setting back from its record");
+            w.log("setup: Remove put Windows' taskbar setting back from its record");
             None
         }
         crate::explorer::Restored::Nothing => None,
     };
-    if autostart::points_to(&installed) {
-        autostart::set(false);
+    w.start_with_windows_off(&installed);
+    if matches!(files, ProgramFiles::Here { .. }) {
+        w.remove_entry(dir);
     }
-    remove_entry(dir);
     let mut errors = Vec::new();
     let remove_file = |path: &Path, errors: &mut Vec<String>| {
         if let Err(e) = fs::remove_file(path) && e.kind() != std::io::ErrorKind::NotFound {
             errors.push(format!("{} ({e})", path.display()));
         }
     };
-    if let Some(desktop) = desktop_dir() {
-        audio::init();
-        for link in own_links_on(&desktop, &installed, windows_build()) {
-            remove_file(&link, &mut errors);
+    for link in w.own_shortcuts(&installed) {
+        remove_file(&link, &mut errors);
+    }
+    let flat_game = dir.join("minefield.exe");
+    for (file, _handle) in held {
+        // (`removable_programs` lists only Bevel95's own programs and an old game it knows by its marks.)
+        if matches!(files, ProgramFiles::Here { .. }) || file == flat_game {
+            remove_file(&file, &mut errors);
         }
     }
-    for (file, _handle) in files {
-        remove_file(&file, &mut errors);
+    if matches!(files, ProgramFiles::Here { .. }) {
+        // The shared art file (no program of this copy runs now: `removable_programs` refused else; a
+        // mapped one would be taken away too, its bytes going once that program ends).
+        remove_file(&dir.join(package::ART), &mut errors);
+        // And every one an update kept for a program left open then (`old_art_files`).
+        for old in old_art_files(dir) {
+            remove_file(&old, &mut errors);
+        }
+        if plain_dir(&dir.join("programs")) {
+            let _ = fs::remove_dir(dir.join("programs"));
+        }
     }
-    // The shared art file (no program of this copy runs now: `removable_programs` refused else; a
-    // mapped one would be taken away too, its bytes going once that program ends).
-    remove_file(&dir.join(package::ART), &mut errors);
-    // And every one an update kept for a program left open then (`old_art_files`).
-    for old in old_art_files(dir) {
-        remove_file(&old, &mut errors);
-    }
-    if plain_dir(&dir.join("programs")) {
-        let _ = fs::remove_dir(dir.join("programs"));
+    if silent {
+        w.log("setup: a silent Remove keeps the person's settings and data files");
     }
     // From here on nothing may write the log: its file is among the data files deleted last
     // (brief 130: a log line after it made a new bevel95.log, and the folder stayed).
     if take_mail {
         match remove_web_data(&mail_data) {
-            Ok(()) => log("setup: Outlook Express's play mailbox (Mail) was removed, as the person answered"),
+            Ok(()) => w.log("setup: Outlook Express's play mailbox (Mail) was removed, as the person answered"),
             Err(e) => errors.push(format!("{} ({e})", mail_data.display())),
         }
     } else if has_mail {
-        log("setup: Outlook Express's play mailbox (Mail) was kept, as the person answered");
+        w.log(if silent { "setup: Outlook Express's play mailbox (Mail) was kept (silent)" } else { "setup: Outlook Express's play mailbox (Mail) was kept, as the person answered" });
     }
-    let keep: &[&str] = if kept_record.is_some() { &[RECORD] } else { &[] };
-    clear_data(dir, has_web_data, take_web_data, keep, &mut errors, &mut |line| log(line));
-    if let Some(autohide) = kept_record {
-        message(&kept_record_words(dir, autohide), MB_OK | MB_ICONWARNING);
+    let mut keep: Vec<&str> = if silent { kept_when_silent() } else { Vec::new() };
+    if kept_record.is_some() {
+        keep.push(RECORD);
     }
-    if here_installed {
-        if !delete_after_exit(dir) {
-            errors.push(format!("Could not schedule removal of {}", installed.display()));
-        }
-    } else {
+    clear_data(dir, has_web_data, take_web_data, &keep, &mut errors, &mut |line| w.log(line));
+    if let ProgramFiles::Here { here_installed: false } = files {
         remove_file(&installed, &mut errors);
         let _ = fs::remove_dir(dir);
     }
-    if errors.is_empty() {
-        let done = if here_installed {
-            concat!("Close this message to finish removing ", bevel_core::product_name!(), ".")
-        } else {
-            concat!(bevel_core::product_name!(), " was removed from this computer.")
-        };
-        let mut kept = if has_web_data && !take_web_data {
-            format!("\n\nThe web browser's data (the folder \"{WEB_DATA}\") was kept in\n{}\nDelete that folder to forget it.", dir.display())
-        } else {
-            String::new()
-        };
-        if has_mail && !take_mail {
-            kept += &format!("\n\nOutlook Express's play mailbox (the folder \"{MAIL_DATA}\") was kept in\n{}\nDelete that folder to forget it.", dir.display());
-        }
-        message(&format!("{done}{kept}"), MB_OK | MB_ICONINFORMATION);
+    let left_self = files == ProgramFiles::Here { here_installed: true };
+    let (head, notes) = closing_words(dir, &errors, has_web_data && !take_web_data, has_mail && !take_mail, kept_record, left_self);
+    Removal::Done { head, notes, warn: !errors.is_empty() || kept_record.is_some() }
+}
+
+/// Remove's closing words, in two parts: what was done (removed, or which files could not be; when the
+/// installed program removed the rest itself, `left_self`, that its own file stays for the person to
+/// delete), and the notes after it (each beginning with a blank line): what was kept and why.
+fn closing_words(dir: &Path, errors: &[String], kept_web: bool, kept_mail: bool, kept_record: Option<bool>, left_self: bool) -> (String, String) {
+    let head = if !errors.is_empty() {
+        format!("Setup could not remove every file:\n{}", errors.join("\n"))
+    } else if left_self {
+        format!(
+            "{NAME} was removed from this computer, all but its own program file, which cannot delete itself while it \
+             runs:\n{}\n\nOnce you close this message, its folder opens: delete bevel95.exe there (or the whole \
+             {NAME} folder).",
+            dir.join(package::BAR).display()
+        )
     } else {
-        message(&format!("Setup could not remove every file:\n{}", errors.join("\n")), MB_OK | MB_ICONWARNING);
+        concat!(bevel_core::product_name!(), " was removed from this computer.").to_string()
+    };
+    let mut words = String::new();
+    if kept_web {
+        words += &format!("\n\nThe web browser's data (the folder \"{WEB_DATA}\") was kept in\n{}\nDelete that folder to forget it.", dir.display());
     }
+    if kept_mail {
+        words += &format!("\n\nOutlook Express's play mailbox (the folder \"{MAIL_DATA}\") was kept in\n{}\nDelete that folder to forget it.", dir.display());
+    }
+    if let Some(autohide) = kept_record {
+        words += &format!("\n\n{}", kept_record_words(dir, autohide));
+    }
+    (head, words)
 }
 
 /// Remove's last deletions in the data folder, in an order that leaves it empty when everything
@@ -2263,34 +2598,6 @@ fn wait_for_copies(image: &Path, except: u32, limit: std::time::Duration) -> Vec
         }
         running
     }
-}
-
-/// Wait for this exact process before removing its executable. The directory is
-/// passed as data and is removed only when empty.
-fn delete_after_exit(dir: &Path) -> bool {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let Some(windows) = std::env::var_os("SystemRoot") else { return false };
-    let Ok(image) = fs::symlink_metadata(dir.join("bevel95.exe")) else { return false };
-    let shell = PathBuf::from(windows).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    const DELETE_SELF: &str = r#"
-        Wait-Process -Id ([int]$env:BEVEL95_SETUP_PID) -ErrorAction SilentlyContinue
-        $folder = [IO.DirectoryInfo]::new($env:BEVEL95_SETUP_DIR)
-        if (!$folder.Exists -or ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) { exit }
-        $file = [IO.FileInfo]::new([IO.Path]::Combine($folder.FullName, 'bevel95.exe'))
-        for ($i = 0; $i -lt 20; $i++) {
-            $file.Refresh()
-            if (!$file.Exists -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-                $file.LastWriteTimeUtc.ToFileTimeUtc() -ne [int64]$env:BEVEL95_SETUP_WRITTEN) { exit }
-            try { $file.Delete(); break } catch [IO.IOException] { Start-Sleep -Milliseconds 250 }
-        }
-        try { $folder.Delete($false) } catch [IO.IOException] {}
-    "#;
-    std::process::Command::new(shell)
-        .args(["-NoProfile", "-NonInteractive", "-Command", DELETE_SELF])
-        .env("BEVEL95_SETUP_DIR", dir).env("BEVEL95_SETUP_PID", std::process::id().to_string())
-        .env("BEVEL95_SETUP_WRITTEN", image.last_write_time().to_string())
-        .current_dir(std::env::temp_dir()).creation_flags(CREATE_NO_WINDOW).spawn().is_ok()
 }
 
 /// Closes a running bar (Windows' taskbar comes back) the way the desktop shortcut "Restore
@@ -2873,6 +3180,245 @@ mod tests {
         assert!(said.len() == 1 && said[0].contains("could not write the new version") && said[0].ends_with("Nothing was changed."), "{said:?}");
         assert!(!dir.join(package::BAR).exists(), "nothing was left behind");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A removal's world for the tests: answers in turn (then OK), and what was done outside the
+    /// folder, in order.
+    struct Fake {
+        answers: Vec<i32>,
+        asked: Vec<String>,
+        close: crate::setup_close::Outcome,
+        open: Vec<&'static str>,
+        browser: bool,
+        bar_ran: bool,
+        left: Vec<u32>,
+        other: bool,
+        restored: crate::explorer::Restored,
+        shortcuts: Vec<PathBuf>,
+        done: Vec<&'static str>,
+    }
+
+    impl Fake {
+        fn new(answers: &[i32]) -> Fake {
+            Fake {
+                answers: answers.to_vec(),
+                asked: Vec::new(),
+                close: crate::setup_close::Outcome::GoOn { closed: false },
+                open: Vec::new(),
+                browser: false,
+                bar_ran: true,
+                left: Vec::new(),
+                other: false,
+                restored: crate::explorer::Restored::PutBack,
+                shortcuts: Vec::new(),
+                done: Vec::new(),
+            }
+        }
+    }
+
+    impl Removing for Fake {
+        fn ask(&mut self, text: &str, _style: MESSAGEBOX_STYLE) -> i32 {
+            self.asked.push(text.to_string());
+            if self.answers.is_empty() { windows_sys::Win32::UI::WindowsAndMessaging::IDOK } else { self.answers.remove(0) }
+        }
+        fn close_programs(&mut self, _dir: &Path) -> crate::setup_close::Outcome {
+            self.done.push("asked about the open programs");
+            self.close
+        }
+        fn open_programs(&mut self, _dir: &Path) -> Vec<&'static str> {
+            self.open.clone()
+        }
+        fn browser_open(&mut self, _dir: &Path) -> bool {
+            self.browser
+        }
+        fn close_bar(&mut self, _installed: &Path) -> bool {
+            self.done.push("closed the bar");
+            self.bar_ran
+        }
+        fn copies_left(&mut self, _installed: &Path) -> Vec<u32> {
+            self.left.clone()
+        }
+        fn start_bar(&mut self, _installed: &Path, _dir: &Path) {
+            self.done.push("started the bar");
+        }
+        fn other_bar(&mut self) -> bool {
+            self.other
+        }
+        fn restore(&mut self, _dir: &Path) -> crate::explorer::Restored {
+            self.done.push("restored");
+            self.restored
+        }
+        fn start_with_windows_off(&mut self, _installed: &Path) {
+            self.done.push("start with Windows off");
+        }
+        fn remove_entry(&mut self, _dir: &Path) {
+            self.done.push("entry removed");
+        }
+        fn own_shortcuts(&mut self, _installed: &Path) -> Vec<PathBuf> {
+            self.shortcuts.clone()
+        }
+        fn log(&mut self, _line: &str) {}
+    }
+
+    /// A scratch installed copy: the programs, the art files, data files, a taskbar record, Web data,
+    /// Mail, a file of the person's own (`mine`), and a desktop shortcut standing for Bevel95's own.
+    fn scratch_copy(name: &str, mine: bool) -> (PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("bevel95-remove-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("Bevel95");
+        fs::create_dir_all(dir.join("programs")).unwrap();
+        fs::create_dir_all(dir.join(WEB_DATA).join("EBWebView")).unwrap();
+        fs::create_dir_all(dir.join(MAIL_DATA).join("Inbox")).unwrap();
+        fs::create_dir_all(root.join("Desktop")).unwrap();
+        for file in [package::BAR, package::ART, "bevel95.old.0123456789abcdef.dat", UNINSTALLER, UNINSTALLER_DATA] {
+            fs::write(dir.join(file), b"MZ").unwrap();
+        }
+        for (_, file) in start_menu::companions() {
+            fs::write(dir.join("programs").join(file), b"MZ").unwrap();
+        }
+        for file in ["settings.txt", "minefield.txt", "bevel95.log", RECORD, "windows-taskbar-seen.txt"] {
+            fs::write(dir.join(file), b"x\n").unwrap();
+        }
+        fs::write(dir.join(WEB_DATA).join("EBWebView").join("History"), b"made up").unwrap();
+        fs::write(dir.join(MAIL_DATA).join("Inbox").join("1.mail"), b"made up").unwrap();
+        if mine {
+            fs::write(dir.join("mine.doc"), b"the person's own").unwrap();
+        }
+        fs::write(root.join("Desktop").join("Bevel95.lnk"), b"link").unwrap();
+        (root, dir)
+    }
+
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut n: Vec<String> = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        n.sort();
+        n
+    }
+
+    /// Remove's decisions (decisions.md, "Bevel95 Setup": Inno Setup's uninstaller removes the files),
+    /// through the seam: every No and Cancel removes nothing and closes no bar; a bar finishing a file
+    /// job stops it (the bar started again); the browser open stops it; for the uninstaller the program
+    /// files and Inno's own stay (it deletes them), Bevel95's data, shortcuts and Start with Windows go,
+    /// the entry is left for it; the person's own file stays, and with it the folder.
+    #[test]
+    fn remove_asks_before_anything_and_leaves_the_program_files_to_the_uninstaller() {
+        use crate::setup_close::Outcome;
+        use windows_sys::Win32::UI::WindowsAndMessaging::IDNO;
+        let everything = |dir: &Path| (names_in(dir), names_in(&dir.join("programs")));
+        // No to Remove's question: nothing at all.
+        let (root, dir) = scratch_copy("no", true);
+        let before = everything(&dir);
+        let mut w = Fake::new(&[IDNO]);
+        assert_eq!(remove_with(&mut w, &dir, false, ProgramFiles::ForTheUninstaller), Removal::Cancelled);
+        assert_eq!(w.asked.len(), 1);
+        assert!(w.asked[0].starts_with("Remove Bevel95 from this computer?"));
+        assert!(w.done.is_empty(), "{:?}", w.done);
+        assert_eq!(everything(&dir), before);
+        // Cancel at the open programs: nothing removed, no bar closed.
+        let mut w = Fake::new(&[IDYES]);
+        w.close = Outcome::Cancelled;
+        assert_eq!(remove_with(&mut w, &dir, false, ProgramFiles::ForTheUninstaller), Removal::Cancelled);
+        assert_eq!(w.done, ["asked about the open programs"]);
+        assert_eq!(everything(&dir), before);
+        // The browser open: stopped, said, nothing removed.
+        let mut w = Fake::new(&[IDYES]);
+        w.browser = true;
+        assert_eq!(remove_with(&mut w, &dir, false, ProgramFiles::ForTheUninstaller), Removal::Stopped);
+        assert_eq!(w.asked.last().unwrap(), BROWSER_OPEN_REMOVE);
+        assert!(!w.done.contains(&"closed the bar"));
+        assert_eq!(everything(&dir), before);
+        // The old bar still finishing a file job (it holds the mark): stopped after the questions, the
+        // bar it closed started again, nothing removed, the programs' closing said.
+        bevel_winkit::jobs::mark_finishing();
+        let mut w = Fake::new(&[IDYES, IDYES, IDYES]);
+        w.close = Outcome::GoOn { closed: true };
+        w.left = vec![std::process::id()];
+        assert_eq!(remove_with(&mut w, &dir, false, ProgramFiles::ForTheUninstaller), Removal::Stopped);
+        assert_eq!(w.done, ["asked about the open programs", "closed the bar", "started the bar"]);
+        assert_eq!(w.asked.last().unwrap(), &after_closing(STILL_FINISHING_REMOVE, true));
+        assert_eq!(everything(&dir), before);
+        // Another copy's bar: stopped, nothing removed.
+        let mut w = Fake::new(&[IDYES]);
+        w.other = true;
+        assert_eq!(remove_with(&mut w, &dir, false, ProgramFiles::ForTheUninstaller), Removal::Stopped);
+        assert_eq!(everything(&dir), before);
+        // Yes, No to the web browser's data, Yes to the mailbox: for the uninstaller.
+        let mut w = Fake::new(&[IDYES, IDNO, IDYES]);
+        w.shortcuts = vec![root.join("Desktop").join("Bevel95.lnk")];
+        let Removal::Done { head, notes, warn } = remove_with(&mut w, &dir, false, ProgramFiles::ForTheUninstaller) else { panic!() };
+        assert_eq!(w.asked.len(), 3, "{:?}", w.asked);
+        assert!(w.asked[1].contains("Web data") && w.asked[2].contains("play mailbox"));
+        assert_eq!(w.done, ["asked about the open programs", "closed the bar", "restored", "start with Windows off"], "no entry: the uninstaller removes it last");
+        assert_eq!(head, "Bevel95 was removed from this computer.");
+        assert!(notes.contains("\"Web data\") was kept") && !notes.contains("mailbox"), "{notes}");
+        assert!(!warn);
+        let mut kept = vec![package::ART, package::BAR, "bevel95.old.0123456789abcdef.dat", "mine.doc", "programs", UNINSTALLER_DATA, UNINSTALLER, WEB_DATA];
+        kept.sort();
+        assert_eq!(names_in(&dir), kept, "the program files and Inno's are the uninstaller's to delete");
+        assert_eq!(names_in(&dir.join("programs")).len(), start_menu::companions().count());
+        assert!(names_in(&root.join("Desktop")).is_empty(), "Bevel95's own shortcut went");
+        // What the uninstaller is told for its end.
+        let said = uninstall_answer(&head, &notes, warn).lines;
+        assert_eq!(said[0], "done Bevel95 was removed from this computer.");
+        assert!(said[1].starts_with("say The web browser's data") && !said.contains(&"warn".to_string()), "{said:?}");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Remove without an uninstaller (a copy installed by 0.1.12 or 0.1.13, Bevel95's own Setup, or
+    /// tools\install.ps1): the program files go too and the entry, but never the running program
+    /// itself: the installed program says its own file is left and its folder can be deleted. Another
+    /// program (a one file's Setup) removes bevel95.exe and the folder.
+    #[test]
+    fn remove_without_an_uninstaller_never_deletes_the_running_program() {
+        for here_installed in [true, false] {
+            let (root, dir) = scratch_copy(&format!("here-{here_installed}"), false);
+            fs::remove_file(dir.join(UNINSTALLER)).unwrap();
+            fs::remove_file(dir.join(UNINSTALLER_DATA)).unwrap();
+            let mut w = Fake::new(&[IDYES, IDYES, IDYES]);
+            let Removal::Done { head, notes, warn } = remove_with(&mut w, &dir, false, ProgramFiles::Here { here_installed }) else { panic!() };
+            assert!(w.done.contains(&"entry removed"));
+            assert!(notes.is_empty() && !warn, "{notes}");
+            if here_installed {
+                assert_eq!(names_in(&dir), [package::BAR], "only the running program is left");
+                assert!(head.contains("all but its own program file") && head.contains("its folder opens"), "{head}");
+            } else {
+                assert!(!dir.exists(), "{:?}", names_in(&dir));
+                assert_eq!(head, "Bevel95 was removed from this computer.");
+            }
+            fs::remove_dir_all(&root).unwrap();
+        }
+    }
+
+    /// A silent removal (the uninstaller's /VERYSILENT): asks and says nothing; with a program of the
+    /// copy open it removes nothing (the uninstaller then ends with a failure); otherwise it keeps the
+    /// person's data files and folders (their questions' No) and removes the log and the taskbar's
+    /// per-user files. A record that could not be put back is kept, and said.
+    #[test]
+    fn a_silent_removal_asks_nothing_and_keeps_the_persons_data() {
+        let (root, dir) = scratch_copy("silent", false);
+        let mut w = Fake::new(&[]);
+        w.open = vec!["Calculator"];
+        assert_eq!(remove_with(&mut w, &dir, true, ProgramFiles::ForTheUninstaller), Removal::Stopped);
+        assert!(w.asked.is_empty() && w.done.is_empty(), "{:?} {:?}", w.asked, w.done);
+        let mut w = Fake::new(&[]);
+        assert!(matches!(remove_with(&mut w, &dir, true, ProgramFiles::ForTheUninstaller), Removal::Done { .. }));
+        assert!(w.asked.is_empty(), "{:?}", w.asked);
+        assert!(!w.done.contains(&"asked about the open programs"));
+        let names = names_in(&dir);
+        for kept in ["settings.txt", "minefield.txt", WEB_DATA, MAIL_DATA] {
+            assert!(names.contains(&kept.to_string()), "{kept}: {names:?}");
+        }
+        for gone in ["bevel95.log", RECORD, "windows-taskbar-seen.txt"] {
+            assert!(!names.contains(&gone.to_string()), "{gone}");
+        }
+        fs::remove_dir_all(&root).unwrap();
+        // A record that could not be put back stays, and the words say what to do by hand.
+        let (root, dir) = scratch_copy("kept-record", false);
+        let mut w = Fake::new(&[IDYES, IDYES, IDYES]);
+        w.restored = crate::explorer::Restored::Kept { why: crate::explorer::Kept::NoTaskbar, autohide: false };
+        let Removal::Done { notes, warn, .. } = remove_with(&mut w, &dir, false, ProgramFiles::ForTheUninstaller) else { panic!() };
+        assert!(warn && notes.contains("Taskbar behaviors"), "{notes}");
+        assert!(dir.join(RECORD).exists());
+        fs::remove_dir_all(&root).unwrap();
     }
 
     /// Remove's own question: Yes or No, No the default (the review of 2026-12-03, finding 8).
@@ -3493,10 +4039,31 @@ mod tests {
         assert_eq!(text("DisplayName"), NAME);
         assert_eq!(text("Publisher"), NAME, "PROVISIONAL: the name until the owner decides");
         assert_eq!(text("DisplayVersion"), VERSION);
+        // (No uninstaller in that made-up folder: the old command, Remove without an uninstaller.)
         assert_eq!(text("UninstallString"), "\"C:\\Users\\someone\\AppData\\Local\\Bevel95\\bevel95.exe\" --uninstall");
+        assert!(!values.iter().any(|(n, _)| *n == "QuietUninstallString"));
         assert_eq!(text("DisplayIcon"), "C:\\Users\\someone\\AppData\\Local\\Bevel95\\bevel95.exe,0");
         assert!(values.iter().any(|(n, v)| *n == "EstimatedSize" && matches!(v, RegValue::Number(15_000))));
         assert_eq!(entry_key(), "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Bevel95");
+        // A copy the installer made has Inno Setup's uninstaller: the entry runs it, /SILENT (Bevel95's own
+        // question instead of Inno's), and quietly with /VERYSILENT.
+        let with = uninstall_strings(dir, true);
+        let of = |name: &str| match with.iter().find(|(n, _)| *n == name) {
+            Some((_, RegValue::Text(t))) => t.clone(),
+            _ => panic!("{name}"),
+        };
+        assert_eq!(of("UninstallString"), "\"C:\\Users\\someone\\AppData\\Local\\Bevel95\\unins000.exe\" /SILENT");
+        assert_eq!(of("QuietUninstallString"), "\"C:\\Users\\someone\\AppData\\Local\\Bevel95\\unins000.exe\" /VERYSILENT /SUPPRESSMSGBOXES");
+        // On disk: only with both of Inno's files is there an uninstaller.
+        let scratch = std::env::temp_dir().join(format!("bevel95-uninstaller-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&scratch);
+        fs::create_dir_all(&scratch).unwrap();
+        assert!(uninstaller_in(&scratch).is_none());
+        fs::write(scratch.join(UNINSTALLER), b"MZ").unwrap();
+        assert!(uninstaller_in(&scratch).is_none(), "without its data file");
+        fs::write(scratch.join(UNINSTALLER_DATA), b"data").unwrap();
+        assert_eq!(uninstaller_in(&scratch), Some(scratch.join(UNINSTALLER)));
+        fs::remove_dir_all(&scratch).unwrap();
     }
 
     #[test]
@@ -3547,12 +4114,31 @@ mod tests {
             assert!(files.contains(&line.as_str()), "{line}");
         }
         assert!(files.iter().all(|l| !l.contains(".txt") && !l.contains('*')), "no data file, no wildcard");
+        // The uninstaller deletes exactly the program files (and the old art files), then the two
+        // folders if empty: never a data file, never a whole folder.
+        let deletes: Vec<&str> = iss.split("\n[UninstallDelete]\n").nth(1).unwrap().split("\n[").next().unwrap().lines().filter(|l| !l.starts_with(';') && !l.trim().is_empty()).collect();
+        let mut expected = vec![
+            r#"Type: files; Name: "{app}\bevel95.exe""#.to_string(),
+            r#"Type: files; Name: "{app}\bevel95.dat""#.to_string(),
+            r#"Type: files; Name: "{app}\bevel95.old.*.dat""#.to_string(),
+        ];
+        expected.extend(start_menu::companions().map(|(_, file)| format!(r#"Type: files; Name: "{{app}}\programs\{file}""#)));
+        expected.push(r#"Type: dirifempty; Name: "{app}\programs""#.to_string());
+        expected.push(r#"Type: dirifempty; Name: "{app}""#.to_string());
+        assert_eq!(deletes, expected);
+        // The uninstaller's checks of program files left over name every program too.
+        for (_, file) in start_menu::companions() {
+            assert!(iss.contains(&format!("NoteIfLeft(Result, 'programs\\{file}');")), "{file}");
+        }
+        assert!(iss.contains("'--prepare-uninstall \"'") && iss.contains("usUninstall: PrepareUninstall;") && iss.contains("usPostUninstall: RemoveEntry;"));
+        assert!(iss.contains(r"Result := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Bevel95';"));
+        assert_eq!(entry_key(), "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Bevel95");
         for setting in [
             "PrivilegesRequired=lowest",
             "DefaultDirName={%LOCALAPPDATA|{localappdata}}\\Bevel95",
             "UsePreviousAppDir=no",
             "DisableDirPage=yes",
-            "Uninstallable=no",
+            "Uninstallable=yes",
             "CreateUninstallRegKey=no",
             "CloseApplications=no",
             "RestartApplications=no",
@@ -3573,6 +4159,10 @@ mod tests {
             ("PrepareRefused", PREPARE_REFUSED),
             ("FinishFailedCode", FINISH_FAILED),
             ("FinishNotDone", FINISH_NOT_DONE),
+            ("UninstallPrepared", UNINSTALL_PREPARED),
+            ("UninstallCancelled", UNINSTALL_CANCELLED),
+            ("UninstallStopped", UNINSTALL_STOPPED),
+            ("UninstallRefused", UNINSTALL_REFUSED),
         ] {
             assert!(iss.contains(&format!("  {name} = {code};")), "{name}");
         }
@@ -3584,11 +4174,12 @@ mod tests {
         // W8 and S5: after a finish step no bar is started unless the step stopped before the bar
         // and the installed bar says its art file fits; never after FinishFailedCode.
         assert!(iss.contains("'--art-fits'"));
-        // Every start of the bar by the script (three: a crashed prepare step, a finish step that did
-        // not get as far as the bar, an install given up after the bar was closed) asks it first.
+        // Every start of the bar by the script (four: a crashed prepare step, a finish step that did
+        // not get as far as the bar, an install given up after the bar was closed, and a crashed
+        // --prepare-uninstall after it closed the bar) asks it first.
         assert_eq!(iss.matches("StartBar;").count(), 2, "StartBar is called in one place only");
         assert!(iss.contains("procedure StartBarIfItFits;\nbegin\n  if InstalledBarFits then\n    StartBar;\nend;"));
-        assert_eq!(iss.matches("StartBarIfItFits;").count(), 4, "the procedure and its three calls");
+        assert_eq!(iss.matches("StartBarIfItFits;").count(), 5, "the procedure and its four calls");
         // The review of 2026-12-04: a finish that failed is never reported as installed and gives a
         // non-zero exit code (M1, M2); /SILENT with /SUPPRESSMSGBOXES is silent for Bevel95's own
         // steps too (S1).

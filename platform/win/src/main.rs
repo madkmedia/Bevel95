@@ -4,7 +4,9 @@
 //! One program, several jobs, picked by the first argument:
 //! - (none)                  the bar (a copy not yet set up shows Bevel95 Setup first: install.rs)
 //! - `--setup`               Bevel95 Setup even for the installed copy (to remove Bevel95)
-//! - `--uninstall`           Setup's Remove, with its question (Windows' list of installed apps)
+//! - `--uninstall`           Remove (the entry of 0.1.10 to 0.1.13): the installed folder's uninstaller,
+//!   or Remove without one (never the running program itself)
+//! - `--prepare-uninstall <folder> <answer file> [--silent]`  the uninstaller: before it deletes the files
 //! - `--welcome`             the running bar shows its first-launch welcome as a trial (saved only at OK)
 //! - `--restore`             emergency: close a running bar and restore the Windows taskbar
 //! - `--prepare-install <folder> <answer file> [--silent]`  the installer: before it copies the files
@@ -202,6 +204,10 @@ fn main() {
         // the files (run with the new bar from its temporary folder) and after.
         Some("--prepare-install") => install::prepare_install(&args),
         Some("--finish-install") => install::finish_install(&args),
+        // The uninstaller's one job (Inno Setup's, before it deletes the program files): Remove's
+        // questions and everything but the program files. Like `--uninstall`, it never reads the art
+        // file (Windows' own message boxes; the open programs' window draws without it).
+        Some("--prepare-uninstall") => install::prepare_uninstall(&args),
         // The installer's quick question after a finish step that did not get as far as the bar
         // (W8): 0 when this bar's art file fits it as the bar's own start would find it, else 1.
         // It starts nothing and writes nothing.
@@ -576,7 +582,7 @@ mod tests {
         for job in [None, Some("--setup"), Some("--after"), Some("--prepare-install"), Some("--finish-install"), Some("--list-windows"), Some("--list-programs"), Some("--list-status")] {
             assert_eq!(art_need(job), ArtNeed::Needed, "{job:?}");
         }
-        for job in ["--restore", "--uninstall", "--watchdog", "--watchdog-launch", "--other"] {
+        for job in ["--restore", "--uninstall", "--prepare-uninstall", "--watchdog", "--watchdog-launch", "--other"] {
             assert_eq!(art_need(Some(job)), ArtNeed::Never, "{job}");
         }
         // Without a need nothing stops the job; a missing file stops the bar with the message.

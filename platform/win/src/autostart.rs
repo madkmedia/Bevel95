@@ -224,12 +224,18 @@ fn open(key: &str, create: bool) -> Result<HKEY, u32> {
 
 /// Deletes our value from `key`; fine if the key or the value is not there.
 fn delete(key: &str) -> Result<(), String> {
+    delete_value(key, VALUE)
+}
+
+/// Deletes the value `value` from `key` under HKEY_CURRENT_USER; fine if the key or the value is not
+/// there.
+pub(crate) fn delete_value(key: &str, value: &str) -> Result<(), String> {
     let handle = match open(key, false) {
         Ok(handle) => handle,
         Err(ERROR_FILE_NOT_FOUND) => return Ok(()), // no such key: nothing to delete
         Err(e) => return Err(format!("cannot open a key (error {e})")),
     };
-    let name = wide(VALUE);
+    let name = wide(value);
     // SAFETY: `handle` is an open key; closed right after.
     let status = unsafe {
         let status = RegDeleteValueW(handle, name.as_ptr());

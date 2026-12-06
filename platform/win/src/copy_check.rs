@@ -184,7 +184,7 @@ mod tests {
         assert_eq!(verdict(&zip.join("bevel95.exe"), false), Verdict::FromZip);
         // Only the person's starts of the bar ask; every other job works in any of these copies.
         assert!(checks(None) && checks(Some("--setup")));
-        for job in ["--restore", "--uninstall", "--watchdog", "--watchdog-launch", "--after", "--prepare-install", "--finish-install", "--art-fits", "--list-status", "--welcome"] {
+        for job in ["--restore", "--uninstall", "--prepare-uninstall", "--watchdog", "--watchdog-launch", "--after", "--prepare-install", "--finish-install", "--art-fits", "--list-status", "--welcome"] {
             assert!(!checks(Some(job)), "{job}");
         }
         std::fs::remove_dir_all(&base).unwrap();

@@ -13,14 +13,26 @@ puts Windows' own taskbar setting back from `windows-taskbar-state.txt`; if it c
 to do that by hand and keeps that file (and the folder). Files you put there yourself stay, and
 so does the folder then.
 
+An installed copy is removed by the installer's own uninstaller (`unins000.exe`, below): it lets
+Bevel95 ask its questions and remove the files above first, then deletes the programs. A silent
+removal (`unins000.exe /VERYSILENT`) asks nothing, removes nothing while one of Bevel95's programs
+is open, and keeps your settings, scores and the two folders (only the programs, the shortcuts,
+the log and the taskbar files go). A copy without that uninstaller (installed by 0.1.12 or 0.1.13
+and never updated since, or a copy you made yourself) removes everything but its own
+`bevel95.exe`, which cannot delete itself while it runs: it says so and opens the folder for you
+to delete it.
+
 - `bevel95.exe` and the `programs` folder: the programs.
 - `bevel95.dat`: the pictures and letters all the programs share (Windows XP's and 7's, the
   larger letters, the wallpapers), kept once instead of inside each program. Every running
   program maps it read-only (Windows then keeps one copy in memory for all of them and reads only
-  the parts that are drawn). The installer puts it in place as it is in the portable zip (the
-  installer writes no other file of its own: no uninstaller, no log). It belongs to its version: a program that finds it missing or from
+  the parts that are drawn). The installer puts it in place as it is in the portable zip. It belongs to its version: a program that finds it missing or from
   another version says so and does not start; run the Bevel95 installer again to put it right.
   The desktop shortcut "Exit Bevel95 - Return to Windows 11" works without it.
+- `unins000.exe` and `unins000.dat`: the uninstaller the installer (Inno Setup) makes, and its list
+  of what it removes; Windows' list of installed apps runs it. It is Inno Setup's standard
+  uninstaller, the same file every Inno Setup installer leaves; it deletes itself when it is done.
+  A portable copy has none.
 - `bevel95.old.<16 letters and digits>.dat`: only after an update that left a program as it was
   because it was open (the installer names it), or one that did not finish: the `bevel95.dat` that update replaced, renamed aside, so
   that program still starts in its old version once it is closed. The letters and digits are that
