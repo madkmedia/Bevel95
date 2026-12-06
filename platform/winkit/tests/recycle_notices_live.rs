@@ -107,3 +107,44 @@ fn record_the_notices_for_own_test_files() {
     drop(watch);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A real emptying, from Windows' side (SHEmptyRecycleBinW without its box, called here, so nothing of
+/// Bevel95's pokes the watch): allowed only on a Recycle Bin that is EMPTY before (counted through the
+/// shell, no name read) and then holds exactly this test's own files. Ignored, and run only when the
+/// person said their Recycle Bin may be emptied (`BEVEL95_MAY_EMPTY_BIN=yes`).
+#[test]
+#[ignore = "empties this PC's Recycle Bin: only when it is empty but for this test's own files"]
+fn a_real_emptying_is_heard() {
+    assert_eq!(std::env::var("BEVEL95_MAY_EMPTY_BIN").as_deref(), Ok("yes"), "only with the person's word");
+    bevel_winkit::com::init();
+    let (before, _) = recycle::query().expect("Windows counts the Recycle Bin");
+    assert_eq!(before, 0, "the Recycle Bin is not empty: nothing was done");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("..\\..\\private\\probes\\recycle\\scratch");
+    std::fs::create_dir_all(&dir).unwrap();
+    let full = std::fs::canonicalize(&dir).unwrap().to_string_lossy().into_owned();
+    let dir = PathBuf::from(full.strip_prefix(r"\\?\").unwrap_or(&full));
+    let names = ["Bevel95 empty test 1.txt", "Bevel95 empty test 2.txt", "Bevel95 empty test 3.txt"];
+    for n in names {
+        std::fs::write(dir.join(n), b"empty test").unwrap();
+        to_bin(&dir.join(n));
+    }
+    let (count, _) = recycle::query().unwrap();
+    let mine: Vec<recycle::BinItem> = recycle::read().unwrap().into_iter().filter(|i| i.origin.eq_ignore_ascii_case(&dir.to_string_lossy()) && names.contains(&i.name.as_str())).collect();
+    if count != names.len() as i64 || mine.len() != names.len() {
+        // Something else is in it: nothing is emptied, only this test's own items go, one by one.
+        for i in mine {
+            let _ = recycle::delete_for_good(&[i.id], 0);
+        }
+        panic!("the Recycle Bin held {count} items, not this test's {}: nothing was emptied", names.len());
+    }
+    let mut watch = BinWatch::new().expect("a watch");
+    show("before the emptying (quiet)", &listen(&mut watch, 1000));
+    use windows_sys::Win32::UI::Shell::{SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHEmptyRecycleBinW};
+    // SAFETY: a null root empties every drive's Recycle Bin, which holds only this test's files.
+    let hr = unsafe { SHEmptyRecycleBinW(std::ptr::null_mut(), std::ptr::null(), SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND) };
+    let heard = listen(&mut watch, 3000);
+    show(&format!("Windows' own emptying of {} test items (0x{hr:08X})", names.len()), &heard);
+    assert_eq!(recycle::query().unwrap().0, 0, "emptied");
+    assert!(heard.iter().any(|h| h.about != About::Bevel95), "Windows tells of an emptying");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
