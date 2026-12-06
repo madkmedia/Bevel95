@@ -4287,6 +4287,18 @@ mod tests {
         assert!(iss.contains(&format!("Result := '{}';", BUSY.replace("\n\n", "' + #13#10#13#10 + '"))), "the same words on both sides");
         assert!(iss.contains(r"Result := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\Bevel95';"));
         assert_eq!(entry_key(), "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Bevel95");
+        // M1 after the person's decision of 2026-12-06: Yes also removes Bevel95's own desktop
+        // shortcuts (every name they have had, as Remove's own_links_on) and Start with Windows (the
+        // same value and keys as autostart.rs), only when they point at this copy.
+        assert!(iss.contains(&format!("RemoveOwnLink(Result, '{}', False);", bevel_core::own_shortcuts::START_NAME)));
+        for name in bevel_core::own_shortcuts::exit_names(None) {
+            assert!(iss.contains(&format!("RemoveOwnLink(Result, '{name}', True);")), "{name}");
+        }
+        assert!(iss.contains(&format!("(Trim(Args) <> '{}')", bevel_core::own_shortcuts::EXIT_ARGUMENTS)));
+        assert!(iss.contains("  RunValue = 'Bevel95';"));
+        assert!(iss.contains(r"Result := 'Software\Microsoft\Windows\CurrentVersion\Run';"));
+        assert!(iss.contains(r"Result := 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run';"));
+        assert!(iss.contains("  if FilesOnly then\n    FilesOnlyLeft := OwnShortcutsOff + StartWithWindowsOff;"));
         for setting in [
             "PrivilegesRequired=lowest",
             "DefaultDirName={%LOCALAPPDATA|{localappdata}}\\Bevel95",

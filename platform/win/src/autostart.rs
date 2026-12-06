@@ -247,3 +247,22 @@ pub(crate) fn delete_value(key: &str, value: &str) -> Result<(), String> {
         error => Err(format!("RegDeleteValueW error {error}")),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// For the uninstaller's trials (private probes): Start with Windows switched on for the program
+    /// `BEVEL95_TRIAL_PROGRAM` by this module's own code, in Setup's scratch key only
+    /// (`BEVEL95_SETUP_TEST` must be set; never the real Run key).
+    #[test]
+    #[ignore = "writes Start with Windows into Setup's scratch key only (BEVEL95_SETUP_TEST)"]
+    fn start_with_windows_in_the_scratch_key_for_a_trial() {
+        assert!(test_key().is_some(), "only in Setup's test mode");
+        let program = std::env::var("BEVEL95_TRIAL_PROGRAM").expect("BEVEL95_TRIAL_PROGRAM names the scratch program");
+        let program = std::path::Path::new(&program);
+        assert!(run_key().starts_with("Software\\") && !run_key().contains("Microsoft"));
+        switch_on_with(command_for(program)).unwrap();
+        assert!(points_to(program));
+    }
+}

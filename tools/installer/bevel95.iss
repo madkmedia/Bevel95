@@ -177,6 +177,61 @@ const
     (platform/win/src/install.rs: BUSY_MUTEX; Bevel95's own Setup takes it too). }
   BusyMutex = 'Bevel95.InstallOrRemove';
   ErrorAlreadyExists = 183;
+  { Windows' shortcut object (ShObjIdl.h), to read a desktop shortcut's target and arguments when
+    Bevel95's own program is gone (M1). }
+  CLSID_ShellLink = '{00021401-0000-0000-C000-000000000046}';
+  { The Start with Windows value's name (platform/win/src/autostart.rs: VALUE). }
+  RunValue = 'Bevel95';
+
+type
+  TWin32FindDataW = record
+    dwFileAttributes: DWORD;
+    ftCreationTime: TFileTime;
+    ftLastAccessTime: TFileTime;
+    ftLastWriteTime: TFileTime;
+    nFileSizeHigh: DWORD;
+    nFileSizeLow: DWORD;
+    dwReserved0: DWORD;
+    dwReserved1: DWORD;
+    cFileName: array[0..259] of Char;
+    cAlternateFileName: array[0..13] of Char;
+  end;
+
+  IShellLinkW = interface(IUnknown)
+    '{000214F9-0000-0000-C000-000000000046}'
+    function GetPath(pszFile: String; cchMaxPath: Integer; var FindData: TWin32FindDataW; fFlags: DWORD): HResult;
+    function GetIDList(var ppidl: DWORD): HResult;
+    function SetIDList(pidl: DWORD): HResult;
+    function GetDescription(pszName: String; cchMaxName: Integer): HResult;
+    function SetDescription(pszName: String): HResult;
+    function GetWorkingDirectory(pszDir: String; cchMaxPath: Integer): HResult;
+    function SetWorkingDirectory(pszDir: String): HResult;
+    function GetArguments(pszArgs: String; cchMaxPath: Integer): HResult;
+    function SetArguments(pszArgs: String): HResult;
+    function GetHotkey(var pwHotkey: Word): HResult;
+    function SetHotkey(wHotkey: Word): HResult;
+    function GetShowCmd(out piShowCmd: Integer): HResult;
+    function SetShowCmd(iShowCmd: Integer): HResult;
+    function GetIconLocation(pszIconPath: String; cchIconPath: Integer; out piIcon: Integer): HResult;
+    function SetIconLocation(pszIconPath: String; iIcon: Integer): HResult;
+    function SetRelativePath(pszPathRel: String; dwReserved: DWORD): HResult;
+    function Resolve(Wnd: HWND; fFlags: DWORD): HResult;
+    function SetPath(pszFile: String): HResult;
+  end;
+
+  IPersist = interface(IUnknown)
+    '{0000010C-0000-0000-C000-000000000046}'
+    function GetClassID(var classID: TGUID): HResult;
+  end;
+
+  IPersistFile = interface(IPersist)
+    '{0000010B-0000-0000-C000-000000000046}'
+    function IsDirty: HResult;
+    function Load(pszFileName: String; dwMode: Longint): HResult;
+    function Save(pszFileName: String; fRemember: BOOL): HResult;
+    function SaveCompleted(pszFileName: String): HResult;
+    function GetCurFile(out pszFileName: String): HResult;
+  end;
 
 var
   Answer: TArrayOfString;
@@ -188,8 +243,13 @@ var
   FinishHandledBar: Boolean;
   { --prepare-uninstall's answer file: the closing words ("done", "say" and "warn" lines). }
   UninstallAnswer: TArrayOfString;
-  { Bevel95's own program could not be run, and the person chose to remove the program files only (M1). }
+  { Bevel95's own program could not be run, and the person chose to remove what the uninstaller can
+    remove without it (M1): the program files, Bevel95's desktop shortcuts, its Start with Windows
+    entry and its installed-apps entry, never a data file. }
   FilesOnly: Boolean;
+  { After FilesOnly's removal: what of the shortcuts and the Start with Windows entry could not be
+    removed (the closing words name it), one a line; empty when everything went. }
+  FilesOnlyLeft: String;
   { The lock BusyMutex, held while this installer or uninstaller runs. }
   BusyHandle: THandle;
 
@@ -537,8 +597,10 @@ begin
 end;
 
 { Bevel95's own program is missing (an antivirus may have removed it) or cannot start (M1): its
-  questions cannot be asked. Instead of a removal that can never happen, the person may remove the
-  remaining program files: exactly the [UninstallDelete] list and the entry, nothing of their data.
+  questions cannot be asked. Instead of a removal that can never happen, the person may remove what
+  the uninstaller can remove without it: exactly the [UninstallDelete] list, Bevel95's own desktop
+  shortcuts and Start with Windows entry when they point at this copy (OwnShortcutsOff,
+  StartWithWindowsOff; the person's decision of 2026-12-06), and the entry; nothing of their data.
   No is the default; a silent uninstall answers No (and ends with a non-zero exit code). Running the
   installer again repairs the copy instead. }
 procedure ProgramNotRun(Why: String);
@@ -554,12 +616,12 @@ begin
     Log('a silent uninstall removes nothing without Bevel95''s program');
     Abort;
   end;
-  if MsgBox(Why + ', so its questions cannot be asked.' + #13#10#13#10 + 'Remove Bevel95''s remaining program files? Your settings and data are kept.' + #13#10#13#10 + 'To repair this copy instead, choose No and run the Bevel95 installer again: it puts the program back, and Bevel95 can then be removed as usual.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then
+  if MsgBox(Why + ', so its questions cannot be asked.' + #13#10#13#10 + 'Remove Bevel95''s remaining program files, its desktop shortcuts and its Start with Windows entry? Your settings and data are kept.' + #13#10#13#10 + 'To repair this copy instead, choose No and run the Bevel95 installer again: it puts the program back, and Bevel95 can then be removed as usual.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then
   begin
     Log('the person answered No: nothing was removed');
     Abort;
   end;
-  Log('the person answered Yes: only the program files and the entry are removed');
+  Log('the person answered Yes: the program files, the shortcuts, Start with Windows and the entry are removed');
   FilesOnly := True;
 end;
 
@@ -587,6 +649,7 @@ var
 begin
   SetArrayLength(UninstallAnswer, 0);
   FilesOnly := False;
+  FilesOnlyLeft := '';
   Bar := ExpandConstant('{app}\bevel95.exe');
   if not FileExists(Bar) then
   begin
@@ -732,8 +795,149 @@ begin
   RegDeleteValue(HKCU, EntryKey, 'QuietUninstallString');
 end;
 
+{ Where Bevel95's desktop shortcuts are (platform/win/src/install.rs: desktop_dir): the person's
+  desktop, or in Bevel95's test mode a Desktop folder beside the installed folder. }
+function DesktopFolder: String;
+begin
+  if GetEnv('BEVEL95_SETUP_TEST') <> '' then
+    Result := ExtractFileDir(RemoveBackslashUnlessRoot(ExpandConstant('{app}'))) + '\Desktop'
+  else
+    Result := ExpandConstant('{userdesktop}');
+end;
+
+{ The text in Buffer up to its first null. }
+function UpToNull(Buffer: String): String;
+var
+  N: Integer;
+begin
+  N := Pos(#0, Buffer);
+  if N > 0 then
+    Result := Copy(Buffer, 1, N - 1)
+  else
+    Result := Trim(Buffer);
+end;
+
+{ A shortcut file's target and arguments, read by Windows' own shortcut object (never resolved:
+  nothing is searched for). False when it is not there or cannot be read. }
+function ShortcutOf(Link: String; var Target, Args: String): Boolean;
+var
+  Obj: IUnknown;
+  ShellLink: IShellLinkW;
+  PersistFile: IPersistFile;
+  FindData: TWin32FindDataW;
+begin
+  Result := False;
+  if not FileExists(Link) then
+    Exit;
+  try
+    Obj := CreateComObject(StringToGuid(CLSID_ShellLink));
+    ShellLink := IShellLinkW(Obj);
+    PersistFile := IPersistFile(Obj);
+    OleCheck(PersistFile.Load(Link, 0));
+    Target := StringOfChar(' ', 1024);
+    OleCheck(ShellLink.GetPath(Target, 1024, FindData, 0));
+    Target := UpToNull(Target);
+    Args := StringOfChar(' ', 1024);
+    OleCheck(ShellLink.GetArguments(Args, 1024));
+    Args := UpToNull(Args);
+    Result := True;
+  except
+    Log('a desktop shortcut of Bevel95''s name could not be read: ' + GetExceptionMessage);
+  end;
+end;
+
+{ Removes the desktop shortcut Name when it is Bevel95's own of this copy, as Bevel95's own Remove
+  judges (install.rs: own_links_on): it points at this copy's bevel95.exe (by its path: the file
+  itself is gone), and for an exit shortcut its arguments are exactly --restore. Anything else of that
+  name is left. One that could not be deleted is added to NotRemoved. }
+procedure RemoveOwnLink(var NotRemoved: String; Name: String; ExitShortcut: Boolean);
+var
+  Link, Target, Args: String;
+begin
+  Link := AddBackslash(DesktopFolder) + Name + '.lnk';
+  if not ShortcutOf(Link, Target, Args) then
+    Exit;
+  if CompareText(Target, ExpandConstant('{app}\bevel95.exe')) <> 0 then
+  begin
+    Log('the desktop shortcut "' + Name + '" points elsewhere; it was left');
+    Exit;
+  end;
+  if ExitShortcut and (Trim(Args) <> '--restore') then
+  begin
+    Log('the desktop shortcut "' + Name + '" does something else; it was left');
+    Exit;
+  end;
+  if DeleteFile(Link) then
+    Log('the desktop shortcut "' + Name + '" was removed')
+  else
+  begin
+    Log('the desktop shortcut "' + Name + '" could not be removed');
+    NotRemoved := NotRemoved + #13#10 + Link;
+  end;
+end;
+
+{ Bevel95's own desktop shortcuts of this copy: the start shortcut and the exit shortcut of every
+  name it has had (core/src/own_shortcuts.rs: START_NAME, exit_names). Gives the ones that could not
+  be removed, one a line. }
+function OwnShortcutsOff: String;
+begin
+  Result := '';
+  RemoveOwnLink(Result, 'Bevel95', False);
+  RemoveOwnLink(Result, 'Exit Bevel95 - Return to Windows 11', True);
+  RemoveOwnLink(Result, 'Exit Bevel95 - Return to Windows 10', True);
+  RemoveOwnLink(Result, 'Restore Windows taskbar', True);
+end;
+
+{ The Start with Windows key and Task Manager's switch for it (autostart.rs: run_key, approved_key;
+  under the scratch key in Bevel95's test mode). }
+function RunKey: String;
+begin
+  if GetEnv('BEVEL95_SETUP_TEST') <> '' then
+    Result := 'Software\' + GetEnv('BEVEL95_SETUP_TEST') + '\Run'
+  else
+    Result := 'Software\Microsoft\Windows\CurrentVersion\Run';
+end;
+
+function ApprovedKey: String;
+begin
+  if GetEnv('BEVEL95_SETUP_TEST') <> '' then
+    Result := 'Software\' + GetEnv('BEVEL95_SETUP_TEST') + '\StartupApproved'
+  else
+    Result := 'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run';
+end;
+
+{ Start with Windows off, as Bevel95's own Remove does (autostart::points_to, then set(false)): only
+  when the value "Bevel95" holds this copy's quoted bevel95.exe; then that value and Task Manager's
+  switch of the same name go. Gives what could not be removed (empty when nothing was left). }
+function StartWithWindowsOff: String;
+var
+  Value: String;
+begin
+  Result := '';
+  if not RegQueryStringValue(HKCU, RunKey, RunValue, Value) then
+    Exit;
+  if CompareText(Trim(Value), '"' + ExpandConstant('{app}\bevel95.exe') + '"') <> 0 then
+  begin
+    Log('the Start with Windows entry belongs to another copy; it was left');
+    Exit;
+  end;
+  if RegDeleteValue(HKCU, RunKey, RunValue) then
+  begin
+    Log('the Start with Windows entry was removed');
+    if RegValueExists(HKCU, ApprovedKey, RunValue) and not RegDeleteValue(HKCU, ApprovedKey, RunValue) then
+      Log('Task Manager''s note about the Start with Windows entry could not be removed');
+  end
+  else
+  begin
+    Log('the Start with Windows entry could not be removed');
+    Result := #13#10 + 'Bevel95''s Start with Windows entry (switch it off in Task Manager''s Startup apps)';
+  end;
+end;
+
 procedure AfterTheFiles;
 begin
+  if FilesOnly then
+    FilesOnlyLeft := OwnShortcutsOff + StartWithWindowsOff;
   if LeftFiles <> '' then
     KeepEntryForLeftFiles
   else
@@ -782,8 +986,14 @@ begin
   end;
   if FilesOnly then
   begin
-    Head := 'Bevel95''s program files were removed. Your settings and data were kept in' + #13#10 + ExpandConstant('{app}');
-    Notes := 'Bevel95''s desktop shortcuts were kept too: delete them by hand. If Bevel95 started with Windows, switch it off in Task Manager''s Startup apps.';
+    Head := 'Bevel95 was removed. Your settings and data were kept in' + #13#10 + ExpandConstant('{app}');
+    Notes := '';
+    if FilesOnlyLeft <> '' then
+    begin
+      Warn := True;
+      Head := 'Bevel95 was removed, all but what is named below. Your settings and data were kept in' + #13#10 + ExpandConstant('{app}');
+      Notes := 'These could not be removed: delete them by hand:' + FilesOnlyLeft;
+    end;
   end;
   Left := LeftFiles;
   if Left <> '' then
