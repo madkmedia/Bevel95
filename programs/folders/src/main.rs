@@ -733,6 +733,9 @@ fn start_reader(id: usize, shows: Shows, era: Era, stop: Arc<AtomicBool>, hub: H
                         } else {
                             if last_bin.is_none() {
                                 log(&format!("folders: the Recycle Bin's {} items read in {} ms", seen.len(), started.elapsed().as_millis()));
+                            } else {
+                                // Counts only (the person's checklist after an emptying looks here).
+                                log(&format!("folders: the Recycle Bin read again: {} items now", seen.len()));
                             }
                             last_bin = Some(seen);
                             Some(s)
@@ -852,6 +855,10 @@ fn start_reader(id: usize, shows: Shows, era: Era, stop: Arc<AtomicBool>, hub: H
                     if bin_watch.is_none() {
                         log("folders: Windows gave no watch on the Recycle Bin; it is read by time");
                         bin_watch_failed = true;
+                    } else {
+                        // What changed before the watch began (since the last reading, or while the
+                        // window was minimized and nothing was watched) is read once now.
+                        pace.changed_at(ms());
                     }
                 } else if watch.is_none()
                     && !watch_failed
@@ -4876,6 +4883,9 @@ fn restart_reader(hwnd: HWND) {
     let started = kit::with::<FolderHost, _>(|h| {
         let id = NEXT_ID.with(|n| n.replace(n.get() + 1));
         h.id = id;
+        // The reader before ends (a Recycle Bin window read again after a refused command kept
+        // its old reader running beside the new one until 2026-12-06).
+        h.stop.store(true, Ordering::SeqCst);
         h.stop = Arc::new(AtomicBool::new(false));
         h.asked = Some(std::time::Instant::now());
         if h.form.tree_shown {

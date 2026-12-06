@@ -2,7 +2,8 @@
 //! Recycle Bin's folder object (`CSIDL_BITBUCKET`), its items' details (`IShellFolder2::
 //! GetDetailsEx`) and the shell's own verbs on its items (`undelete` = Restore, `delete` = delete
 //! for good), and `SHEmptyRecycleBinW` for Empty Recycle Bin. Nothing here reads the
-//! `$Recycle.Bin` folders or their index files, and nothing deletes or moves a file itself.
+//! `$Recycle.Bin` folders or their index files (`BinWatch` only asks Windows to say when something
+//! in them changed), and nothing deletes or moves a file itself.
 //!
 //! An item is known by the shell's own identity for it: its parsing name (`SHGDN_FORPARSING`, the
 //! Recycle Bin's own name for that one deleted item, unique however many items share a display
@@ -528,6 +529,11 @@ fn act(ids: &[String], work: Work, owner: usize) -> Outcome {
     if changes && !matches!(outcome, Outcome::Gone { .. } | Outcome::Nothing) {
         crate::file_ops::changed();
     }
+    // Every Recycle Bin window of this program reads again, whatever Windows' notices say (the hook
+    // above pokes them; a refusal too: something else changed the Recycle Bin meanwhile).
+    if changes && matches!(outcome, Outcome::Gone { .. } | Outcome::Nothing) {
+        poke();
+    }
     outcome
 }
 
@@ -743,34 +749,124 @@ pub fn empty_if_unchanged(asked: &[String], owner: usize) -> EmptyAnswer {
 /// The message Windows' change notifications for the Recycle Bin come by (to the watch's own
 /// message-only window, never seen by any other window).
 const WM_BIN_CHANGED: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 0x51;
+/// Bevel95's own word that it changed the Recycle Bin (`poke`), to the same window.
+const WM_BIN_POKED: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 0x52;
 const WATCH_CLASS: &str = "Bevel95RecycleWatch";
 
-/// Windows' own word that the Recycle Bin changed (the review of 2026-12-06, finding 10):
-/// `SHChangeNotifyRegister` on the Recycle Bin's item (`CSIDL_BITBUCKET`, its contents included),
-/// delivered to a message-only window of the thread that made the watch (the folder program's
-/// reader of a Recycle Bin window). That thread waits in `wait`, which wakes when a notification
-/// comes or the time given has passed; nothing is read by time but the caller's slow backstop.
+/// The message-only windows of this process's live watches (`poke` posts to each).
+static WATCHES: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
+/// The kinds of notice the log has named already (once each per run: event and what it was about).
+static LOGGED: std::sync::Mutex<Vec<(u32, About)>> = std::sync::Mutex::new(Vec::new());
+
+/// Bevel95 itself changed the Recycle Bin, or may have (Restore, delete for good, Empty Recycle
+/// Bin, a delete or a drop that sent something into it, Undo): every watch of this process says
+/// "changed" at its next wait, so its window reads the Recycle Bin again soon whatever notices
+/// Windows sends (a report of 2026-12-06: an emptying stayed on the screen until Refresh). Any
+/// thread; nothing happens without a watch.
+pub fn poke() {
+    let windows = WATCHES.lock().map(|w| w.clone()).unwrap_or_default();
+    for w in windows {
+        // SAFETY: posting to a message-only window of ours (a handle gone meanwhile just fails).
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(w as HWND, WM_BIN_POKED, 0, 0) };
+    }
+}
+
+/// What a notice was about, by its first item (the recorder's and the log's words; never a name).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum About {
+    /// The Recycle Bin's own item or one inside it (the shell's namespace).
+    Bin,
+    /// A file or folder in a drive's `$Recycle.Bin` folder (the disk underneath the Recycle Bin).
+    BinOnDisk,
+    /// An event that names no item (a picture changing: `SHCNE_UPDATEIMAGE`).
+    NoItem,
+    /// Anything else.
+    Elsewhere,
+    /// Bevel95's own `poke`.
+    Bevel95,
+}
+
+/// One notice a watch heard: Windows' event (`SHCNE_*` without the interrupt flag; 0 for a poke),
+/// whether it came from the file system's own watch (`SHCNE_INTERRUPT`), and what it was about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Heard {
+    pub event: u32,
+    pub interrupt: bool,
+    pub about: About,
+}
+
+/// Windows' word for an event, for the log and the recorder.
+pub fn event_name(event: u32) -> &'static str {
+    use windows_sys::Win32::UI::Shell::*;
+    match event {
+        0 => "Bevel95's own",
+        SHCNE_CREATE => "CREATE",
+        SHCNE_DELETE => "DELETE",
+        SHCNE_MKDIR => "MKDIR",
+        SHCNE_RMDIR => "RMDIR",
+        SHCNE_RENAMEITEM => "RENAMEITEM",
+        SHCNE_RENAMEFOLDER => "RENAMEFOLDER",
+        SHCNE_UPDATEDIR => "UPDATEDIR",
+        SHCNE_UPDATEITEM => "UPDATEITEM",
+        SHCNE_ATTRIBUTES => "ATTRIBUTES",
+        SHCNE_UPDATEIMAGE => "UPDATEIMAGE",
+        _ => "another",
+    }
+}
+
+/// The events a watch asks for: every change of an item in or under the Recycle Bin (or a drive's
+/// `$Recycle.Bin` folder), and any picture of the system changing (`SHCNE_UPDATEIMAGE`, a global
+/// event Windows gives every watch that asks: the Recycle Bin's picture turning from full to empty
+/// is told so, and an emptying may tell nothing else).
+const EVENTS: u32 = {
+    use windows_sys::Win32::UI::Shell::*;
+    SHCNE_CREATE
+        | SHCNE_DELETE
+        | SHCNE_MKDIR
+        | SHCNE_RMDIR
+        | SHCNE_RENAMEITEM
+        | SHCNE_RENAMEFOLDER
+        | SHCNE_UPDATEDIR
+        | SHCNE_UPDATEITEM
+        | SHCNE_ATTRIBUTES
+        | SHCNE_UPDATEIMAGE
+};
+
+/// Windows' own word that the Recycle Bin changed (the review of 2026-12-06, finding 10; widened
+/// after the report of 2026-12-06 that an emptying was missed): `SHChangeNotifyRegister` on the
+/// Recycle Bin's item (`CSIDL_BITBUCKET`, its contents included) and on every fixed drive's
+/// `$Recycle.Bin` folder (the disk underneath: an emptying deletes there, whatever the shell tells
+/// of the namespace), both the shell's own notices and the file system's (interrupt level),
+/// `EVENTS`; and Bevel95's own `poke`. Delivered to a message-only window of the thread that made
+/// the watch (the folder program's reader of a Recycle Bin window). That thread waits in `wait`,
+/// which wakes when a notice comes or the time given has passed. Nothing in the `$Recycle.Bin`
+/// folders is read: a notice only says that something changed, and the Recycle Bin is then read
+/// through the shell as always.
 pub struct BinWatch {
     window: HWND,
     id: u32,
     changed: bool,
+    /// The Recycle Bin's item, to tell what a notice was about.
+    bin: *mut ITEMIDLIST,
+    /// The notices heard since `take_heard` (at most `HEARD_KEPT`).
+    heard: Vec<Heard>,
 }
+
+const HEARD_KEPT: usize = 256;
 
 impl BinWatch {
     /// A watch for the calling thread (COM usable on it); None when Windows refused it (the caller
     /// then reads by time, as before).
     pub fn new() -> Option<BinWatch> {
         use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-        use windows_sys::Win32::UI::Shell::{
-            SHCNE_CREATE, SHCNE_DELETE, SHCNE_MKDIR, SHCNE_RENAMEFOLDER, SHCNE_RENAMEITEM, SHCNE_RMDIR, SHCNE_UPDATEDIR, SHCNE_UPDATEITEM, SHCNRF_InterruptLevel,
-            SHCNRF_NewDelivery, SHCNRF_ShellLevel, SHChangeNotifyEntry, SHChangeNotifyRegister,
-        };
-        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_MESSAGE, RegisterClassW, WNDCLASSW};
+        use windows_sys::Win32::UI::Shell::{SHCNRF_InterruptLevel, SHCNRF_NewDelivery, SHCNRF_ShellLevel, SHChangeNotifyEntry, SHChangeNotifyRegister, SHSimpleIDListFromPath};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, GWLP_USERDATA, HWND_MESSAGE, RegisterClassW, SetWindowLongPtrW, WNDCLASSW};
         static REGISTERED: std::sync::Once = std::sync::Once::new();
         let name = crate::util::wide(WATCH_CLASS);
         REGISTERED.call_once(|| {
             let class = WNDCLASSW {
-                lpfnWndProc: Some(DefWindowProcW),
+                lpfnWndProc: Some(watch_proc),
                 // SAFETY: our own module.
                 hInstance: unsafe { GetModuleHandleW(std::ptr::null()) },
                 lpszClassName: name.as_ptr(),
@@ -781,60 +877,99 @@ impl BinWatch {
                 crate::log::log_win32("RegisterClassW(Recycle Bin watch)");
             }
         });
-        // SAFETY: a message-only window of the class just registered, on this thread; the bin's
-        // item list is freed after the registration, which copies it.
+        // The fixed drives' `$Recycle.Bin` folders (asked here, on the reader's thread).
+        let on_disk: Vec<Vec<u16>> = bin_folders_on_disk().into_iter().map(|p| crate::util::wide(&p)).collect();
+        // SAFETY: a message-only window of the class just registered, on this thread; the item
+        // lists of the drives' folders are freed after the registration, which copies them; the
+        // Recycle Bin's is kept until the watch ends.
         unsafe {
             let window = CreateWindowExW(0, name.as_ptr(), std::ptr::null(), 0, 0, 0, 0, 0, HWND_MESSAGE, null_mut(), GetModuleHandleW(std::ptr::null()), std::ptr::null());
             if window.is_null() {
                 crate::log::log_win32("CreateWindowExW(Recycle Bin watch)");
                 return None;
             }
-            let mut pidl: *mut ITEMIDLIST = null_mut();
-            if SHGetFolderLocation(null_mut(), CSIDL_BITBUCKET as i32, null_mut(), 0, &mut pidl) < 0 || pidl.is_null() {
+            let mut bin: *mut ITEMIDLIST = null_mut();
+            if SHGetFolderLocation(null_mut(), CSIDL_BITBUCKET as i32, null_mut(), 0, &mut bin) < 0 || bin.is_null() {
                 DestroyWindow(window);
                 log("Recycle Bin: its item could not be had for a watch; read by time");
                 return None;
             }
-            let entry = SHChangeNotifyEntry { pidl, fRecursive: 1 };
-            let events = SHCNE_CREATE | SHCNE_DELETE | SHCNE_MKDIR | SHCNE_RMDIR | SHCNE_RENAMEITEM | SHCNE_RENAMEFOLDER | SHCNE_UPDATEDIR | SHCNE_UPDATEITEM;
-            let id = SHChangeNotifyRegister(window, SHCNRF_ShellLevel | SHCNRF_InterruptLevel | SHCNRF_NewDelivery, events as i32, WM_BIN_CHANGED, 1, &entry);
-            CoTaskMemFree(pidl as *const c_void);
+            // The window procedure tells by it what a notice was about.
+            SetWindowLongPtrW(window, GWLP_USERDATA, bin as isize);
+            let mut entries = vec![SHChangeNotifyEntry { pidl: bin, fRecursive: 1 }];
+            for p in &on_disk {
+                let pidl = SHSimpleIDListFromPath(p.as_ptr());
+                if !pidl.is_null() {
+                    entries.push(SHChangeNotifyEntry { pidl, fRecursive: 1 });
+                }
+            }
+            let id = SHChangeNotifyRegister(window, SHCNRF_ShellLevel | SHCNRF_InterruptLevel | SHCNRF_NewDelivery, EVENTS as i32, WM_BIN_CHANGED, entries.len() as i32, entries.as_ptr());
+            for e in &entries[1..] {
+                CoTaskMemFree(e.pidl as *const c_void);
+            }
             if id == 0 {
+                CoTaskMemFree(bin as *const c_void);
                 DestroyWindow(window);
                 log("Recycle Bin: Windows refused a watch on it; read by time");
                 return None;
             }
-            Some(BinWatch { window, id, changed: false })
+            if let Ok(mut w) = WATCHES.lock() {
+                w.push(window as usize);
+            }
+            Some(BinWatch { window, id, changed: false, bin, heard: Vec::new() })
         }
     }
 
-    /// Waits until a notification comes or `ms` have passed (the thread sleeps meanwhile); true
-    /// when Windows said the Recycle Bin changed since the last call.
+    /// Waits until a notice comes or `ms` have passed (the thread sleeps meanwhile); true when
+    /// Windows or Bevel95 said the Recycle Bin changed since the last call.
     pub fn wait(&mut self, ms: u32) -> bool {
-        use windows_sys::Win32::UI::Shell::{SHChangeNotification_Lock, SHChangeNotification_Unlock};
         use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT};
-        // SAFETY: waiting on this thread's queue and taking its messages; a notification's shared
-        // memory is locked and unlocked as NewDelivery requires.
+        // SAFETY: waiting on this thread's queue and taking its messages. Windows SENDS its notices:
+        // they never come out of PeekMessage but go straight to the window procedure inside it
+        // (`watch_proc`; measured on 2026-12-06: until then every notice went to DefWindowProcW
+        // unheard, and a Recycle Bin window was read only by its 30-second backstop). Bevel95's
+        // pokes are posted and dispatched to the same procedure.
         unsafe {
             if !self.pump() {
                 MsgWaitForMultipleObjects(0, std::ptr::null(), 0, ms, QS_ALLINPUT);
             }
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
-                if msg.hwnd == self.window && msg.message == WM_BIN_CHANGED {
-                    let mut pidls: *mut *mut ITEMIDLIST = null_mut();
-                    let mut event = 0i32;
-                    let lock = SHChangeNotification_Lock(msg.wParam as _, msg.lParam as u32, &mut pidls, &mut event);
-                    if !lock.is_null() {
-                        SHChangeNotification_Unlock(lock);
-                    }
-                    self.changed = true;
-                } else {
-                    DispatchMessageW(&msg);
-                }
+                DispatchMessageW(&msg);
             }
         }
+        let mine = self.window as usize;
+        let arrived: Vec<Heard> = ARRIVED.with(|a| {
+            let mut a = a.borrow_mut();
+            let (now, others): (Vec<_>, Vec<_>) = a.drain(..).partition(|(w, _)| *w == mine);
+            *a = others;
+            now.into_iter().map(|(_, h)| h).collect()
+        });
+        for heard in arrived {
+            self.note(heard);
+        }
         std::mem::take(&mut self.changed)
+    }
+
+    /// The notices heard since the last call (the recorder's; at most the last `HEARD_KEPT`).
+    pub fn take_heard(&mut self) -> Vec<Heard> {
+        std::mem::take(&mut self.heard)
+    }
+
+    fn note(&mut self, heard: Heard) {
+        self.changed = true;
+        if self.heard.len() >= HEARD_KEPT {
+            self.heard.remove(0);
+        }
+        self.heard.push(heard);
+        // The log names each kind of notice once a run (event and what about; never an item).
+        if let Ok(mut logged) = LOGGED.lock()
+            && !logged.contains(&(heard.event, heard.about))
+            && logged.len() < 64
+        {
+            logged.push((heard.event, heard.about));
+            log(&format!("Recycle Bin: a notice {} about {:?}{} (the window reads it again)", event_name(heard.event), heard.about, if heard.interrupt { ", from the disk" } else { "" }));
+        }
     }
 
     /// Whether a message waits already (then no waiting).
@@ -845,19 +980,130 @@ impl BinWatch {
     }
 }
 
+thread_local! {
+    /// The notices this thread's watch windows heard (their window and what), until `wait` takes them.
+    static ARRIVED: std::cell::RefCell<Vec<(usize, Heard)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The watch window's procedure: Windows' notices (sent) and Bevel95's pokes (posted) are noted
+/// for `BinWatch::wait`; everything else is Windows' default.
+unsafe extern "system" fn watch_proc(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DefWindowProcW, GWLP_USERDATA, GetWindowLongPtrW};
+    let heard = match msg {
+        // SAFETY: a notice of this window's registration; its item list is the Recycle Bin's,
+        // kept by the watch until the window is destroyed.
+        WM_BIN_CHANGED => Some(unsafe { notice(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const ITEMIDLIST, wparam, lparam) }),
+        WM_BIN_POKED => Some(Heard { event: 0, interrupt: false, about: About::Bevel95 }),
+        _ => None,
+    };
+    match heard {
+        Some(h) => {
+            ARRIVED.with(|a| {
+                let mut a = a.borrow_mut();
+                if a.len() < HEARD_KEPT * 4 {
+                    a.push((hwnd as usize, h));
+                }
+            });
+            0
+        }
+        // SAFETY: Windows' default for every other message of this window.
+        None => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// Takes a notice's shared memory (as NewDelivery requires: locked, read, unlocked) and tells what
+/// it was about.
+///
+/// # Safety
+/// `wparam` and `lparam` are those of a `WM_BIN_CHANGED` message; `bin` is the Recycle Bin's item
+/// list or null.
+unsafe fn notice(bin: *const ITEMIDLIST, wparam: usize, lparam: isize) -> Heard {
+    use windows_sys::Win32::UI::Shell::{ILIsEqual, ILIsParent, SHCNE_INTERRUPT, SHCNE_UPDATEIMAGE, SHChangeNotification_Lock, SHChangeNotification_Unlock, SHGetPathFromIDListW};
+    let mut pidls: *mut *mut ITEMIDLIST = null_mut();
+    let mut event = 0i32;
+    // SAFETY: as the caller promises; the item lists are read only while locked.
+    unsafe {
+        let lock = SHChangeNotification_Lock(wparam as _, lparam as u32, &mut pidls, &mut event);
+        let raw = event as u32;
+        let interrupt = raw & SHCNE_INTERRUPT != 0;
+        let event = raw & !SHCNE_INTERRUPT;
+        let mut about = About::Elsewhere;
+        if lock.is_null() {
+            about = About::NoItem;
+        } else {
+            let first = if pidls.is_null() { null_mut() } else { *pidls };
+            if event == SHCNE_UPDATEIMAGE || first.is_null() {
+                about = About::NoItem;
+            } else if !bin.is_null() && (ILIsEqual(bin, first) != 0 || ILIsParent(bin, first, 0) != 0) {
+                about = About::Bin;
+            } else {
+                let mut path = [0u16; 260];
+                if SHGetPathFromIDListW(first, path.as_mut_ptr()) != 0 {
+                    let end = path.iter().position(|&c| c == 0).unwrap_or(path.len());
+                    if is_bin_folder_on_disk(&String::from_utf16_lossy(&path[..end])) {
+                        about = About::BinOnDisk;
+                    }
+                }
+            }
+            SHChangeNotification_Unlock(lock);
+        }
+        Heard { event, interrupt, about }
+    }
+}
+
+/// Whether `path` is a drive's `$Recycle.Bin` folder or lies in one ("X:\$Recycle.Bin\...").
+pub fn is_bin_folder_on_disk(path: &str) -> bool {
+    let lower = path.to_lowercase();
+    let rest = lower.get(2..).unwrap_or("");
+    lower.as_bytes().get(1) == Some(&b':') && (rest == "\\$recycle.bin" || rest.starts_with("\\$recycle.bin\\"))
+}
+
+/// Every fixed built-in drive's `$Recycle.Bin` folder that exists ("X:\$Recycle.Bin"): only its
+/// presence is asked, nothing in it is read.
+fn bin_folders_on_disk() -> Vec<String> {
+    use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
+    // SAFETY: a plain call.
+    let mask = unsafe { GetLogicalDrives() };
+    (0..26u8)
+        .filter(|k| mask & (1 << k) != 0)
+        .map(|k| char::from(b'A' + k))
+        .filter(|l| crate::change_watch::on_fixed_drive(std::path::Path::new(&format!("{l}:\\"))))
+        .map(|l| format!("{l}:\\$Recycle.Bin"))
+        .filter(|p| std::path::Path::new(p).is_dir())
+        .collect()
+}
+
 impl Drop for BinWatch {
     fn drop(&mut self) {
-        // SAFETY: the registration and the window made by `new` on this thread.
+        if let Ok(mut w) = WATCHES.lock() {
+            w.retain(|&h| h != self.window as usize);
+        }
+        // SAFETY: the registration, the window and the item list made by `new` on this thread.
         unsafe {
             windows_sys::Win32::UI::Shell::SHChangeNotifyDeregister(self.id);
             windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(self.window);
+            CoTaskMemFree(self.bin as *const c_void);
         }
+        let mine = self.window as usize;
+        ARRIVED.with(|a| a.borrow_mut().retain(|(w, _)| *w != mine));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A notice about the disk underneath the Recycle Bin is told by its path alone.
+    #[test]
+    fn a_drives_recycle_bin_folder_is_told_by_its_path() {
+        assert!(is_bin_folder_on_disk("C:\\$Recycle.Bin"));
+        assert!(is_bin_folder_on_disk("d:\\$RECYCLE.BIN\\S-1-5-21\\$RABC.txt"));
+        assert!(!is_bin_folder_on_disk("C:\\$Recycle.Bins"));
+        assert!(!is_bin_folder_on_disk("C:\\Users\\$Recycle.Bin"));
+        assert!(!is_bin_folder_on_disk("C:\\"));
+        assert!(!is_bin_folder_on_disk(""));
+        assert!(!is_bin_folder_on_disk("::{645FF040-5081-101B-9F08-00AA002F954E}"));
+    }
 
     #[test]
     fn an_id_is_never_a_path() {

@@ -70,6 +70,9 @@ pub(crate) fn changed() {
     if let Some((_, changed)) = HOOKS.get() {
         changed();
     }
+    // A command may have put something into the Recycle Bin or taken it out (a delete, a drop on
+    // the bin, Undo, Empty Recycle Bin): this program's Recycle Bin windows read it again.
+    crate::recycle::poke();
 }
 
 /// A line in the log, after the program's word.
