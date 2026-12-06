@@ -1651,7 +1651,8 @@ fn run_message_scene(theme: &Theme, era: Era, fonts: &Fonts) -> Framebuffer {
 }
 
 /// The first-launch welcome (2026-12-04) as it opens over a bar in `era`'s look (under `style`): the
-/// owner's defaults, the size 2×, that look chosen.
+/// owner's defaults, the size 2×, that look chosen, and (2026-12-06) the line about the exit shortcut
+/// an installed copy has on its desktop.
 fn welcome_scene(theme: &Theme, era: Era, fonts: &Fonts, style: bevel_core::theme::BarStyle) -> Framebuffer {
     welcome_scene_listing(theme, era, fonts, style, bevel_core::welcome::SIZES.len())
 }
@@ -1661,7 +1662,7 @@ fn welcome_scene_listing(theme: &Theme, era: Era, fonts: &Fonts, style: bevel_co
     use bevel_core::kit::Form;
     use bevel_core::welcome::{Answers, Welcome, WelcomeWindow};
     let answers = Answers { era: if style.is_later() { bevel_core::welcome::START_ERA } else { era }, style, ..Answers::default() };
-    let welcome = Welcome::new(answers, bevel_core::scale::Scale::whole(2)).with_sizes(listed);
+    let welcome = Welcome::new(answers, bevel_core::scale::Scale::whole(2)).with_sizes(listed).with_exit_shortcut(true);
     let mut w = WelcomeWindow::new(welcome, fonts.regular);
     w.layout(fonts);
     let (width, height) = w.size();

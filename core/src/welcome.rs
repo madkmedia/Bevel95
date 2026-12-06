@@ -207,6 +207,13 @@ pub const NOTE: &str = concat!(
     crate::product_name!(),
     " Settings. Ctrl+Win+T switches back to Windows' taskbar at any time."
 );
+/// Under the note, on a line of its own, when the copy has its exit shortcut on the desktop
+/// (2026-12-06: the way back that needs no other file of Bevel95's). PROVISIONAL: the words.
+pub const EXIT_NOTE: &str = concat!(
+    "To return to the Windows taskbar at any time, use the Exit ",
+    crate::product_name!(),
+    " shortcut on your desktop."
+);
 const START_LABEL: &str = concat!("&Start ", crate::product_name!(), " when Windows starts");
 const DESKTOP_LABEL: &str = "Show the classic &desktop";
 const UPDATE_LABEL: &str = "Check for a &new version";
@@ -286,6 +293,9 @@ pub struct Welcome {
     /// How many of `SIZES` the Size row lists (1 to 4; `sizes_that_fit`). Fewer than all: the
     /// row's note (`SIZE_NOTE`) shows under it.
     pub listed: usize,
+    /// The copy has its exit shortcut on the desktop (the installed copy; a portable copy that made
+    /// its shortcuts): the line `EXIT_NOTE` shows under the note.
+    pub exit_shortcut: bool,
 }
 
 impl Welcome {
@@ -299,6 +309,7 @@ impl Welcome {
             keys: answers.shown_era().always_shows_keys(),
             trial: false,
             listed: SIZES.len(),
+            exit_shortcut: false,
         };
         w.focus = Part::Look(w.look_index());
         w
@@ -307,6 +318,11 @@ impl Welcome {
     /// The same, listing only the first `listed` sizes (at least 1×).
     pub fn with_sizes(self, listed: usize) -> Welcome {
         Welcome { listed: listed.clamp(1, SIZES.len()), ..self }
+    }
+
+    /// The same, with the line about the desktop's exit shortcut when the copy has one.
+    pub fn with_exit_shortcut(self, exit_shortcut: bool) -> Welcome {
+        Welcome { exit_shortcut, ..self }
     }
 
     /// Whether a size was left out (the note shows).
@@ -404,6 +420,12 @@ impl WelcomeLayout {
 
 /// The layout with the first `listed` sizes in the Size row (and its note when fewer than all).
 pub fn layout(font: &Font, listed: usize) -> WelcomeLayout {
+    layout_with(font, listed, false)
+}
+
+/// `layout`, with the line about the desktop's exit shortcut under the note when `exit_shortcut`
+/// (`EXIT_NOTE`, a paragraph of its own).
+pub fn layout_with(font: &Font, listed: usize, exit_shortcut: bool) -> WelcomeLayout {
     let listed = listed.clamp(1, SIZES.len());
     let lines = dialog::wrap(font, INTRO, WIDTH - 2 * TEXT_X);
     let mut parts = vec![(Part::TitleClose, dialog::title_button_rects(WIDTH).1)];
@@ -437,7 +459,10 @@ pub fn layout(font: &Font, listed: usize) -> WelcomeLayout {
     y += ROW;
     parts.push((Part::UpdateCheck, check_rect(font, CHECK_X, y, UPDATE_LABEL)));
     y += ROW + 4;
-    let note = dialog::wrap(font, NOTE, WIDTH - 2 * TEXT_X);
+    let mut note = dialog::wrap(font, NOTE, WIDTH - 2 * TEXT_X);
+    if exit_shortcut {
+        note.extend(dialog::wrap(font, EXIT_NOTE, WIDTH - 2 * TEXT_X));
+    }
     let note_y = y;
     y += note.len() as i32 * font.height;
     let buttons_y = y + 12;
@@ -447,7 +472,8 @@ pub fn layout(font: &Font, listed: usize) -> WelcomeLayout {
 
 /// The welcome's size at 1× (width, height) listing the first `listed` sizes, in its tallest look's
 /// layout: the letters of every look (MS Sans Serif for 95 and 98, Tahoma for 2000, XP and 7), with
-/// the rows XP's frame adds above it.
+/// the rows XP's frame adds above it, and the line about the exit shortcut (so what is listed fits
+/// with it or without).
 pub fn tallest_size(listed: usize) -> (i32, i32) {
     let height = [Era::Win95, Era::Win98, Era::Win2000]
         .iter()
@@ -455,7 +481,7 @@ pub fn tallest_size(listed: usize) -> (i32, i32) {
             let t = crate::theme::theme(era);
             crate::text::stored(t.font_face, t.font_px, false)
         })
-        .map(|font| layout(&font, listed).height)
+        .map(|font| layout_with(&font, listed, true).height)
         .max()
         .unwrap_or(0);
     (WIDTH, height + crate::luna::TALLER)
@@ -532,7 +558,7 @@ pub struct WelcomeWindow {
 
 impl WelcomeWindow {
     pub fn new(welcome: Welcome, font: &Font) -> WelcomeWindow {
-        let layout = layout(font, welcome.listed);
+        let layout = layout_with(font, welcome.listed, welcome.exit_shortcut);
         WelcomeWindow { welcome, layout }
     }
 
@@ -600,7 +626,7 @@ impl kit::Form for WelcomeWindow {
         (WIDTH, self.layout.height)
     }
     fn layout(&mut self, fonts: &Fonts) {
-        self.layout = layout(fonts.regular, self.welcome.listed);
+        self.layout = layout_with(fonts.regular, self.welcome.listed, self.welcome.exit_shortcut);
     }
     fn paint(&self, fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts) {
         paint(fb, theme, fonts, &self.welcome, &self.layout);
@@ -984,5 +1010,34 @@ mod tests {
         assert!(l.note_y + l.note.len() as i32 * font().height < ok.y);
         assert_eq!(w.tab_stops(), [Part::Look(1), Part::Size(1), Part::Desktop, Part::WindowsKey(0), Part::StartWithWindows, Part::UpdateCheck, Part::Ok]);
         assert!(NOTE.contains("Ctrl+Win+T") && NOTE.contains("Bevel95 Settings"));
+    }
+
+    /// The line about the desktop's exit shortcut (2026-12-06): a paragraph of its own under the
+    /// note, only for a copy that has the shortcut, every line inside the window and above OK in
+    /// each look's letters; the sizes offered are reckoned with it, so the window fits at every size
+    /// listed whether it shows or not.
+    #[test]
+    fn the_exit_shortcut_line() {
+        assert_eq!(EXIT_NOTE, "To return to the Windows taskbar at any time, use the Exit Bevel95 shortcut on your desktop.");
+        for era in [Era::Win95, Era::Win2000] {
+            let t = crate::theme::theme(era);
+            let f = crate::text::stored(t.font_face, t.font_px, false).unwrap();
+            let without = layout_with(&f, 4, false);
+            let with = layout_with(&f, 4, true);
+            let extra = dialog::wrap(&f, EXIT_NOTE, WIDTH - 2 * TEXT_X);
+            assert!(!extra.is_empty() && extra.len() <= 2, "{era:?}: {extra:?}");
+            assert_eq!(with.note.len(), without.note.len() + extra.len(), "{era:?}: its own paragraph");
+            assert_eq!(with.note[without.note.len()..], extra[..]);
+            assert_eq!(with.height, without.height + extra.len() as i32 * f.height);
+            let ok = with.rect(Part::Ok).unwrap();
+            assert!(with.note_y + with.note.len() as i32 * f.height < ok.y);
+            for line in &with.note {
+                assert!(TEXT_X + f.measure(line) <= WIDTH - TEXT_X, "{line}");
+            }
+            assert!(tallest_size(4).1 >= with.height + crate::luna::TALLER);
+        }
+        let plain = WelcomeWindow::new(Welcome::new(Answers::default(), Scale::whole(1)), &font());
+        let with = WelcomeWindow::new(Welcome::new(Answers::default(), Scale::whole(1)).with_exit_shortcut(true), &font());
+        assert!(!plain.welcome.exit_shortcut && with.layout.height > plain.layout.height);
     }
 }

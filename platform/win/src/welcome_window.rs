@@ -258,6 +258,10 @@ pub fn open(trial: bool) {
         let answers = Answers { era: if style.is_later() { welcome::START_ERA } else { era }, style, desktop, ..Answers::default() };
         (Welcome::new(answers, scale).with_sizes(listed), None)
     };
+    // The line about the desktop's exit shortcut (2026-12-06): for the installed copy, whose
+    // installer makes it, and for a portable copy that made its own shortcuts.
+    let exit_shortcut = crate::portable_links::portable_folder().is_none_or(|folder| crate::portable_links::present(&folder));
+    let welcome = welcome.with_exit_shortcut(exit_shortcut);
     let Some(form) = with_app(|app| WelcomeWindow::new(welcome, &app.fonts().regular.clone())) else {
         return;
     };
