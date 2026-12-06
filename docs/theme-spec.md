@@ -2276,6 +2276,14 @@ Placed in the notification area as every icon is (XP: 16 at the icons' places; 7
 `Dpi::tray_icon`). Bevel95's thresholds: 7's speaker at 0, 1/3, 2/3; 7's battery warning at 10% and cross
 at 5% (Windows 7's default levels), levels rounded to the nearest frame.
 
+## XP taskbar pointer states (2026-12-06, GitHub issue 25)
+
+The Windows host passes the tracked pointer and left-button state to the XP painter as well
+as the Windows 7 painter. XP uses its existing Luna artwork for Start hover, task-button
+hover/press, and the notification arrow's hover/press states. Releasing the mouse or losing
+capture clears the held state. This corrects missing input state; it adds no artwork or
+geometry and does not change the classic looks.
+
 ## XP's round arrow of the notification area (2026-12-04, GitHub issue 13)
 
 From the owner's luna.msstyles (normalblue): `[TrayNotifyHoriz::Button]` TrayChevronHorizontal.bmp and
