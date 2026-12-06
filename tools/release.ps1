@@ -94,6 +94,18 @@ foreach ($file in $files) {
     if ($text -notmatch "\x00Bevel95 build stamp (\S+) (\S+) ") { throw "$file carries no build stamp; no release was made." }
     if ($Matches[1] -ne $version -or $Matches[2] -ne $build) { throw "$file's stamp says '$($Matches[1]) $($Matches[2])', not '$version $build'; no release was made." }
 }
+# Every program says who it is, as Windows reads it (Properties > Details; tools\build\program_icon.rs):
+# scanners count a program without version information against it.
+function Assert-VersionInfo([string]$file, [string]$fileVersion, [string]$name) {
+    $v = (Get-Item -LiteralPath $file).VersionInfo
+    $want = [ordered]@{ FileVersion = $fileVersion; ProductVersion = $fileVersion; ProductName = "Bevel95"; CompanyName = "madkmedia" }
+    if ($name) { $want.InternalName = $name; $want.OriginalFilename = $name }
+    foreach ($key in $want.Keys) {
+        if ($v.$key -ne $want[$key]) { throw "$file's $key is '$($v.$key)', not '$($want[$key])'; no release was made." }
+    }
+    if (-not $v.FileDescription) { throw "$file has no FileDescription; no release was made." }
+}
+foreach ($file in $files) { Assert-VersionInfo $file "$version.0" (Split-Path -Leaf $file) }
 $inputs = @(@($files) + $art)
 $built = @($inputs | ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash })
 # The installer's own icon: Bevel95's silver B, made from the project's own picture (never one of
@@ -114,6 +126,7 @@ if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $partialExe)) {
     Remove-Item -LiteralPath $partialExe -ErrorAction SilentlyContinue
     throw "Inno Setup could not compile the installer; no release was made."
 }
+try { Assert-VersionInfo $partialExe "$version.0" $null } catch { Remove-Item -LiteralPath $partialExe -ErrorAction SilentlyContinue; throw }
 $after = @($inputs | ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash })
 if (($built -join '|') -ne ($after -join '|')) {
     Remove-Item -LiteralPath $partialExe -ErrorAction SilentlyContinue

@@ -1,5 +1,16 @@
 //! Cargo build script for the Windows programs. The MSVC linker accepts a .res
-//! alongside its object files, so a plain cargo build embeds the icons from the core.
+//! alongside its object files, so a plain cargo build embeds, in every program:
+//! - the icons from the core;
+//! - the version information Windows shows in a file's Properties > Details (file and product
+//!   version from the workspace version, the product name, the publisher, a plain description,
+//!   the file's own name), which scanners count against a file when it is missing;
+//! - an application manifest: run as the person who started it (`asInvoker`), and written for
+//!   Windows 10 and 11. It says nothing about DPI: every program sets its DPI awareness itself
+//!   (`SetProcessDpiAwarenessContext`), at the moment it chooses, and a manifest that said it too
+//!   would change that moment (and make the call fail).
+//!
+//! The .res is written by hand, byte by byte: no resource compiler is needed, and the same source
+//! gives the same bytes. `platform/tests/program_icon.rs` checks what each built program carries.
 
 use bevel_core::bevel_icon;
 use bevel_core::calculator;
@@ -12,6 +23,46 @@ use std::{env, fs, path::PathBuf};
 
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
+const RT_VERSION: u16 = 16;
+const RT_MANIFEST: u16 = 24;
+/// The publisher every program names (the public project's account).
+const COMPANY: &str = "madkmedia";
+/// The application manifest, the same for every program (see the top of this file).
+const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <!-- Windows 10 and Windows 11 -->
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+</assembly>
+"#;
+
+/// What each program is, in plain words (the version information's FileDescription).
+fn description(program: &str) -> &'static str {
+    match program {
+        "bevel95" => "Bevel95 taskbar and Start menu",
+        "bevel-help" => "Bevel95 Help viewer",
+        "minefield" => "Bevel95 Minesweeper",
+        "solitaire" => "Bevel95 Solitaire",
+        "hearts" => "Bevel95 Hearts",
+        "calculator" => "Bevel95 Calculator",
+        "folders" => "Bevel95 folder windows",
+        "explorer-web" => "Bevel95 web browser",
+        "paint" => "Bevel95 Paint",
+        "notepad" => "Bevel95 Notepad",
+        "mail" => "Bevel95 mail reader",
+        _ => panic!("no description for {program}"),
+    }
+}
 const SIZES: [usize; 5] = [16, 32, 48, 64, 256];
 
 fn main() {
@@ -60,9 +111,80 @@ fn main() {
         group.extend_from_slice(&id.to_le_bytes());
     }
     resource(&mut res, RT_GROUP_ICON, 1, 0x1030, &group);
+    resource(&mut res, RT_VERSION, 1, 0x0030, &version_info(&program));
+    // ID 1: the manifest Windows reads when it starts the program.
+    resource(&mut res, RT_MANIFEST, 1, 0x0030, MANIFEST.as_bytes());
     let path = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("program-icon.res");
     fs::write(&path, res).expect("write executable icon resource");
     println!("cargo:rustc-link-arg-bin={program}={}", path.display());
+}
+
+/// The VS_VERSIONINFO block: the fixed numbers, then the strings in US English, Unicode.
+fn version_info(program: &str) -> Vec<u8> {
+    let part = |name: &str| -> u16 { env::var(name).unwrap().parse().expect("a version number") };
+    let (major, minor, patch) = (part("CARGO_PKG_VERSION_MAJOR"), part("CARGO_PKG_VERSION_MINOR"), part("CARGO_PKG_VERSION_PATCH"));
+    let version = format!("{major}.{minor}.{patch}.0");
+    let file = format!("{program}.exe");
+    let high = (u32::from(major) << 16) | u32::from(minor);
+    let low = u32::from(patch) << 16;
+
+    let mut fixed = Vec::new(); // VS_FIXEDFILEINFO
+    for value in [
+        0xfeef_04bd, // signature
+        0x0001_0000, // structure version
+        high,        // file version
+        low,
+        high, // product version
+        low,
+        0x3f,        // flags mask
+        0,           // flags
+        0x0004_0004, // VOS_NT_WINDOWS32
+        1,           // VFT_APP
+        0,           // subtype
+        0,           // date
+        0,
+    ] {
+        fixed.extend_from_slice(&value.to_le_bytes());
+    }
+
+    let strings: Vec<Vec<u8>> = [
+        ("CompanyName", COMPANY),
+        ("FileDescription", description(program)),
+        ("FileVersion", version.as_str()),
+        ("InternalName", file.as_str()),
+        ("OriginalFilename", file.as_str()),
+        ("ProductName", "Bevel95"),
+        ("ProductVersion", version.as_str()),
+    ]
+    .into_iter()
+    .map(|(key, value)| {
+        let text: Vec<u8> = value.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect();
+        version_node(key, (text.len() / 2) as u16, 1, &text, &[])
+    })
+    .collect();
+    let table = version_node("040904B0", 0, 1, &[], &strings); // US English, Unicode
+    let string_info = version_node("StringFileInfo", 0, 1, &[], &[table]);
+    let translation = version_node("Translation", 4, 0, &0x04b0_0409u32.to_le_bytes(), &[]);
+    let var_info = version_node("VarFileInfo", 0, 1, &[], &[translation]);
+    version_node("VS_VERSION_INFO", fixed.len() as u16, 0, &fixed, &[string_info, var_info])
+}
+
+/// One block of the version information: its length, the value's length (in words for text),
+/// its type (1 text, 0 binary), its key, then its value and its children, each on a 4-byte boundary.
+fn version_node(key: &str, value_len: u16, kind: u16, value: &[u8], children: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = vec![0, 0];
+    out.extend_from_slice(&value_len.to_le_bytes());
+    out.extend_from_slice(&kind.to_le_bytes());
+    out.extend(key.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+    out.resize(out.len().next_multiple_of(4), 0);
+    out.extend_from_slice(value);
+    for child in children {
+        out.resize(out.len().next_multiple_of(4), 0);
+        out.extend_from_slice(child);
+    }
+    let len = out.len() as u16;
+    out[..2].copy_from_slice(&len.to_le_bytes());
+    out
 }
 
 /// A Win32 resource with numeric type and name, neutral language, and DWORD alignment.
