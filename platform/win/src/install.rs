@@ -1433,6 +1433,9 @@ struct Bundle {
     programs: Vec<Program>,
     /// The shared art file (`package::ART`), when this copy brings one that fits it.
     art: Option<Vec<u8>>,
+    /// restore-taskbar.exe, when this copy as built has it beside its bar (the portable zip's copy
+    /// does; the review of 2026-12-06, finding 3). The one file never carried it.
+    restore: Option<Vec<u8>>,
     /// From the one file (each checked against its fingerprint) rather than files beside it.
     packed: bool,
 }
@@ -1467,7 +1470,7 @@ impl Bundle {
                 }
                 None => None,
             };
-            return Ok(Bundle { bar, programs, art, packed: true });
+            return Ok(Bundle { bar, programs, art, restore: None, packed: true });
         }
         Ok(Bundle::beside(exe, dir, data))
     }
@@ -1494,7 +1497,10 @@ impl Bundle {
             .collect();
         // The art file beside it, if it fits this bar (one that does not counts as none).
         let art = fs::read(from.join(package::ART)).ok().filter(|bytes| bevel_core::art_file::check(bytes).is_ok());
-        Bundle { bar: data, programs, art, packed: false }
+        // restore-taskbar.exe beside it (not the installed folder's own, when Setup runs there).
+        let restore_file = from.join(bevel_core::own_shortcuts::RESTORE_PROGRAM);
+        let restore = (!same_file(&restore_file, &dir.join(bevel_core::own_shortcuts::RESTORE_PROGRAM))).then(|| fs::read(&restore_file).ok()).flatten();
+        Bundle { bar: data, programs, art, restore, packed: false }
     }
 }
 
@@ -1707,8 +1713,11 @@ fn stage_all(bundle: &Bundle, dir: &Path, bar: bool) -> Result<Vec<Staged>, Stri
     let mut staged: Vec<Staged> = Vec::new();
     let bar_file = bar.then(|| (NAME, package::BAR.to_string(), bundle.bar.as_slice(), dir.join(package::BAR)));
     let art = bundle.art.as_deref().map(|bytes| (ART_NAME, package::ART.to_string(), bytes, dir.join(package::ART)));
+    let restore_file = bevel_core::own_shortcuts::RESTORE_PROGRAM;
+    let restore = bundle.restore.as_deref().map(|bytes| (crate::setup_close::RESTORE_NAME, restore_file.to_string(), bytes, dir.join(restore_file)));
     let programs = bundle.programs.iter().map(|p| (p.name, format!("programs/{}", p.file), p.bytes.as_slice(), dir.join("programs").join(p.file)));
-    for (name, shown, bytes, target) in bar_file.into_iter().chain(art).chain(programs) {
+    // (restore-taskbar.exe is put in place with the companions, after the bar; one that runs is left.)
+    for (name, shown, bytes, target) in bar_file.into_iter().chain(art).chain(restore).chain(programs) {
         match stage(bytes, &target) {
             Ok(Some(temp)) => staged.push(Staged { name, shown, temp, target }),
             Ok(None) => {}
@@ -1877,7 +1886,9 @@ fn place_in_order(staged: Vec<Staged>, dir: &Path, tries: usize) -> Result<Place
     if !art.is_empty() {
         placed.lines.insert(0, format!("setup: installed {ART_NAME} ({})", package::ART));
     }
-    settle_old_art(dir, &placed.left);
+    // (restore-taskbar.exe reads no art file: left open, it keeps none.)
+    let reads_art: Vec<&str> = placed.left.iter().copied().filter(|&n| n != crate::setup_close::RESTORE_NAME).collect();
+    settle_old_art(dir, &reads_art);
     Ok(placed)
 }
 
@@ -3251,7 +3262,7 @@ mod tests {
             // (Only with the writing really denied: else Install would go on to the desktop's
             // shortcuts and the registry.)
             for packed in [true, false] {
-                let bundle = Bundle { bar: b"MZ bar".to_vec(), programs: start_menu::companions().map(|(_, f)| program(f)).collect(), art: None, packed };
+                let bundle = Bundle { bar: b"MZ bar".to_vec(), programs: start_menu::companions().map(|(_, f)| program(f)).collect(), art: None, restore: None, packed };
                 SAID.with(|s| s.borrow_mut().clear());
                 let runs = install(&one, &bundle, &dir);
                 results.push((packed, runs, SAID.with(|s| s.borrow().clone()), fs::read_dir(&dir).map(|d| d.count()).unwrap_or(99)));
@@ -3271,7 +3282,7 @@ mod tests {
             }
         }
         // Setup's other ways out for the one file: a message, no bar; a copy as built: as before.
-        let bundle = |packed| Bundle { bar: Vec::new(), programs: Vec::new(), art: None, packed };
+        let bundle = |packed| Bundle { bar: Vec::new(), programs: Vec::new(), art: None, restore: None, packed };
         SAID.with(|s| s.borrow_mut().clear());
         assert!(!not_started_here(&bundle(true), "Bevel95 Setup could not be shown.\n\nNothing was changed."));
         assert!(not_started_here(&bundle(false), "not said"));
@@ -3505,6 +3516,7 @@ mod tests {
             bar: b"MZ bar".to_vec(),
             programs: start_menu::companions().map(|(name, file)| Program { name, file, bytes: format!("MZ {file}").into_bytes(), date: std::time::SystemTime::UNIX_EPOCH }).collect(),
             art: None,
+            restore: None,
             packed: true,
         };
         SAID.with(|s| s.borrow_mut().clear());
@@ -4200,6 +4212,41 @@ mod tests {
         fs::remove_dir_all(&base).unwrap();
     }
 
+    /// Bevel95's own Setup from a copy as built (the portable zip's, started with `--setup` or
+    /// without its settings.txt: reachable by a stranger) carries restore-taskbar.exe beside the bar
+    /// (the review of 2026-12-06, finding 3); one running is left as it was and named; a copy
+    /// without it brings none, and Setup in the installed folder never takes its own for new.
+    #[test]
+    fn setup_from_a_copy_as_built_carries_restore_taskbar() {
+        use bevel_core::own_shortcuts::RESTORE_PROGRAM;
+        use std::os::windows::fs::OpenOptionsExt;
+        let base = std::env::current_exe().unwrap().with_file_name(format!("bevel95-restore-setup-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (from, to) = (base.join("from"), base.join("to"));
+        fs::create_dir_all(from.join("programs")).unwrap();
+        fs::create_dir_all(&to).unwrap();
+        let bar = from.join("bevel95.exe");
+        fs::write(&bar, b"bar").unwrap();
+        // Without it beside the bar: none is brought.
+        assert!(copy_programs(&bar, &to).is_empty());
+        assert!(!to.join(RESTORE_PROGRAM).exists());
+        fs::write(from.join(RESTORE_PROGRAM), b"first restore").unwrap();
+        assert_eq!(copy_programs(&bar, &to), [format!("setup: installed Restore Windows taskbar ({RESTORE_PROGRAM})")]);
+        assert_eq!(fs::read(to.join(RESTORE_PROGRAM)).unwrap(), b"first restore");
+        // Running (held without sharing): left as it was, named among the programs left.
+        fs::write(from.join(RESTORE_PROGRAM), b"second restore").unwrap();
+        let running = fs::OpenOptions::new().read(true).share_mode(1).open(to.join(RESTORE_PROGRAM)).unwrap();
+        assert!(copy_programs(&bar, &to).iter().any(|l| l.contains("could not update Restore Windows taskbar")));
+        drop(running);
+        assert_eq!(fs::read(to.join(RESTORE_PROGRAM)).unwrap(), b"first restore");
+        assert_eq!(copy_programs(&bar, &to).len(), 1);
+        assert_eq!(fs::read(to.join(RESTORE_PROGRAM)).unwrap(), b"second restore");
+        // Setup run in the installed folder itself: its own restore-taskbar.exe is not brought again.
+        fs::write(to.join("bevel95.exe"), b"bar").unwrap();
+        assert!(Bundle::beside(&to.join("bevel95.exe"), &to, Vec::new()).restore.is_none());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
     /// The one file: its programs come from inside it, checked, and go where an installed copy
     /// has them; a running companion is left as it was and named; a failure part way through
     /// writing leaves every old file as it was and no temporary file behind.
@@ -4359,7 +4406,7 @@ mod tests {
         let base = std::env::current_exe().unwrap().with_file_name(format!("bevel95-art-file-setup-test-{}", std::process::id()));
         let to = base.join("installed");
         fs::create_dir_all(to.join("programs")).unwrap();
-        let bundle = Bundle { bar: b"MZ bar".to_vec(), programs: Vec::new(), art: Some(test_art().to_vec()), packed: true };
+        let bundle = Bundle { bar: b"MZ bar".to_vec(), programs: Vec::new(), art: Some(test_art().to_vec()), restore: None, packed: true };
         // Over an older art file.
         let older = version_art(9);
         fs::write(to.join("bevel95.dat"), &older).unwrap();
@@ -4416,6 +4463,7 @@ mod tests {
             bar: format!("MZ bar {n}").into_bytes(),
             programs: start_menu::companions().map(|(name, file)| Program { name, file, bytes: format!("MZ {file} {n}").into_bytes(), date: std::time::SystemTime::UNIX_EPOCH }).collect(),
             art: Some(art.to_vec()),
+            restore: None,
             packed: true,
         };
         let companion = |file: &str| fs::read(folder.join("programs").join(file)).unwrap();
@@ -4491,6 +4539,7 @@ mod tests {
             bar: format!("MZ bar {n}").into_bytes(),
             programs: start_menu::companions().map(|(name, file)| Program { name, file, bytes: format!("MZ {file} {n}").into_bytes(), date: std::time::SystemTime::UNIX_EPOCH }).collect(),
             art: Some(art.to_vec()),
+            restore: None,
             packed: true,
         };
         let (v1, v2, v3) = (version_art(1), test_art().to_vec(), version_art(3));
@@ -4593,7 +4642,7 @@ mod tests {
         assert_eq!(kind(&bundle), SetupKind::OtherCopy { age: Age::Newer, can_run: true });
 
         // The installed copy itself (its `--setup`, to remove it) is never refused.
-        let lone = Bundle { bar: b"MZ".to_vec(), programs: Vec::new(), art: None, packed: false };
+        let lone = Bundle { bar: b"MZ".to_vec(), programs: Vec::new(), art: None, restore: None, packed: false };
         assert!(refused(&lone, SetupKind::FirstRun) && !refused(&lone, SetupKind::Installed));
         fs::remove_dir_all(&base).unwrap();
     }
@@ -4693,7 +4742,7 @@ mod tests {
     #[test]
     fn a_stamped_copy_is_compared_by_its_build() {
         let stamped = |time: &str| package::stamp_text("0.1.0", "abc", time).into_bytes();
-        let bundle = |bar: Vec<u8>| Bundle { bar, programs: Vec::new(), art: None, packed: true };
+        let bundle = |bar: Vec<u8>| Bundle { bar, programs: Vec::new(), art: None, restore: None, packed: true };
         let exe = std::env::current_exe().unwrap();
         // The commit's time decides, whatever the files' dates say.
         assert!(is_newer(&bundle(stamped("200")), &exe, &stamped("100"), &exe));
