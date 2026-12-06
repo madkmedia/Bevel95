@@ -92,6 +92,41 @@ pub fn outcome(setting: Setting, looked: Looked, known: Known) -> Outcome {
     }
 }
 
+/// How many times a restore looks at Windows' taskbar after asking its windows to show, and how
+/// long apart: at most about a second (the show is posted, Explorer takes it in a moment).
+pub const LOOKS: usize = 10;
+pub const LOOK_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// What a check needs to see of Windows' taskbar: the seam the tests replace (the bar's
+/// `explorer::Live`, restore-taskbar.exe's own).
+pub trait View {
+    /// Explorer's own taskbar window is there.
+    fn explorer(&self) -> bool;
+    /// Every one of Windows' taskbar windows is visible.
+    fn visible(&self) -> bool;
+    /// Set to hide itself, when that can be read from Explorer itself.
+    fn autohide(&self) -> Option<bool>;
+    fn pause(&self) {}
+}
+
+/// Looks at most `looks` times until what is seen is as it should be after a restore that did
+/// `setting` (`settled`); the last look counts.
+pub fn look_with(view: &dyn View, setting: Setting, known: Known, looks: usize) -> Looked {
+    let mut last = Looked { explorer: false, visible: false, autohide: None };
+    for i in 0..looks.max(1) {
+        if i > 0 {
+            view.pause();
+        }
+        let explorer = view.explorer();
+        let visible = explorer && view.visible();
+        last = Looked { explorer, visible, autohide: if visible { view.autohide() } else { None } };
+        if settled(setting, last, known) {
+            break;
+        }
+    }
+    last
+}
+
 /// The words for the log.
 pub fn words(o: Outcome) -> String {
     match o {

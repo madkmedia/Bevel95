@@ -27,35 +27,11 @@ use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MOVEFIL
 
 use crate::log::{log, path_kind};
 
-/// What reading a state file found.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Read {
-    /// No such file: the defaults (and the file may be created).
-    Missing,
-    /// The file's text (without a UTF-8 byte-order mark).
-    Text(String),
-    /// The file is there but cannot be used as text; the reason, for the log.
-    Unreadable(String),
-}
-
-impl Read {
-    /// The text, or `None` for a missing or unreadable file (the defaults).
-    pub fn text(self) -> Option<String> {
-        match self {
-            Read::Text(text) => Some(text),
-            _ => None,
-        }
-    }
-}
-
-/// Reads `path` as a state file's text (see the module's comment). Logs nothing.
-pub fn read(path: &Path) -> Read {
-    match std::fs::read(path) {
-        Ok(bytes) => decode(bytes),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Read::Missing,
-        Err(e) => Read::Unreadable(format!("it could not be opened ({e})")),
-    }
-}
+// What reading a state file found, reading it, and its bytes as text: one place for every program
+// (`bevel_core::state_text`, 2026-12-06: restore-taskbar.exe reads the taskbar record the same way
+// without this crate).
+pub use bevel_core::state_text::{Read, read};
+pub(crate) use bevel_core::state_text::decode;
 
 /// `read`, for a file that must stay small: one larger than `max` bytes is `Unreadable` (and only
 /// `max` + 1 bytes of it are ever read). Logs nothing.
@@ -74,23 +50,6 @@ pub fn read_at_most(path: &Path, max: u64) -> Read {
         return Read::Unreadable(format!("it is larger than {max} bytes"));
     }
     decode(bytes)
-}
-
-/// A state file's bytes as text: UTF-8, with or without a byte-order mark.
-pub(crate) fn decode(mut bytes: Vec<u8>) -> Read {
-    if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
-        return Read::Unreadable("it is saved as UTF-16 (Unicode); Bevel95 reads UTF-8".into());
-    }
-    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        bytes.drain(..3);
-    }
-    if bytes.contains(&0) {
-        return Read::Unreadable("it holds NUL bytes (UTF-16 without a mark, or not text)".into());
-    }
-    match String::from_utf8(bytes) {
-        Ok(text) => Read::Text(text),
-        Err(_) => Read::Unreadable("it is not UTF-8 text (an ANSI file with an accented letter?)".into()),
-    }
 }
 
 /// The files this program could not read when it loaded them: their saves are skipped while

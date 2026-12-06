@@ -72,6 +72,8 @@ pub mod setup;
 pub mod setup_close;
 pub mod seven;
 pub mod start_failure;
+pub mod state_text;
+pub mod taskbar_record;
 pub mod taskbar_report;
 pub mod seven_bar;
 pub mod seven_start;

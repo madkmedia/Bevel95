@@ -86,8 +86,9 @@ const HSHELL_RUDEAPPACTIVATED: u32 = HSHELL_WINDOWACTIVATED | HSHELL_HIGHBIT;
 /// notification was missed.
 const REFRESH_TICKS: u32 = 20;
 
-/// Window class of the bar; `--restore` finds a running bar by it.
-pub const BAR_CLASS: &str = "Bevel95Bar";
+/// Window class of the bar; `--restore` and restore-taskbar.exe find a running bar by it (one place
+/// for both: `bevel_core::taskbar_record::BAR_CLASS`).
+pub const BAR_CLASS: &str = bevel_core::taskbar_record::BAR_CLASS;
 const TICK: usize = 1;
 /// How often the bar checks the clock, the screen, fullscreen apps and the Windows
 /// taskbar (which can pop back up; RetroBar's library checks every 100 ms too).

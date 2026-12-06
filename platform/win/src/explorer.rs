@@ -22,17 +22,18 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::log::{Home, log};
 use crate::util::wide;
 
-/// A window property on Bevel95's own hidden "Shell_TrayWnd" (the notification area's stand-in,
-/// see tray.rs). Every Bevel95 process (the bar, the watchdog, `--restore`) uses it to tell that
-/// window from Windows' taskbar, which has the same class.
-pub const STAND_IN_MARK: &str = "Bevel95.StandIn";
-
-/// The record's file name.
-const STATE_FILE: &str = "windows-taskbar-state.txt";
-
-/// The per-user note of what Bevel95 found once (`SEEN_FILE`, part 3 of the 2026-12-06 job):
-/// Windows' taskbar set to hide itself at a start, with no record of Bevel95's.
-const SEEN_FILE: &str = "windows-taskbar-seen.txt";
+// The record's reading and deciding, and putting it back through the seam `Taskbar`, are the
+// core's (`bevel_core::taskbar_record`, 2026-12-06), shared with restore-taskbar.exe, which needs no
+// other file of Bevel95's; the Windows calls stay here.
+use bevel_core::taskbar_record::{
+    HidePlan, Place, Places, Pretend, RECORD_LOCK, RECORD_WAIT, Record, SEEN_FILE, STATE_FILE, find, find_counted, hide_plan,
+    known_original,
+};
+#[cfg(test)]
+use bevel_core::taskbar_record::{RestorePlan, TRIES, USED_NOTE, restore_plan, same_folder, used_note};
+#[cfg(test)]
+use bevel_core::taskbar_report::Setting;
+pub use bevel_core::taskbar_record::{Kept, Restored, STAND_IN_MARK, Taskbar};
 
 /// Where a record of the Windows taskbar's original auto-hide state can be (its existence means
 /// "Bevel95 changed the setting and has not put it back yet").
@@ -65,157 +66,8 @@ fn places_for(home: &Home, exe_dir: Option<&Path>, installed: &Path) -> Places {
         Home::Installed => None,
         Home::Portable(dir) => Some(dir.as_path()),
         Home::NotKnown => exe_dir,
-    }
-    .filter(|own| !same_folder(own, installed));
-    let mut list = vec![Place { path: installed.join(STATE_FILE), shared: true }];
-    if let Some(own) = own {
-        list.push(Place { path: own.join(STATE_FILE), shared: false });
-    }
-    Places { list, known: *home != Home::NotKnown, note: own.map(|own| own.join(USED_NOTE)) }
-}
-
-/// The places of one run's records (`places_for`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Places {
-    /// The per-user place first, then an old place of the copy's own.
-    list: Vec<Place>,
-    /// Whether this run's data folder is known (only then is a record written: `hide`).
-    known: bool,
-    /// An older portable copy's note of the installed copy's record it used, if this copy has a
-    /// folder of its own.
-    note: Option<PathBuf>,
-}
-
-fn same_folder(a: &Path, b: &Path) -> bool {
-    a.as_os_str().to_string_lossy().trim_end_matches('\\').eq_ignore_ascii_case(b.as_os_str().to_string_lossy().trim_end_matches('\\'))
-}
-
-/// A place where a record can be.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Place {
-    path: PathBuf,
-    /// The per-user place (the one `hide` writes); else an old place of a copy's own folder, only
-    /// read until a restore removes it.
-    shared: bool,
-}
-
-/// What one record says.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Record {
-    /// The taskbar's state (ABM_GETSTATE) before Bevel95 changed it.
-    Original(u32),
-    /// A file is there but says nothing usable (empty or cut short by a power cut, unreadable):
-    /// Bevel95 may have changed the setting, and the original is not known.
-    NotUnderstood,
-}
-
-/// A record found at a place, with when it was written (the oldest is the true original).
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Found {
-    place: Place,
-    record: Record,
-    written: std::time::SystemTime,
-    /// What the file holds, as the note of a used record keeps it (`used_note`).
-    content: String,
-}
-
-/// The records at `places` (missing ones left out).
-fn find(places: &[Place]) -> Vec<Found> {
-    places
-        .iter()
-        .filter_map(|place| {
-            let (record, content) = match state_file::read(&place.path) {
-                state_file::Read::Missing => return None,
-                state_file::Read::Text(text) => {
-                    (text.trim().parse::<u32>().map_or(Record::NotUnderstood, Record::Original), text.trim().to_string())
-                }
-                state_file::Read::Unreadable(_) => (Record::NotUnderstood, "(unreadable)".to_string()),
-            };
-            let written = fs::metadata(&place.path).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
-            Some(Found { place: place.clone(), record, written, content })
-        })
-        .collect()
-}
-
-/// The note a portable copy of 0.1.13 or before kept of the installed copy's record it had
-/// restored from (the second safety review of 2026-11-18, B2): the record's time and content, in
-/// the portable folder. Since the per-user record (2026-12-06) every copy removes the record it
-/// restored from, so no note is written any more; an old one is still read, so the record it names
-/// still does not count for that copy.
-const USED_NOTE: &str = "windows-taskbar-used.txt";
-
-/// The note's text for record `f`: when it was written (100-ns steps since 1970) and what it says.
-fn used_note(f: &Found) -> String {
-    let at = f.written.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() / 100);
-    format!("{at}\n{}\n", f.content)
-}
-
-/// The records that count: the per-user record that an older portable copy noted as restored from
-/// already (the same time and content) no longer does for that copy. A record written later
-/// (another time) counts again. A copy's own old record always counts.
-fn counted(found: Vec<Found>, note: Option<&str>) -> Vec<Found> {
-    found.into_iter().filter(|f| !f.place.shared || note.is_none_or(|n| n != used_note(f))).collect()
-}
-
-/// The records that count at `places` (`find`, then `counted` with the old note, if any).
-fn find_counted(places: &Places) -> Vec<Found> {
-    let note = places.note.as_deref().and_then(|p| state_file::read(p).text());
-    counted(find(&places.list), note.as_deref())
-}
-
-/// The original state the records know: the oldest understood one.
-fn known_original(found: &[Found]) -> Option<u32> {
-    found
-        .iter()
-        .filter_map(|f| match f.record {
-            Record::Original(v) => Some((f.written, v)),
-            Record::NotUnderstood => None,
-        })
-        .min_by_key(|(written, _)| *written)
-        .map(|(_, v)| v)
-}
-
-/// What `hide` does about the setting.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum HidePlan {
-    /// The original is recorded already: auto-hide may be switched on.
-    Recorded,
-    /// No record anywhere: record the current state first (in this copy's own place).
-    Record,
-    /// Only records that cannot be understood: the original is not known, so the setting is
-    /// left alone (the Windows taskbar then still reserves its strip).
-    LeaveAlone,
-}
-
-fn hide_plan(found: &[Found]) -> HidePlan {
-    if known_original(found).is_some() {
-        HidePlan::Recorded
-    } else if found.is_empty() {
-        HidePlan::Record
-    } else {
-        HidePlan::LeaveAlone
-    }
-}
-
-/// What `restore` does.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum RestorePlan {
-    /// No record: Bevel95 did not change the setting.
-    Nothing,
-    /// Put the setting back: to the recorded original, or, when only records that cannot be
-    /// understood exist, to auto-hide off (Windows' own default: what cannot leave auto-hide on
-    /// by Bevel95's doing); then remove every record that counted (the per-user one and an old one
-    /// of the copy's own folder), whichever copy wrote it: a record is spent once the setting it
-    /// names is back.
-    Restore { original: Option<u32>, remove: Vec<PathBuf> },
-}
-
-fn restore_plan(found: &[Found]) -> RestorePlan {
-    if found.is_empty() {
-        return RestorePlan::Nothing;
-    }
-    let remove = found.iter().map(|f| f.place.path.clone()).collect();
-    RestorePlan::Restore { original: known_original(found), remove }
+    };
+    bevel_core::taskbar_record::places_for(own, installed, *home != Home::NotKnown)
 }
 
 /// Writes the record of `original` in `place` (the safe way, through to the disk; its folder made
@@ -231,19 +83,6 @@ fn record(place: &Place, original: u32) -> Result<(), String> {
         _ => Err("it did not read back".into()),
     }
 }
-
-/// One lock around `hide` and `restore` in every Bevel95 process: the bar's threads, the
-/// watchdog's restore and `--restore` (the second safety review of 2026-11-18, suspected 1: a
-/// panic hook's `restore` on another thread while the main thread was inside `hide`, past its
-/// check of `panic::happened`, could remove the record and put the setting back, and then `hide`
-/// switched auto-hide on with no record left; the third review, C2: the lock was one process's
-/// only, so an old bar's watchdog or a `--restore` could do the same to a new bar's `hide`). A
-/// named mutex, as the Undo list's lock is; with it the two take turns, and `hide` looks at
-/// `panic::happened` again once it holds it.
-const RECORD_LOCK: &str = "Local\\Bevel95 taskbar record";
-/// How long `hide` or `restore` waits for the other one: then `restore` goes on without the lock
-/// (as before the lock), `hide` does nothing this time. It can never hang the panic hook.
-const RECORD_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 thread_local! {
     /// This thread holds `RECORD_LOCK` (a panic inside `hide` runs the hook's `restore` here).
@@ -545,23 +384,6 @@ fn seen_line(date: &str) -> String {
     )
 }
 
-/// What `restore` needs of Windows' taskbar: the seam the tests replace (the owner's own
-/// auto-hide setting is never changed by a test).
-pub(crate) trait Taskbar {
-    /// Explorer's taskbar window is there.
-    fn present(&self) -> bool;
-    /// Bevel95's own stand-in (tray.rs) is the first "Shell_TrayWnd", so SHAppBarMessage reaches it
-    /// rather than Explorer: it passes the call on with a 2-second limit, and an answer through it
-    /// cannot be trusted (it says 0 when Explorer did not answer in time).
-    fn stand_in_in_the_way(&self) -> bool;
-    /// The taskbar's state bits (ABM_GETSTATE).
-    fn state(&self) -> u32;
-    /// Sets them (ABM_SETSTATE, the documented call).
-    fn set_state(&self, state: u32);
-    /// A short wait before looking again.
-    fn pause(&self) {}
-}
-
 /// Windows' own taskbar.
 struct Windows;
 
@@ -599,88 +421,11 @@ fn stand_in_first() -> bool {
     }
 }
 
-/// Why a restore kept the record.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kept {
-    /// Explorer's taskbar was not found (Explorer down or restarting).
-    NoTaskbar,
-    /// Bevel95's own stand-in was in the way: the setting was asked for, but the record stays
-    /// until a restore that reaches Explorer itself and sees it took (the stand-in is stopped
-    /// first at the end of a session and in `on_destroy`).
-    StandIn,
-    /// Explorer's taskbar was told, but read back otherwise.
-    NotTaken,
-}
-
-/// What a restore did about the setting.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Restored {
-    /// No record: Bevel95 had not changed the setting.
-    Nothing,
-    /// The setting is as the record says (put back and read back, or it was already), and the
-    /// records were retired.
-    PutBack,
-    /// The record stays, for the next restore. `autohide`: what the person's own setting is (for
-    /// the words that say how to set it by hand).
-    Kept { why: Kept, autohide: bool },
-}
-
-/// How many times the setting is asked for and read back before a restore gives up.
-const TRIES: usize = 3;
-
-/// The record's decision carried out through the seam `taskbar` (the caller holds the lock): the
-/// setting is put back and READ BACK, and the records are retired only once it took or was found
-/// already right (the audit of 2026-12-02, findings 1 and 2: the record was removed even when the
-/// call went nowhere). Through Bevel95's own stand-in the setting is asked for, but the record
-/// stays. Never panics.
+/// The record's decision carried out through the seam `taskbar` (the caller holds the lock), with
+/// this program's log: `bevel_core::taskbar_record::restore_with` (put back, READ BACK, and only
+/// then the records retired; through Bevel95's own stand-in only asked, the record kept).
 fn restore_with(taskbar: &dyn Taskbar, places: &Places) -> Restored {
-    let RestorePlan::Restore { original, remove } = restore_plan(&find_counted(places)) else {
-        return Restored::Nothing;
-    };
-    if !taskbar.present() {
-        // Keep the records: whoever restores next (the watchdog's next look, `--restore` later,
-        // the next start) can still use them.
-        log("restore: the Windows taskbar window was not found; setting not restored yet");
-        return Restored::Kept { why: Kept::NoTaskbar, autohide: original.is_some_and(|o| o & ABS_AUTOHIDE != 0) };
-    }
-    // The original, or when it cannot be understood auto-hide off (Windows' default; the other
-    // bits as they are). The taskbar is asked for its bits only then: at the session's end every
-    // call through the stand-in may take two seconds (the review of 2026-12-03, C2).
-    let wanted = original.unwrap_or_else(|| taskbar.state() & !ABS_AUTOHIDE);
-    let autohide = wanted & ABS_AUTOHIDE != 0;
-    if taskbar.stand_in_in_the_way() {
-        taskbar.set_state(wanted);
-        log(&format!(
-            "restore: asked for the Windows taskbar's original state ({wanted}) through Bevel95's own notification area; \
-             the record stays until a restore reaches Windows' taskbar itself"
-        ));
-        return Restored::Kept { why: Kept::StandIn, autohide };
-    }
-    let took = (0..TRIES).any(|i| {
-        if i > 0 {
-            taskbar.pause();
-        }
-        taskbar.set_state(wanted);
-        taskbar.state() & ABS_AUTOHIDE == wanted & ABS_AUTOHIDE
-    });
-    if !took {
-        log(&format!("restore: Windows' taskbar did not take its original state ({wanted}) after {TRIES} tries; the record stays"));
-        return Restored::Kept { why: Kept::NotTaken, autohide };
-    }
-    match original {
-        Some(original) => log(&format!("restored the Windows taskbar's original state ({original}), and read it back")),
-        None => log("restore: the record of the Windows taskbar's original state could not be understood; its auto-hide \
-                     setting is switched off (Windows' default), and the record is removed"),
-    }
-    // Every record that counted is spent now, the per-user one and an old one of the copy's own
-    // folder alike, whichever copy wrote it (also while this run's data folder is not known: they
-    // are Bevel95's own files by their name, the sixth safety review of 2026-11-18, B1).
-    for path in remove {
-        if let Err(e) = fs::remove_file(&path) && e.kind() != std::io::ErrorKind::NotFound {
-            log(&format!("restore: could not remove the record ({e})"));
-        }
-    }
-    Restored::PutBack
+    bevel_core::taskbar_record::restore_with(taskbar, places, &|line| log(line))
 }
 
 /// Remove's restore (the audit of 2026-12-02, finding 1): the installed folder `dir`'s record, if
@@ -705,25 +450,6 @@ pub fn restore_before_remove(dir: &Path) -> Restored {
     let done = restore_with(&Windows, &places);
     show_trays();
     done
-}
-
-/// A taskbar that takes every change (Setup's test mode, and the tests).
-#[derive(Default)]
-struct Pretend(std::cell::Cell<u32>);
-
-impl Taskbar for Pretend {
-    fn present(&self) -> bool {
-        true
-    }
-    fn stand_in_in_the_way(&self) -> bool {
-        false
-    }
-    fn state(&self) -> u32 {
-        self.0.get()
-    }
-    fn set_state(&self, value: u32) {
-        self.0.set(value);
-    }
 }
 
 /// The plain words of what to do by hand when Windows' taskbar could not be given its auto-hide
@@ -751,34 +477,8 @@ pub fn restore() -> Restored {
 
 // ---- Checking a restore (2026-12-06: the log said "restored" whatever had happened) ----
 
-use bevel_core::taskbar_report::{self as report, Looked, Outcome, Setting};
-
-/// How many times a restore looks at Windows' taskbar after asking its windows to show, and how
-/// long apart: at most about a second (the show is posted, Explorer takes it in a moment).
-const LOOKS: usize = 10;
-const LOOK_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
-
-/// What a restore did, in the report's terms.
-pub fn setting_of(r: Restored) -> Setting {
-    match r {
-        Restored::Nothing => Setting::NoRecord,
-        Restored::PutBack => Setting::PutBack,
-        Restored::Kept { why: Kept::NoTaskbar, .. } => Setting::KeptNoTaskbar,
-        Restored::Kept { why: Kept::StandIn, .. } => Setting::KeptInTheWay,
-        Restored::Kept { why: Kept::NotTaken, .. } => Setting::KeptNotTaken,
-    }
-}
-
-/// What a check needs to see of Windows' taskbar: the seam the tests replace.
-pub(crate) trait View {
-    /// Explorer's own taskbar window is there.
-    fn explorer(&self) -> bool;
-    /// Every one of Windows' taskbar windows is visible.
-    fn visible(&self) -> bool;
-    /// Set to hide itself, when that can be read from Explorer itself.
-    fn autohide(&self) -> Option<bool>;
-    fn pause(&self) {}
-}
+use bevel_core::taskbar_report::{self as report, LOOK_PAUSE, LOOKS, Outcome, View, look_with};
+pub use bevel_core::taskbar_record::setting_of;
 
 /// Windows' own taskbar, as it is now (nothing is changed here; IsWindowVisible sends nothing,
 /// ABM_GETSTATE is asked only of Explorer's own window, never through a stand-in).
@@ -800,24 +500,6 @@ impl View for Live {
     fn pause(&self) {
         std::thread::sleep(LOOK_PAUSE);
     }
-}
-
-/// Looks at most `looks` times until what is seen is as it should be after a restore that did
-/// `setting` (`report::settled`); the last look counts.
-fn look_with(view: &dyn View, setting: Setting, known: report::Known, looks: usize) -> Looked {
-    let mut last = Looked { explorer: false, visible: false, autohide: None };
-    for i in 0..looks.max(1) {
-        if i > 0 {
-            view.pause();
-        }
-        let explorer = view.explorer();
-        let visible = explorer && view.visible();
-        last = Looked { explorer, visible, autohide: if visible { view.autohide() } else { None } };
-        if report::settled(setting, last, known) {
-            break;
-        }
-    }
-    last
 }
 
 /// What is known of the person's own setting besides the record: auto-hide is theirs when the
@@ -1390,5 +1072,8 @@ mod tests {
     fn an_installed_copy_has_one_place() {
         assert!(same_folder(Path::new("C:\\Users\\x\\AppData\\Local\\Bevel95"), Path::new("c:\\users\\x\\appdata\\local\\bevel95\\")));
         assert!(!same_folder(Path::new("D:\\Tools\\Bevel95"), Path::new("C:\\Users\\x\\AppData\\Local\\Bevel95")));
+        // The core's numbers and names are Windows' and the bar's own.
+        assert_eq!(bevel_core::taskbar_record::AUTOHIDE, ABS_AUTOHIDE);
+        assert_eq!(crate::bar::BAR_CLASS, "Bevel95Bar");
     }
 }

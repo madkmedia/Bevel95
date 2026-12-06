@@ -28,7 +28,7 @@ pub static WM_RAISE_LINES: Private = Private::new("Bevel95.Bar.RaiseMonitorLines
 
 /// The lines' window's class and the bar's (one bar on the screen: `copy.rs`).
 const LINES_CLASS: &str = "Bevel95MonitorLines";
-const BAR_CLASS: &str = "Bevel95Bar";
+const BAR_CLASS: &str = bevel_core::taskbar_record::BAR_CLASS;
 
 /// What puts that window back on top (the bar's `monitor_lines::raise`). Set once; a second call
 /// changes nothing.
