@@ -101,7 +101,9 @@ function Assert-VersionInfo([string]$file, [string]$fileVersion, [string]$name) 
     $want = [ordered]@{ FileVersion = $fileVersion; ProductVersion = $fileVersion; ProductName = "Bevel95"; CompanyName = "madkmedia" }
     if ($name) { $want.InternalName = $name; $want.OriginalFilename = $name }
     foreach ($key in $want.Keys) {
-        if ($v.$key -ne $want[$key]) { throw "$file's $key is '$($v.$key)', not '$($want[$key])'; no release was made." }
+        # (Inno Setup pads its version texts with spaces.)
+        $have = "$($v.$key)".Trim()
+        if ($have -ne $want[$key]) { throw "$file's $key is '$have', not '$($want[$key])'; no release was made." }
     }
     if (-not $v.FileDescription) { throw "$file has no FileDescription; no release was made." }
 }
