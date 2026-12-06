@@ -20,9 +20,96 @@ pub fn checks(first: Option<&str>) -> bool {
 
 /// The programs to name once the bar shows (`Verdict::Tell`).
 static TO_TELL: Mutex<Vec<String>> = Mutex::new(Vec::new());
-/// Whether to say once the bar shows that this whole portable copy is in a temporary folder
-/// (`Verdict::InTempFolder`).
-static TELL_TEMP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The box before a whole portable copy starts from a temporary folder (`Verdict::InTempFolder`):
+/// Windows' own message box (the art file and the look are not read yet, as for `FROM_ZIP`), its two
+/// buttons named "Launch Anyway" and "Exit" by a hook on this thread alone while it opens (OK and
+/// Cancel underneath, so Esc and the box's X are Exit; Exit the default). True: Launch Anyway.
+fn ask_launch_anyway() -> bool {
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IDOK, MB_DEFBUTTON2, MB_ICONWARNING, MB_OKCANCEL, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW, SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT,
+    };
+    let text = crate::util::wide(rule::TEMP_FOLDER);
+    let title = crate::util::wide(bevel_core::about::NAME);
+    // SAFETY: a hook on this thread only, taken away when the box is activated (or after it);
+    // null-terminated strings; no owner window.
+    unsafe {
+        let hook = SetWindowsHookExW(WH_CBT, Some(name_buttons), std::ptr::null_mut(), GetCurrentThreadId());
+        HOOK.with(|h| h.set(hook as usize));
+        let answer = MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OKCANCEL | MB_DEFBUTTON2 | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST);
+        let left = HOOK.with(|h| h.replace(0));
+        if left != 0 {
+            UnhookWindowsHookEx(left as _);
+        }
+        answer == IDOK
+    }
+}
+
+thread_local! {
+    /// The hook that names the box's buttons, while it is in place.
+    static HOOK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The hook's procedure: when the box is activated, its OK and Cancel are named "Launch Anyway" and
+/// "Exit" and made wide enough for their words; then the hook takes itself away.
+unsafe extern "system" fn name_buttons(code: i32, wparam: usize, lparam: isize) -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{CallNextHookEx, HCBT_ACTIVATE, UnhookWindowsHookEx};
+    if code == HCBT_ACTIVATE as i32 {
+        // SAFETY: the window being activated is the message box of this thread.
+        unsafe { rename(wparam as windows_sys::Win32::Foundation::HWND) };
+        let hook = HOOK.with(|h| h.replace(0));
+        if hook != 0 {
+            // SAFETY: our own hook, taken away once.
+            unsafe { UnhookWindowsHookEx(hook as _) };
+        }
+    }
+    // SAFETY: the next hook in the chain (the first argument is ignored).
+    unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
+}
+
+/// # Safety
+/// `dialog` is a live message box with OK and Cancel.
+unsafe fn rename(dialog: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::Foundation::{POINT, RECT, SIZE};
+    use windows_sys::Win32::Graphics::Gdi::{GetDC, GetTextExtentPoint32W, HGDIOBJ, MapWindowPoints, ReleaseDC, SelectObject};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetDlgItem, GetWindowRect, IDCANCEL, IDOK, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetDlgItemTextW, SetWindowPos, WM_GETFONT};
+    // SAFETY: plain calls on the box's own buttons; the DC got is released.
+    unsafe {
+        let (ok, cancel) = (GetDlgItem(dialog, IDOK), GetDlgItem(dialog, IDCANCEL));
+        if ok.is_null() || cancel.is_null() {
+            return;
+        }
+        let (go, exit) = (crate::util::wide(rule::LAUNCH_ANYWAY), crate::util::wide(rule::EXIT));
+        SetDlgItemTextW(dialog, IDOK, go.as_ptr());
+        SetDlgItemTextW(dialog, IDCANCEL, exit.as_ptr());
+        // Both buttons as wide as "Launch Anyway" needs, the right one keeping its right edge.
+        let place = |b| {
+            let mut r = RECT::default();
+            GetWindowRect(b, &mut r);
+            let mut p = [POINT { x: r.left, y: r.top }, POINT { x: r.right, y: r.bottom }];
+            MapWindowPoints(std::ptr::null_mut(), dialog, p.as_mut_ptr(), 2);
+            (p[0].x, p[0].y, p[1].x - p[0].x, p[1].y - p[0].y)
+        };
+        let (okx, oky, w, h) = place(ok);
+        let (cx, cy, _, _) = place(cancel);
+        let dc = GetDC(ok);
+        let font = SendMessageW(ok, WM_GETFONT, 0, 0);
+        let old = SelectObject(dc, font as HGDIOBJ);
+        let mut size = SIZE::default();
+        GetTextExtentPoint32W(dc, go.as_ptr(), (go.len() - 1) as i32, &mut size);
+        SelectObject(dc, old);
+        ReleaseDC(ok, dc);
+        let need = size.cx + h;
+        if need > w {
+            let gap = cx - (okx + w);
+            let new_cancel = cx + w - need;
+            let new_ok = (new_cancel - gap - need).max(0);
+            SetWindowPos(cancel, std::ptr::null_mut(), new_cancel, cy, need, h, SWP_NOZORDER | SWP_NOACTIVATE);
+            SetWindowPos(ok, std::ptr::null_mut(), new_ok, oky, need, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+}
 
 /// The check at the start: true when the bar's start goes on. A refused start has shown its box
 /// (none in Bevel95's test modes) and logged a line only where that cannot be a temporary folder.
@@ -39,8 +126,17 @@ pub fn at_start() -> bool {
             true
         }
         Verdict::InTempFolder => {
-            TELL_TEMP.store(true, std::sync::atomic::Ordering::SeqCst);
-            true
+            // Asked before anything is changed: Exit (the default, also the box closed) ends here,
+            // having written nothing. Bevel95's test modes show no box and go on, as before (their
+            // tests run unattended).
+            if crate::start_failure::in_test_mode() {
+                return true;
+            }
+            let go = ask_launch_anyway();
+            if go && let Some(line) = rule::log_line(&verdict) {
+                log::log(&format!("{line}: Launch Anyway"));
+            }
+            go
         }
         Verdict::FromZip | Verdict::Incomplete => {
             // A line only into a log that is not in a temporary folder and that exists already (a
@@ -60,16 +156,7 @@ pub fn at_start() -> bool {
 /// log). Not while the first-launch welcome holds the screen: then the log only.
 pub fn tell_once_shown() {
     let names = TO_TELL.lock().map(|mut l| std::mem::take(&mut *l)).unwrap_or_default();
-    let in_temp = TELL_TEMP.swap(false, std::sync::atomic::Ordering::SeqCst);
     let quiet = crate::welcome_window::held() || std::env::var_os("BEVEL95_NO_SETUP").is_some() || std::env::var_os("BEVEL95_SETUP_TEST").is_some();
-    if in_temp {
-        if let Some(line) = rule::log_line(&Verdict::InTempFolder) {
-            log::log(&line);
-        }
-        if !quiet {
-            crate::confirm_window::message(bevel_core::about::NAME, rule::TEMP_FOLDER);
-        }
-    }
     if names.is_empty() {
         return;
     }

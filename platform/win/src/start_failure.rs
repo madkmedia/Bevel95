@@ -27,6 +27,11 @@ pub fn bar_showed() {
     SHOWN.store(true, Ordering::SeqCst);
 }
 
+/// Whether Bevel95's test modes are on (no box then): for the copy check's question too.
+pub fn in_test_mode() -> bool {
+    test_mode()
+}
+
 /// Whether Bevel95's test modes are on (no box then, only the log).
 fn test_mode() -> bool {
     #[cfg(test)]
