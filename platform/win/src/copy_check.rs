@@ -249,12 +249,58 @@ fn candidate_temp_folders() -> Vec<PathBuf> {
 }
 
 /// A folder's full, long form for comparing (short 8.3 names and links resolved where Windows can),
-/// lower case, with one ending backslash.
+/// lower case, with one ending backslash. The nearest part of `p` that exists is asked for its final
+/// name and the parts below it that do not exist are added as they are, so a folder compares alike
+/// whether it exists or not and whether it was named in its short form (a temporary folder under a
+/// profile folder in its short form such as `LONGNA~1`, as Windows sets TEMP for many accounts) or
+/// its long one.
 fn comparable(p: &Path) -> String {
-    let full = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let text = full.to_string_lossy().to_lowercase();
-    let text = text.strip_prefix(r"\\?\").unwrap_or(&text).to_string();
+    let (found, rest) = nearest_existing(p);
+    comparable_text(&found, &rest)
+}
+
+/// The nearest folder of `p` (itself or one above it) that Windows can name in its final form, in
+/// that form, and the names below it, top first. When none can be named: `p` as it is, no names.
+fn nearest_existing(p: &Path) -> (String, Vec<String>) {
+    let mut below = Vec::new();
+    let mut at = p;
+    loop {
+        if let Ok(full) = std::fs::canonicalize(at) {
+            below.reverse();
+            return (full.to_string_lossy().into_owned(), below);
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(parent), Some(name)) => {
+                below.push(name.to_string_lossy().into_owned());
+                at = parent;
+            }
+            _ => return (p.to_string_lossy().into_owned(), Vec::new()),
+        }
+    }
+}
+
+/// The comparable text of a folder named `found` (as Windows gave it, or as written) with the names
+/// `below` under it: lower case, without the `\\?\` prefix, a share's `\\server\share` written as its
+/// final name reads (`unc\server\share`), one ending backslash.
+fn comparable_text(found: &str, below: &[String]) -> String {
+    let lower = found.to_lowercase();
+    let mut text = match lower.strip_prefix(r"\\?\") {
+        Some(rest) => rest.to_string(),
+        None => match lower.strip_prefix(r"\\") {
+            Some(share) => format!("unc\\{share}"),
+            None => lower,
+        },
+    };
+    for name in below {
+        text = format!("{}\\{}", text.trim_end_matches('\\'), name.to_lowercase());
+    }
     format!("{}\\", text.trim_end_matches('\\'))
+}
+
+/// Whether the folder of comparable text `dir` is the one of `parent` or lies inside it: whole names
+/// only (both end in a backslash, so `c:\temp2\` is not inside `c:\temp\`).
+fn within(dir: &str, parent: &str) -> bool {
+    dir.starts_with(parent)
 }
 
 /// Whether folder `dir` is `parent` or lies inside it.
@@ -262,7 +308,7 @@ fn inside(dir: &Path, parent: &Path) -> bool {
     if parent.as_os_str().is_empty() {
         return false;
     }
-    comparable(dir).starts_with(&comparable(parent))
+    within(&comparable(dir), &comparable(parent))
 }
 
 fn same_folder(a: &Path, b: &Path) -> bool {
@@ -385,5 +431,56 @@ mod tests {
         assert!(!is_root("c:\\temp\\") && !is_root("unc\\server\\share\\temp\\"));
         // This PC's own temporary folders are all narrow ones.
         assert!(temp_folders().iter().any(|t| inside(&std::env::temp_dir().join("x"), t)));
+    }
+
+    /// The text arithmetic alone, without Windows: a folder found by Windows and the names below it
+    /// that do not exist, the prefixes, a share in both spellings, and whole names only.
+    #[test]
+    fn comparable_text_joins_whole_names() {
+        let below = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(comparable_text(r"\\?\C:\People\Some One", &below(&["Temp", "x"])), r"c:\people\some one\temp\x\");
+        assert_eq!(comparable_text(r"C:\People\Some One\", &[]), r"c:\people\some one\");
+        assert_eq!(comparable_text(r"\\?\C:\", &below(&["Temp"])), r"c:\temp\");
+        assert_eq!(comparable_text(r"\\?\UNC\Server\Share", &below(&["Temp"])), comparable_text(r"\\server\share\temp", &[]));
+        assert!(is_root(&comparable_text(r"\\server\share", &[])) && is_root(&comparable_text(r"\\?\UNC\server\share\", &[])));
+        assert_eq!(comparable_text("", &[]), "\\");
+        let temp = comparable_text(r"C:\Temp", &[]);
+        assert!(within(&comparable_text(r"\\?\C:\Temp", &below(&["x"])), &temp));
+        assert!(within(&temp, &temp));
+        assert!(!within(&comparable_text(r"C:\Temp2", &below(&["x"])), &temp), "a prefix is not a parent");
+        assert!(!within(&comparable_text(r"C:\", &below(&["Tempest", "x"])), &temp));
+    }
+
+    /// A folder named in its short (8.3) form compares equal to its long form, whether the last part
+    /// exists or not (GitHub's runner sets TEMP in the short form). A scratch folder with a long name is
+    /// made in the temporary folder and Windows asked for its short name; on a volume without short
+    /// names Windows gives the long one back, and the test says so and passes without proving it.
+    #[test]
+    fn short_and_long_forms_compare_alike() {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+        let long = std::env::temp_dir().join(format!("bevel95 short name check {}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&long);
+        std::fs::create_dir_all(long.join("there")).unwrap();
+        let wide: Vec<u16> = long.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut buffer = vec![0u16; 1024];
+        // SAFETY: a null-terminated name and a buffer of the length given.
+        let n = unsafe { GetShortPathNameW(wide.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+        assert!(n > 0 && n < buffer.len(), "Windows named the scratch folder");
+        let short = PathBuf::from(std::ffi::OsString::from_wide(&buffer[..n]));
+        let last = long.file_name().unwrap().to_string_lossy().to_lowercase();
+        if short.file_name().unwrap().to_string_lossy().to_lowercase() == last {
+            eprintln!("short_and_long_forms_compare_alike: this volume gives no short names; nothing proved");
+        } else {
+            assert_ne!(short, long);
+        }
+        for (a, b) in [(&short, &long), (&long, &short)] {
+            assert!(inside(&a.join("there"), b), "an existing last part");
+            assert!(inside(&a.join("not there"), b), "a missing last part");
+            assert!(inside(&a.join("not there").join("deeper"), b), "two missing parts");
+            assert!(inside(a, b) && same_folder(a, b));
+            assert!(!inside(Path::new(&format!("{}2", a.display())).join("x").as_path(), b), "a prefix is not a parent");
+        }
+        std::fs::remove_dir_all(&long).unwrap();
     }
 }
