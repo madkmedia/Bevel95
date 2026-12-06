@@ -69,7 +69,8 @@ pub fn is_control_panel_place(parsing_name: &str) -> bool {
 }
 
 /// What the platform read of a File Explorer window's place from its shell view (never from its
-/// title): the place's desktop-absolute parsing name ("C:\Users\...\Documents", "::{CLSID}\...")
+/// title): the place's desktop-absolute parsing name (a folder's path, or "::{CLSID}\..." for the
+/// shell's own places)
 /// and the name Explorer shows for it (`SIGDN_NORMALDISPLAY`, in Windows' language).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ShellPlace {
