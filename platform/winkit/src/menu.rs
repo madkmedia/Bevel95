@@ -38,7 +38,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SW_SHOW, ShowWindow, TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_ERASEBKGND, WM_KEYDOWN,
     WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL, WM_PAINT, WM_QUIT, WM_RBUTTONUP,
     WM_SYSCOMMAND, WM_SYSKEYDOWN, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
-    WS_EX_NOACTIVATE, WS_POPUP, WS_THICKFRAME, SW_SHOWNOACTIVATE,
+    WS_POPUP, WS_THICKFRAME, MA_NOACTIVATE, WM_MOUSEACTIVATE,
 };
 
 use crate::kit::{self, Hosted, Look};
@@ -171,49 +171,98 @@ pub fn track(look: &Look, request: Request) -> Ended {
 
 /// Reports the initial highlighted row and each change while the popup is open, so
 /// the program can describe the current command in its status bar.
-pub fn track_with_selection(look: &Look, request: Request, mut selected: impl FnMut(Option<usize>)) -> Ended {
+pub fn track_with_selection(look: &Look, request: Request, selected: impl FnMut(Option<usize>)) -> Ended {
+    track_in(look, request, selected, None, false).0
+}
+
+/// A menu window already on the screen, taken up again by `track_in` (a parent menu going on
+/// once its submenu closes): no window is made, shown or destroyed for it.
+struct Again {
+    hwnd: HWND,
+    rect: RECT,
+    /// The submenu's window, destroyed once the parent has the keyboard again.
+    close: HWND,
+}
+
+/// A menu's window kept on the screen after `track_in` (`keep`), and the menu as it ended (its
+/// highlight, its access keys shown).
+struct Kept {
+    hwnd: HWND,
+    menu: Menu,
+    /// The picture it shows.
+    shown: Framebuffer,
+}
+
+/// `track_with_selection`, and for `track_cascade`: `again` takes up a window already shown
+/// instead of making one; `keep` leaves the window on the screen at the end (the caller destroys
+/// it or hands it to `track_in` again). A menu is never taken off the screen and put back to
+/// show a change: that is a frame with no menu, a blink (the Recycle Bin's menu, 2026-12-06).
+fn track_in(look: &Look, request: Request, mut selected: impl FnMut(Option<usize>), again: Option<Again>, keep: bool) -> (Ended, Option<Kept>) {
     let look = &menus_look(look);
     let nothing = Ended { outcome: Outcome::Cancelled, pending: None, keyboard: false, rect: RECT::default(), layout: None };
+    let closing = |again: &Option<Again>| {
+        if let Some(a) = again {
+            close_window(a.close);
+            close_window(a.hwnd);
+        }
+    };
     if is_open() {
-        return nothing; // one at a time
+        closing(&again);
+        return (nothing, None); // one at a time
     }
     ensure_class();
     let scale = look.scale;
     let screen = screen_of(request.owner);
     let layout = paint::layout_menu(look.theme, &look.fonts(), &request.menu, request.style, scale.old_fit(rect_h(&screen)));
     let (w, h) = (scale.len(layout.width), scale.len(layout.height));
-    let (mut x, mut y) = request.at;
-    if y + h > screen.bottom
-        && let Some(above) = request.above
-        && above - h >= screen.top
-    {
-        y = above - h;
-    }
-    x = x.min(screen.right - w).max(screen.left);
-    y = y.min(screen.bottom - h).max(screen.top);
-    let class = wide(MENU_CLASS);
-    // SAFETY: a registered class; owned by the program's window, so it stays above it.
-    let hwnd = unsafe {
-        CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-            class.as_ptr(),
-            null(),
-            WS_POPUP,
-            x,
-            y,
-            w,
-            h,
-            request.owner,
-            null_mut(),
-            GetModuleHandleW(null()),
-            null(),
-        )
+    // A window taken up again: the still picture it shows now.
+    let mut shown_still = None;
+    let (hwnd, placed) = if let Some(a) = &again {
+        STILLS.with(|s| {
+            let mut s = s.borrow_mut();
+            if let Some(k) = s.iter().position(|(h, _)| *h == a.hwnd) {
+                shown_still = Some(s.remove(k).1);
+            }
+        });
+        (a.hwnd, a.rect)
+    } else {
+        let (mut x, mut y) = request.at;
+        if y + h > screen.bottom
+            && let Some(above) = request.above
+            && above - h >= screen.top
+        {
+            y = above - h;
+        }
+        x = x.min(screen.right - w).max(screen.left);
+        y = y.min(screen.bottom - h).max(screen.top);
+        let class = wide(MENU_CLASS);
+        // SAFETY: a registered class; owned by the program's window, so it stays above it.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                class.as_ptr(),
+                null(),
+                WS_POPUP,
+                x,
+                y,
+                w,
+                h,
+                request.owner,
+                null_mut(),
+                GetModuleHandleW(null()),
+                null(),
+            )
+        };
+        (hwnd, RECT { left: x, top: y, right: x + w, bottom: y + h })
     };
-    if hwnd.is_null() {
-        log_win32("CreateWindowExW(program menu)");
-        return nothing;
+    // SAFETY: a plain check of a window handle.
+    if hwnd.is_null() || unsafe { IsWindow(hwnd) } == 0 {
+        if again.is_none() {
+            log_win32("CreateWindowExW(program menu)");
+        }
+        closing(&again);
+        return (nothing, None);
     }
-    let placed = RECT { left: x, top: y, right: x + w, bottom: y + h };
     let kept_layout = layout.clone();
     TRACKING.with(|t| {
         *t.borrow_mut() = Some(Tracking {
@@ -227,9 +276,27 @@ pub fn track_with_selection(look: &Look, request: Request, mut selected: impl Fn
             leave_armed: false,
         });
     });
-    // SAFETY: our own window.
-    unsafe { ShowWindow(hwnd, SW_SHOW) };
-    take_focus(hwnd);
+    if let Some(a) = &again {
+        // The parent has the keyboard before its submenu goes, so the owner never comes to the
+        // front in between; its picture is drawn again (in one step) only if it differs from the
+        // still one it shows.
+        take_focus(hwnd);
+        close_window(a.close);
+        let same = tracking(hwnd, |t| {
+            let now = picture(t);
+            shown_still.as_ref().is_some_and(|s| s.width == now.width && s.height == now.height && s.pixels == now.pixels)
+        });
+        if same != Some(true) {
+            repaint(hwnd);
+        }
+    } else {
+        // SAFETY: our own window; painted at once, so it is never on the screen without its picture.
+        unsafe {
+            ShowWindow(hwnd, SW_SHOW);
+            UpdateWindow(hwnd);
+        }
+        take_focus(hwnd);
+    }
     // A parent taken up again on an entry the pointer rests on: its submenu opens after the
     // menu delay, as if the pointer had just come onto it.
     if ARM_SUBMENU.with(|a| a.replace(false)) {
@@ -296,15 +363,32 @@ pub fn track_with_selection(look: &Look, request: Request, mut selected: impl Fn
             DispatchMessageW(&msg);
         }
     };
-    TRACKING.with(|t| t.borrow_mut().take());
-    // SAFETY: our own window (if it still exists).
+    let ended = TRACKING.with(|t| t.borrow_mut().take()).filter(|_| keep).map(|t| (picture(&t), t.menu));
+    // SAFETY: our own window's timer and window (if it still exists).
+    let kept = unsafe {
+        KillTimer(hwnd, SUBMENU_TIMER);
+        if IsWindow(hwnd) == 0 {
+            None
+        } else if let Some((shown, menu)) = ended {
+            Some(Kept { hwnd, menu, shown })
+        } else {
+            close_window(hwnd);
+            None
+        }
+    };
+    let keyboard = matches!(outcome, Outcome::Chosen(_)) && matches!(msg.message, WM_KEYDOWN | WM_CHAR);
+    (Ended { outcome, pending, keyboard, rect: placed, layout: Some(kept_layout) }, kept)
+}
+
+/// Destroys a menu's window (and forgets its still picture, if it had one).
+fn close_window(hwnd: HWND) {
+    STILLS.with(|s| s.borrow_mut().retain(|(h, _)| *h != hwnd));
+    // SAFETY: one of this thread's own menu windows, if it still exists.
     unsafe {
-        if IsWindow(hwnd) != 0 {
+        if !hwnd.is_null() && IsWindow(hwnd) != 0 {
             DestroyWindow(hwnd);
         }
     }
-    let keyboard = matches!(outcome, Outcome::Chosen(_)) && matches!(msg.message, WM_KEYDOWN | WM_CHAR);
-    Ended { outcome, pending, keyboard, rect: placed, layout: Some(kept_layout) }
 }
 
 /// Hands a message that ended a menu on to its window (the click does what it would have done).
@@ -319,6 +403,13 @@ pub fn dispatch(msg: &MSG) {
 /// Runs `f` on the open menu, if `hwnd` is it.
 fn tracking<R>(hwnd: HWND, f: impl FnOnce(&mut Tracking) -> R) -> Option<R> {
     TRACKING.with(|t| t.borrow_mut().as_mut().filter(|t| t.hwnd == hwnd).map(f))
+}
+
+/// The open menu's picture at the screen's size.
+fn picture(t: &Tracking) -> Framebuffer {
+    let mut fb = Framebuffer::new(t.layout.width, t.layout.height, 0);
+    paint::paint_menu(&mut fb, t.look.theme, &t.look.fonts(), &t.menu, t.style, &t.layout);
+    t.look.scale.enlarge(&fb)
 }
 
 fn repaint(hwnd: HWND) {
@@ -399,16 +490,22 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             let mut ps = PAINTSTRUCT::default();
             // SAFETY: paired BeginPaint/EndPaint on our own window.
             let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
-            tracking(hwnd, |t| {
-                let mut fb = Framebuffer::new(t.layout.width, t.layout.height, 0);
-                paint::paint_menu(&mut fb, t.look.theme, &t.look.fonts(), &t.menu, t.style, &t.layout);
-                let big = t.look.scale.enlarge(&fb);
-                blit(hdc, &big, big.width);
-            });
+            // The whole picture made in memory and copied in one step: the open menu's, or a
+            // parent's still picture while its submenu is open.
+            if tracking(hwnd, |t| blit(hdc, &picture(t), i32::MAX)).is_none() {
+                STILLS.with(|s| {
+                    if let Some((_, fb)) = s.borrow().iter().find(|(h, _)| *h == hwnd) {
+                        blit(hdc, fb, fb.width);
+                    }
+                });
+            }
             // SAFETY: see above.
             unsafe { EndPaint(hwnd, &ps) };
             return 0;
         }
+        // A parent menu shown still beside its open submenu takes no click away from the
+        // submenu (it would close it), as Windows' own menus.
+        WM_MOUSEACTIVATE if tracking(hwnd, |_| ()).is_none() => return MA_NOACTIVATE as LRESULT,
         WM_MOUSEMOVE => {
             let (x, y) = point(lparam);
             let arm = tracking(hwnd, |t| {
@@ -469,15 +566,25 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             });
             return 0;
         }
+        // Drawn again only when the picture changes (the highlight moved, the access keys came).
         WM_KEYDOWN => {
-            if tracking(hwnd, |t| key(t, wparam as u16)) == Some(true) {
+            if tracking(hwnd, |t| {
+                let before = (t.menu.hover, t.menu.show_keys);
+                key(t, wparam as u16) && (t.menu.hover, t.menu.show_keys) != before
+            }) == Some(true)
+            {
                 repaint(hwnd);
             }
             return 0;
         }
         WM_CHAR => {
-            if let Some(ch) = char::from_u32(wparam as u32).filter(|c| !c.is_control()) {
-                tracking(hwnd, |t| access_key(t, ch));
+            if let Some(ch) = char::from_u32(wparam as u32).filter(|c| !c.is_control())
+                && tracking(hwnd, |t| {
+                    let before = (t.menu.hover, t.menu.show_keys);
+                    access_key(t, ch);
+                    (t.menu.hover, t.menu.show_keys) != before
+                }) == Some(true)
+            {
                 repaint(hwnd);
             }
             return 0;
@@ -726,97 +833,47 @@ pub fn track_window<H: Hosted>(icon: <H::F as Form>::Part, era: fn(&H::F) -> Era
     }
 }
 
-/// The class of a menu shown as a still picture (a parent menu while its submenu is open).
-const STILL_CLASS: &str = "Bevel95MenuPicture";
-
 thread_local! {
-    /// The pictures of the still menus, by window.
+    /// The still pictures of parent menus whose submenu is open, by window (`menu_proc` paints
+    /// them while the window is not the open menu).
     static STILLS: RefCell<Vec<(HWND, Framebuffer)>> = const { RefCell::new(Vec::new()) };
 }
 
-unsafe extern "system" fn still_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    match msg {
-        WM_ERASEBKGND => return 1,
-        WM_PAINT => {
-            let mut ps = PAINTSTRUCT::default();
-            // SAFETY: paired BeginPaint/EndPaint on our own window.
-            let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
-            STILLS.with(|s| {
-                if let Some((_, fb)) = s.borrow().iter().find(|(h, _)| *h == hwnd) {
-                    blit(hdc, fb, fb.width);
-                }
-            });
-            // SAFETY: see above.
-            unsafe { EndPaint(hwnd, &ps) };
-            return 0;
+/// Keeps `hwnd`, a menu's own window that just stopped being the open menu, on the screen as a
+/// still picture of `menu` (a parent while its submenu is open), or lights another of its entries:
+/// the same window, so nothing leaves the screen and comes back. It is drawn again only if its
+/// picture differs from the one it shows (`shown`: the open menu's last picture, for a window not
+/// yet still).
+fn make_still(look: &Look, hwnd: HWND, menu: &Menu, style: MenuStyle, rect: RECT, shown: Option<&Framebuffer>) {
+    let big = still_picture(look, menu, style, rect);
+    let same = |a: &Framebuffer, b: &Framebuffer| a.width == b.width && a.height == b.height && a.pixels == b.pixels;
+    let changed = STILLS.with(|s| {
+        let mut s = s.borrow_mut();
+        match s.iter_mut().find(|(h, _)| *h == hwnd) {
+            Some(entry) => {
+                let changed = !same(&entry.1, &big);
+                entry.1 = big;
+                changed
+            }
+            None => {
+                let changed = !shown.is_some_and(|f| same(f, &big));
+                s.push((hwnd, big));
+                changed
+            }
         }
-        _ => {}
+    });
+    if changed {
+        repaint(hwnd);
     }
-    // SAFETY: default handling for everything else.
-    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-/// Shows `menu` as a picture at `rect` (screen pixels), above `owner`, taking no input. Its
-/// window is destroyed with `drop_still`.
-fn show_still(look: &Look, owner: HWND, menu: &Menu, style: MenuStyle, rect: RECT) -> HWND {
+/// A still menu's picture at the screen's size.
+fn still_picture(look: &Look, menu: &Menu, style: MenuStyle, rect: RECT) -> Framebuffer {
     let look = &menus_look(look);
-    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if !DONE.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        let name = wide(STILL_CLASS);
-        let class = WNDCLASSEXW {
-            cbSize: size_of::<WNDCLASSEXW>() as u32,
-            lpfnWndProc: Some(still_proc),
-            // SAFETY: our own module.
-            hInstance: unsafe { GetModuleHandleW(null()) },
-            hCursor: unsafe { LoadCursorW(null_mut(), IDC_ARROW) },
-            lpszClassName: name.as_ptr(),
-            ..Default::default()
-        };
-        // SAFETY: a fully initialized class description.
-        if unsafe { RegisterClassExW(&class) } == 0 {
-            log_win32("RegisterClassExW(menu picture)");
-        }
-    }
     let layout = paint::layout_menu(look.theme, &look.fonts(), menu, style, look.scale.old_fit(rect_h(&rect)) + 1);
     let mut fb = Framebuffer::new(layout.width, layout.height, 0);
     paint::paint_menu(&mut fb, look.theme, &look.fonts(), menu, style, &layout);
-    let big = look.scale.enlarge(&fb);
-    let class = wide(STILL_CLASS);
-    // SAFETY: a registered class; owned by the program's window, so it stays above it.
-    let hwnd = unsafe {
-        CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            class.as_ptr(),
-            null(),
-            WS_POPUP,
-            rect.left,
-            rect.top,
-            rect_w(&rect),
-            rect_h(&rect),
-            owner,
-            null_mut(),
-            GetModuleHandleW(null()),
-            null(),
-        )
-    };
-    if hwnd.is_null() {
-        log_win32("CreateWindowExW(menu picture)");
-        return hwnd;
-    }
-    STILLS.with(|s| s.borrow_mut().push((hwnd, big)));
-    // SAFETY: our own window, shown without taking the keyboard.
-    unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
-    // Under the bar's Monitor Lines (`on_top`; brief 102).
-    crate::on_top::shown();
-    hwnd
-}
-
-fn drop_still(hwnd: HWND) {
-    STILLS.with(|s| s.borrow_mut().retain(|(h, _)| *h != hwnd));
-    if !hwnd.is_null() {
-        // SAFETY: our own window.
-        unsafe { DestroyWindow(hwnd) };
-    }
+    look.scale.enlarge(&fb)
 }
 
 /// While a submenu is open: its parent's picture and entries. The pointer onto another entry of
@@ -885,7 +942,7 @@ fn parent_switch(msg: &MSG, menu_hwnd: HWND) -> Option<usize> {
         if let Some(k) = light {
             let mut shown = p.menu.clone();
             shown.hover = Some(k);
-            restill(&p.look, p.still, &shown, p.style, p.rect);
+            make_still(&p.look, p.still, &shown, p.style, p.rect, None);
         }
         p.waiting.filter(|(_, since)| since.elapsed() >= SWITCH_DELAY).map(|(k, _)| k)
     });
@@ -894,21 +951,6 @@ fn parent_switch(msg: &MSG, menu_hwnd: HWND) -> Option<usize> {
         unsafe { KillTimer(menu_hwnd, PARENT_TIMER) };
     }
     switch
-}
-
-/// Draws a still menu picture again (another entry lit).
-fn restill(look: &Look, hwnd: HWND, menu: &Menu, style: MenuStyle, rect: RECT) {
-    let look = &menus_look(look);
-    let layout = paint::layout_menu(look.theme, &look.fonts(), menu, style, look.scale.old_fit(rect_h(&rect)) + 1);
-    let mut fb = Framebuffer::new(layout.width, layout.height, 0);
-    paint::paint_menu(&mut fb, look.theme, &look.fonts(), menu, style, &layout);
-    let big = look.scale.enlarge(&fb);
-    STILLS.with(|s| {
-        if let Some(entry) = s.borrow_mut().iter_mut().find(|(h, _)| *h == hwnd) {
-            entry.1 = big;
-        }
-    });
-    repaint(hwnd);
 }
 
 /// How a menu with submenus ended: the entry chosen (and, for a submenu, the entry in it), or
@@ -922,6 +964,11 @@ pub struct CascadeEnd {
 /// when the pointer rests on it, it is clicked, or Right or Enter is pressed on it (the parent stays
 /// in sight, highlighted, as Windows showed it). Left or Esc in the submenu goes back to the parent.
 /// `selected` hears the highlighted entry: (the parent's entry, the submenu's entry if one is open).
+///
+/// The parent's window stays on the screen the whole time: still while its submenu is open, the
+/// open menu again when the submenu closes back to it. (Until 2026-12-06 it was destroyed and a
+/// picture of it made in a new window at each opening, and made again at each return: a frame
+/// without the menu each time, which showed as a blink when the pointer went from entry to entry.)
 pub fn track_cascade(
     look: &Look,
     mut request: Request,
@@ -929,20 +976,38 @@ pub fn track_cascade(
     mut selected: impl FnMut(usize, Option<usize>),
 ) -> CascadeEnd {
     let scale = look.scale;
+    // The parent's window taken up again (and the submenu to close) after a return to it.
+    let mut again: Option<Again> = None;
     loop {
-        let parent_menu = request.menu.clone();
-        let ended = track_with_selection(look, Request { menu: parent_menu.clone(), titles: request.titles, ..request }, |row| {
-            if let Some(row) = row {
-                selected(row, None);
+        let (ended, kept) =
+            track_in(look, Request { menu: request.menu.clone(), titles: request.titles, ..request }, |row| {
+                if let Some(row) = row {
+                    selected(row, None);
+                }
+            }, again.take(), true);
+        let close = |kept: &Option<Kept>| {
+            if let Some(k) = kept {
+                close_window(k.hwnd);
             }
-        });
-        let Outcome::Chosen(i) = ended.outcome else { return CascadeEnd { chosen: None, ended } };
-        let Some(mut child) = submenu(i) else { return CascadeEnd { chosen: Some((i, None)), ended } };
-        let (Some(layout), rect) = (ended.layout.clone(), ended.rect) else { return CascadeEnd { chosen: None, ended } };
-        // The parent stays in sight, its entry highlighted.
+        };
+        let Outcome::Chosen(i) = ended.outcome else {
+            close(&kept);
+            return CascadeEnd { chosen: None, ended };
+        };
+        let Some(mut child) = submenu(i) else {
+            close(&kept);
+            return CascadeEnd { chosen: Some((i, None)), ended };
+        };
+        let (Some(layout), rect, Some(kept)) = (ended.layout.clone(), ended.rect, kept) else {
+            return CascadeEnd { chosen: None, ended };
+        };
+        // The parent as it ended (its access keys shown since a key was pressed, say).
+        let parent_menu = kept.menu.clone();
+        // The parent stays in sight, its entry highlighted: the same window, now still.
         let mut shown = parent_menu.clone();
         shown.hover = Some(i);
-        let still = show_still(look, request.owner, &shown, request.style, rect);
+        let still = kept.hwnd;
+        make_still(look, still, &shown, request.style, rect, Some(&kept.shown));
         let e = layout.rects[i];
         let parent = Rect::new(rect.left, rect.top, rect_w(&rect), rect_h(&rect));
         let r = screen_rect(&rect, e, scale);
@@ -981,25 +1046,35 @@ pub fn track_cascade(
                 waiting: None,
             })
         });
-        let inner = track_with_selection(look, Request { menu: child, at: (cx, cy), above: None, titles: &[], ..request }, |row| {
+        let (inner, child_window) = track_in(look, Request { menu: child, at: (cx, cy), above: None, titles: &[], ..request }, |row| {
             selected(i, row);
-        });
+        }, None, true);
         PARENT.with(|p| p.borrow_mut().take());
-        drop_still(still);
+        let child_window = child_window.map_or(null_mut(), |k| k.hwnd);
+        let back = Again { hwnd: still, rect, close: child_window };
         match inner.outcome {
-            Outcome::Chosen(j) => return CascadeEnd { chosen: Some((i, Some(j))), ended: inner },
             // The pointer rested on another entry of the parent: the parent goes on from there.
             Outcome::Title(k) => {
                 request.menu = parent_menu;
                 request.menu.hover = Some(k);
                 ARM_SUBMENU.with(|a| a.set(request.menu.entries[k].kind == EntryKind::Submenu));
                 selected(k, None);
+                again = Some(back);
             }
             Outcome::Escaped | Outcome::Previous => {
                 request.menu = parent_menu;
                 request.menu.hover = Some(i);
+                again = Some(back);
             }
-            _ => return CascadeEnd { chosen: None, ended: inner },
+            outcome => {
+                close_window(child_window);
+                close_window(still);
+                let chosen = match outcome {
+                    Outcome::Chosen(j) => Some((i, Some(j))),
+                    _ => None,
+                };
+                return CascadeEnd { chosen, ended: inner };
+            }
         }
     }
 }
