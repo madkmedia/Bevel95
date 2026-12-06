@@ -132,23 +132,135 @@ pub(crate) fn is_old_exit_link(link: &Path, bar: &Path) -> bool {
     link_to(link, bar).is_some_and(|args| bevel_core::own_shortcuts::exits(&args))
 }
 
-/// Rewrites the exit shortcut `link` of the earlier form (`bar --restore`) to point at
-/// restore-taskbar.exe beside `bar`, when that is there: written beside it under a new name, then put
-/// in its place (never a half-written link; its name, and so its place on the classic desktop, kept).
-/// True when it was rewritten.
-pub(crate) fn rewrite_old_exit_link(link: &Path, bar: &Path, dir: &Path) -> Result<bool, String> {
+/// What `fit_exit_link` did to an exit shortcut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fitted {
+    /// Nothing: it already fits the copy, or it is not this copy's exit shortcut.
+    Left,
+    /// Pointed at restore-taskbar.exe (it was `bevel95.exe --restore`, the program is there now).
+    ToProgram,
+    /// Pointed back at `bevel95.exe --restore` (it started restore-taskbar.exe, which is gone: an
+    /// antivirus took it, or an older install never had it), so that it is never left dead.
+    ToBar,
+}
+
+impl Fitted {
+    /// The log's words for a change (Bevel95's own names only).
+    pub(crate) fn words(self) -> &'static str {
+        match self {
+            Fitted::Left => "left as it was",
+            Fitted::ToProgram => "the exit shortcut now starts restore-taskbar.exe",
+            Fitted::ToBar => "restore-taskbar.exe is missing: the exit shortcut starts bevel95.exe --restore again",
+        }
+    }
+}
+
+/// Which way the exit shortcut of the copy whose bar is `bar` must go (the review of 2026-12-06,
+/// finding 4): the earlier form to the program when the program is there; the new form back to the
+/// bar when the program is gone and the bar is there; otherwise left.
+pub(crate) fn exit_link_change(old_form: bool, new_form: bool, program_there: bool, bar_there: bool) -> Fitted {
+    match (old_form, new_form, program_there, bar_there) {
+        (true, _, true, _) => Fitted::ToProgram,
+        (_, true, false, true) => Fitted::ToBar,
+        _ => Fitted::Left,
+    }
+}
+
+/// Makes Bevel95's exit shortcut `link` of the copy whose bar is `bar` fit what the copy holds
+/// (`exit_link_change`; matched by its whole target and arguments, this copy only, never by its
+/// name). It is rewritten from the shortcut itself, so the person's own hotkey, icon, window style,
+/// comment and working folder stay (finding 9; an icon taken from the file it pointed at follows the
+/// new target): written beside it under a new name, then put in its place (never a half-written link;
+/// its name, and so its place on the classic desktop, kept).
+pub(crate) fn fit_exit_link(link: &Path, bar: &Path) -> Result<Fitted, String> {
     use bevel_core::own_shortcuts as own;
     let restore = restore_program_of(bar);
-    if !restore.is_file() || !is_old_exit_link(link, bar) {
-        return Ok(false);
-    }
+    let new_form = link_to(link, &restore).is_some_and(|args| own::restores(&args));
+    let change = exit_link_change(is_old_exit_link(link, bar), new_form, restore.is_file(), bar.is_file());
+    let (from, target, arguments) = match change {
+        Fitted::Left => return Ok(Fitted::Left),
+        Fitted::ToProgram => (bar.to_path_buf(), restore, own::RESTORE_ARGUMENTS),
+        Fitted::ToBar => (restore, bar.to_path_buf(), own::EXIT_ARGUMENTS),
+    };
     let fresh = link.with_extension("lnk.new");
     let _ = fs::remove_file(&fresh);
-    let put = save_shortcut(&fresh, &restore, own::RESTORE_ARGUMENTS, own::EXIT_TEXT, dir).and_then(|()| fs::rename(&fresh, link).map_err(|e| e.to_string()));
+    let put = repoint_link(link, &fresh, &from, &target, arguments).and_then(|()| fs::rename(&fresh, link).map_err(|e| e.to_string()));
     if put.is_err() {
         let _ = fs::remove_file(&fresh);
     }
-    put.map(|()| true)
+    put.map(|()| change)
+}
+
+/// IShellLinkW's slots used by `repoint_link` (after IUnknown's three): GetIconLocation (16),
+/// SetIconLocation (17).
+const GET_ICON_LOCATION: usize = 16;
+const SET_ICON_LOCATION: usize = 17;
+/// IPersistFile::Load (after IUnknown's three: GetClassID, IsDirty, Load).
+const PERSIST_LOAD: usize = 5;
+/// IID_IPersistFile (ObjIdl.h).
+const IID_PERSIST_FILE: GUID = GUID::from_u128(0x0000010B_0000_0000_C000_000000000046);
+
+/// The shortcut `link` read whole, pointed at `target` with `arguments`, saved as the new file
+/// `fresh`. An icon location naming `from` (the file it pointed at) is moved to `target`; every other
+/// setting of the shortcut is kept as it is.
+fn repoint_link(link: &Path, fresh: &Path, from: &Path, target: &Path, arguments: &str) -> Result<(), String> {
+    type QueryInterface = unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT;
+    type Load = unsafe extern "system" fn(*mut c_void, PCWSTR, u32) -> HRESULT;
+    type GetIcon = unsafe extern "system" fn(*mut c_void, *mut u16, i32, *mut i32) -> HRESULT;
+    type SetIcon = unsafe extern "system" fn(*mut c_void, PCWSTR, i32) -> HRESULT;
+    use windows_sys::Win32::System::Com::STGM_READ;
+    let mut shell_link: *mut c_void = null_mut();
+    // SAFETY: CoCreateInstance with valid GUIDs and out-pointer; every method is called through
+    // IShellLinkW's or IPersistFile's documented table with valid buffers, and both references are
+    // released.
+    unsafe {
+        let hr = CoCreateInstance(&ShellLink, null_mut(), CLSCTX_INPROC_SERVER, &IID_SHELL_LINK, &mut shell_link);
+        if hr < 0 || shell_link.is_null() {
+            return Err(format!("CoCreateInstance(ShellLink) 0x{hr:08X}"));
+        }
+        let mut persist: *mut c_void = null_mut();
+        let hr = method::<QueryInterface>(shell_link, 0)(shell_link, &IID_PERSIST_FILE, &mut persist);
+        if hr < 0 || persist.is_null() {
+            release(shell_link);
+            return Err(format!("QueryInterface(IPersistFile) 0x{hr:08X}"));
+        }
+        let name = wide(&link.display().to_string());
+        let hr = method::<Load>(persist, PERSIST_LOAD)(persist, name.as_ptr(), STGM_READ);
+        release(persist);
+        if hr < 0 {
+            release(shell_link);
+            return Err(format!("Load 0x{hr:08X}"));
+        }
+        let mut icon = [0u16; 1024];
+        let mut index = 0;
+        let icon_from_target = method::<GetIcon>(shell_link, GET_ICON_LOCATION)(shell_link, icon.as_mut_ptr(), icon.len() as i32, &mut index) >= 0 && {
+            let len = icon.iter().position(|&c| c == 0).unwrap_or(icon.len());
+            len > 0 && same_file(Path::new(&String::from_utf16_lossy(&icon[..len])), from)
+        };
+        let set = |slot: usize, text: &str| {
+            let text = wide(text);
+            method::<SetText>(shell_link, slot)(shell_link, text.as_ptr())
+        };
+        let mut result = Ok(());
+        for (slot, text, what) in [(SET_PATH, target.display().to_string(), "SetPath"), (SET_ARGUMENTS, arguments.to_string(), "SetArguments")] {
+            let hr = set(slot, &text);
+            if hr < 0 {
+                result = Err(format!("{what} 0x{hr:08X}"));
+            }
+        }
+        if result.is_ok() && icon_from_target {
+            let text = wide(&target.display().to_string());
+            let hr = method::<SetIcon>(shell_link, SET_ICON_LOCATION)(shell_link, text.as_ptr(), index);
+            if hr < 0 {
+                result = Err(format!("SetIconLocation 0x{hr:08X}"));
+            }
+        }
+        if result.is_ok() {
+            result = crate::file_ops::save_shell_link_new(shell_link, fresh);
+        }
+        release(shell_link);
+        result
+    }
 }
 
 /// Takes away, from `desktop`, the exit shortcuts of earlier names (`own_shortcuts::
@@ -2795,12 +2907,13 @@ fn make_shortcuts_on(desktop: &Path, installed: &Path, dir: &Path, build: Option
         let link = desktop.join(format!("{name}.lnk"));
         if link.exists() {
             // An exit shortcut of the earlier form (`bevel95.exe --restore`, an install before
-            // restore-taskbar.exe) now points at it; anything else of that name is left.
+            // restore-taskbar.exe) now points at it; one that starts a restore-taskbar.exe that is
+            // gone points back at bevel95.exe --restore; anything else of that name is left.
             if k == 1 {
-                match rewrite_old_exit_link(&link, installed, dir) {
-                    Ok(true) => log("setup: the exit shortcut now starts restore-taskbar.exe"),
-                    Ok(false) => {}
-                    Err(what) => log(&format!("setup: the exit shortcut could not be pointed at restore-taskbar.exe ({what}); it keeps bevel95.exe --restore")),
+                match fit_exit_link(&link, installed) {
+                    Ok(Fitted::Left) => {}
+                    Ok(done) => log(&format!("setup: {}", done.words())),
+                    Err(what) => log(&format!("setup: the exit shortcut could not be fitted to this copy ({what}); it is left as it was")),
                 }
             }
             continue;
@@ -2816,6 +2929,49 @@ fn make_shortcuts_on(desktop: &Path, installed: &Path, dir: &Path, build: Option
     if gone > 0 {
         log(&format!("setup: {gone} exit shortcut(s) of an earlier name replaced by the current one"));
     }
+}
+
+/// At the installed copy's start, on a thread of its own: its exit shortcut (of every name it has
+/// had) fitted to what the folder holds now (`fit_exit_link`: back to `bevel95.exe --restore` when
+/// restore-taskbar.exe is gone, to the program when it is there again; the review of 2026-12-06,
+/// finding 4). Nothing for a portable copy (`portable_links::follow_at_start` does its own).
+pub fn fit_exit_link_at_start() {
+    if crate::log::is_portable_run() {
+        return;
+    }
+    let installed = installed_dir().join(bevel_core::package::BAR);
+    if !std::env::current_exe().is_ok_and(|exe| same_file(&exe, &installed)) {
+        return;
+    }
+    let spawned = bevel_winkit::worker::spawn("exit shortcut", move || {
+        let Some(desktop) = desktop_dir() else { return };
+        audio::init();
+        fit_exit_links_on(&desktop, &installed, windows_build());
+    });
+    if spawned.is_err() {
+        log("start: could not start the thread that looks at the exit shortcut");
+    }
+}
+
+/// `fit_exit_link` for the exit shortcut of every name on `desktop` (only those of the copy whose
+/// bar is `bar`). Returns how many were changed.
+fn fit_exit_links_on(desktop: &Path, bar: &Path, build: Option<u32>) -> usize {
+    let mut changed = 0;
+    for name in bevel_core::own_shortcuts::exit_names(build) {
+        let link = desktop.join(format!("{name}.lnk"));
+        if !link.is_file() {
+            continue;
+        }
+        match fit_exit_link(&link, bar) {
+            Ok(Fitted::Left) => {}
+            Ok(done) => {
+                log(&format!("start: {}", done.words()));
+                changed += 1;
+            }
+            Err(what) => log(&format!("start: the exit shortcut could not be fitted to this copy ({what})")),
+        }
+    }
+    changed
 }
 
 /// Bevel95's own shortcuts to `installed` on `desktop`, for Remove: the start shortcut when it
@@ -3655,12 +3811,137 @@ mod tests {
             assert_eq!(fs::read(&eleven).unwrap(), theirs, "{target:?} {args:?}: byte for byte");
             assert_eq!(own_links_on(&desktop, &installed, Some(26200)), [desktop.join("Bevel95.lnk")], "{target:?} {args:?}");
         }
-        // Remove finds the new form also when the program itself is gone (an antivirus took it).
+        // The program gone while the bar is there (the review of 2026-12-06, finding 4): Setup and the
+        // start point the new form back at bevel95.exe --restore, and to the program when it is back.
         clear();
         save_shortcut(&eleven, &restore, "", "ours", &dir).unwrap();
         fs::remove_file(&restore).unwrap();
+        make_shortcuts_on(&desktop, &installed, &dir, Some(26200));
+        assert!(is_old_exit_link(&eleven, &installed), "never left dead");
+        fs::write(&restore, b"MZ restore").unwrap();
+        assert_eq!(fit_exit_links_on(&desktop, &installed, Some(26200)), 1);
+        assert_eq!(link_to(&eleven, &restore).as_deref(), Some(""), "the program is back");
+        fs::remove_file(&restore).unwrap();
+        assert_eq!(fit_exit_links_on(&desktop, &installed, Some(26200)), 1);
+        assert!(is_old_exit_link(&eleven, &installed));
+        assert_eq!(fit_exit_links_on(&desktop, &installed, Some(26200)), 0, "a second look changes nothing");
+        // Another copy's new form whose program is gone is never touched.
+        clear();
+        let gone = elsewhere.join("gone").join(RESTORE_PROGRAM);
+        fs::create_dir_all(gone.parent().unwrap()).unwrap();
+        fs::write(&gone, b"MZ").unwrap();
+        save_shortcut(&eleven, &gone, "", "theirs", &root).unwrap();
+        fs::remove_file(&gone).unwrap();
+        let theirs = fs::read(&eleven).unwrap();
+        assert_eq!(fit_exit_links_on(&desktop, &installed, Some(26200)), 0);
+        assert_eq!(fs::read(&eleven).unwrap(), theirs, "another copy's: byte for byte");
+        // Remove finds the new form also when the program itself is gone (an antivirus took it).
+        clear();
+        fs::write(&restore, b"MZ restore").unwrap();
+        save_shortcut(&eleven, &restore, "", "ours", &dir).unwrap();
+        fs::remove_file(&restore).unwrap();
         fs::remove_file(&installed).unwrap();
+        assert_eq!(fit_exit_links_on(&desktop, &installed, Some(26200)), 0, "with the bar gone too, nothing to point at");
         assert_eq!(own_links_on(&desktop, &installed, Some(26200)), std::slice::from_ref(&eleven));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Which way an exit shortcut goes (finding 4): every row.
+    #[test]
+    fn the_exit_shortcut_follows_what_the_copy_holds() {
+        use Fitted::*;
+        for (old, new, program, bar, want) in [
+            (true, false, true, true, ToProgram),
+            (true, false, true, false, ToProgram),
+            (true, false, false, true, Left),
+            (false, true, false, true, ToBar),
+            (false, true, false, false, Left),
+            (false, true, true, true, Left),
+            (false, false, true, true, Left),
+            (false, false, false, true, Left),
+        ] {
+            assert_eq!(exit_link_change(old, new, program, bar), want, "{old} {new} {program} {bar}");
+        }
+    }
+
+    /// Rewriting an exit shortcut keeps the person's own hotkey, window style, comment and icon
+    /// (finding 9); an icon taken from the file it pointed at follows the new target.
+    #[test]
+    fn rewriting_the_exit_shortcut_keeps_the_persons_settings() {
+        type SetHotkey = unsafe extern "system" fn(*mut c_void, u16) -> HRESULT;
+        type SetShowCmd = unsafe extern "system" fn(*mut c_void, i32) -> HRESULT;
+        type SetIcon = unsafe extern "system" fn(*mut c_void, PCWSTR, i32) -> HRESULT;
+        type GetHotkey = unsafe extern "system" fn(*mut c_void, *mut u16) -> HRESULT;
+        type GetShowCmd = unsafe extern "system" fn(*mut c_void, *mut i32) -> HRESULT;
+        type GetIcon = unsafe extern "system" fn(*mut c_void, *mut u16, i32, *mut i32) -> HRESULT;
+        type QueryInterface = unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT;
+        type Load = unsafe extern "system" fn(*mut c_void, PCWSTR, u32) -> HRESULT;
+        use bevel_core::own_shortcuts::RESTORE_PROGRAM;
+        audio::init();
+        let root = std::env::temp_dir().join(format!("bevel95-exit-keeps-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("Installed");
+        fs::create_dir_all(&dir).unwrap();
+        let (bar, restore) = (dir.join("bevel95.exe"), dir.join(RESTORE_PROGRAM));
+        fs::write(&bar, b"MZ bar").unwrap();
+        fs::write(&restore, b"MZ restore").unwrap();
+        let other_icon = root.join("mine.ico");
+        fs::write(&other_icon, b"icon").unwrap();
+        // Reads a link's hotkey, window style and icon.
+        let read = |link: &Path| unsafe {
+            let mut sl: *mut c_void = null_mut();
+            assert!(CoCreateInstance(&ShellLink, null_mut(), CLSCTX_INPROC_SERVER, &IID_SHELL_LINK, &mut sl) >= 0);
+            let mut pf: *mut c_void = null_mut();
+            assert!(method::<QueryInterface>(sl, 0)(sl, &IID_PERSIST_FILE, &mut pf) >= 0);
+            let name = wide(&link.display().to_string());
+            assert!(method::<Load>(pf, PERSIST_LOAD)(pf, name.as_ptr(), 0) >= 0);
+            release(pf);
+            let (mut key, mut show, mut index) = (0u16, 0i32, 0i32);
+            let mut icon = [0u16; 1024];
+            method::<GetHotkey>(sl, 12)(sl, &mut key);
+            method::<GetShowCmd>(sl, 14)(sl, &mut show);
+            method::<GetIcon>(sl, GET_ICON_LOCATION)(sl, icon.as_mut_ptr(), icon.len() as i32, &mut index);
+            release(sl);
+            let len = icon.iter().position(|&c| c == 0).unwrap();
+            (key, show, String::from_utf16_lossy(&icon[..len]), index)
+        };
+        // Makes `link` as `bar --restore` with a hotkey, minimized, and the icon `icon`.
+        let make = |link: &Path, target: &Path, args: &str, icon: &Path| unsafe {
+            let mut sl: *mut c_void = null_mut();
+            assert!(CoCreateInstance(&ShellLink, null_mut(), CLSCTX_INPROC_SERVER, &IID_SHELL_LINK, &mut sl) >= 0);
+            for (slot, text) in [(SET_PATH, target.display().to_string()), (SET_ARGUMENTS, args.to_string()), (SET_DESCRIPTION, "mine".to_string())] {
+                let t = wide(&text);
+                method::<SetText>(sl, slot)(sl, t.as_ptr());
+            }
+            method::<SetHotkey>(sl, 13)(sl, 0x0645);
+            method::<SetShowCmd>(sl, 15)(sl, 7);
+            let i = wide(&icon.display().to_string());
+            method::<SetIcon>(sl, SET_ICON_LOCATION)(sl, i.as_ptr(), 2);
+            crate::file_ops::save_shell_link_new(sl, link).unwrap();
+            release(sl);
+        };
+        let link = root.join("Exit.lnk");
+        // The person's own icon: kept as it is.
+        make(&link, &bar, "--restore", &other_icon);
+        assert_eq!(fit_exit_link(&link, &bar), Ok(Fitted::ToProgram));
+        assert_eq!(link_to(&link, &restore).as_deref(), Some(""));
+        let (key, show, icon, index) = read(&link);
+        assert_eq!((key, show, index), (0x0645, 7, 2));
+        assert!(same_file(Path::new(&icon), &other_icon), "{icon}");
+        assert_eq!(bevel_winkit::shortcut::arguments(&link.to_string_lossy()).as_deref(), Some(""));
+        // An icon taken from the file it pointed at follows the new target, both ways.
+        fs::remove_file(&link).unwrap();
+        make(&link, &bar, "--restore", &bar);
+        assert_eq!(fit_exit_link(&link, &bar), Ok(Fitted::ToProgram));
+        assert!(same_file(Path::new(&read(&link).2), &restore));
+        fs::remove_file(&restore).unwrap();
+        assert_eq!(fit_exit_link(&link, &bar), Ok(Fitted::ToBar));
+        let (key, show, icon, _) = read(&link);
+        assert_eq!((key, show), (0x0645, 7));
+        assert!(same_file(Path::new(&icon), &bar), "{icon}");
+        assert!(is_old_exit_link(&link, &bar));
+        let names: Vec<_> = fs::read_dir(&root).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert!(!names.iter().any(|n| n.to_string_lossy().ends_with(".new")), "{names:?}");
         fs::remove_dir_all(&root).unwrap();
     }
 

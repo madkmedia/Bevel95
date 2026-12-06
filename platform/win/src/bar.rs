@@ -1212,6 +1212,8 @@ pub fn run() -> u32 {
     crate::update_check::start(settings.update_check);
     // A portable copy whose folder moved puts its own desktop shortcuts right (brief 128), quietly.
     crate::portable_links::follow_at_start();
+    // The installed copy's exit shortcut never left dead when restore-taskbar.exe is gone (and back).
+    crate::install::fit_exit_link_at_start();
     // SAFETY: plain Win32 call on our own window.
     if unsafe { SetTimer(bar, TICK, TICK_MS, None) } == 0 {
         log_win32("SetTimer");

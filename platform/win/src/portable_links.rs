@@ -228,11 +228,12 @@ fn follow_beside(folder: &Path, exe: &Path, installed: &Path, build: Option<u32>
         let Some(bar) = still_ours(&link, installed) else { continue };
         if crate::install::same_file(&bar, exe) {
             // Its own exit shortcut of the earlier form (`bevel95.exe --restore`, made before the copy
-            // had restore-taskbar.exe, which an unzipped update brings) now starts that program.
-            match crate::install::rewrite_old_exit_link(&link, exe, folder) {
-                Ok(true) => log("portable shortcuts: the exit shortcut now starts restore-taskbar.exe"),
-                Ok(false) => {}
-                Err(what) => log(&format!("portable shortcuts: the exit shortcut could not be pointed at restore-taskbar.exe ({what})")),
+            // had restore-taskbar.exe, which an unzipped update brings) now starts that program; one
+            // that starts a restore-taskbar.exe that is gone points back at bevel95.exe --restore.
+            match crate::install::fit_exit_link(&link, exe) {
+                Ok(crate::install::Fitted::Left) => {}
+                Ok(done) => log(&format!("portable shortcuts: {}", done.words())),
+                Err(what) => log(&format!("portable shortcuts: the exit shortcut could not be fitted to this copy ({what})")),
             }
             continue;
         }
