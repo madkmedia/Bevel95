@@ -32,6 +32,8 @@
 //!   some of its programs". One with some programs missing starts, and names them once.
 //! - Any other copy (one that Setup would install) goes on to Setup, which refuses an incomplete
 //!   copy as before.
+//! - restore-taskbar.exe (`Facts::named_only`) is named once when it is missing, but never stops a
+//!   copy, never counts toward "incomplete", and is not "anything missing" in a temporary folder.
 
 /// What the Windows side found about the copy that is starting.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -48,6 +50,9 @@ pub struct Facts {
     pub art_beside: bool,
     /// The copy's own programs that are not there, as "Name (file.exe)".
     pub missing: Vec<String>,
+    /// Files that are named once at the start when they are not there but never stop a copy and
+    /// never count toward "incomplete" (restore-taskbar.exe: the review of 2026-12-06, finding 5).
+    pub named_only: Vec<String>,
     /// How many programs a whole copy has beside its bar.
     pub companions: usize,
 }
@@ -73,8 +78,9 @@ pub enum Verdict {
 pub fn verdict(f: &Facts) -> Verdict {
     let some_missing = !f.missing.is_empty();
     let all_missing = f.companions > 0 && f.missing.len() >= f.companions;
+    let told: Vec<String> = f.missing.iter().chain(&f.named_only).cloned().collect();
     if f.installed {
-        return if some_missing { Verdict::Tell(f.missing.clone()) } else { Verdict::Whole };
+        return if told.is_empty() { Verdict::Whole } else { Verdict::Tell(told) };
     }
     if f.one_file {
         return Verdict::Whole;
@@ -89,8 +95,8 @@ pub fn verdict(f: &Facts) -> Verdict {
         if !f.art_beside || all_missing {
             return Verdict::Incomplete;
         }
-        if some_missing {
-            return Verdict::Tell(f.missing.clone());
+        if !told.is_empty() {
+            return Verdict::Tell(told);
         }
     }
     Verdict::Whole
@@ -162,6 +168,7 @@ mod tests {
             in_temp,
             art_beside: art,
             missing: (0..missing).map(|i| format!("Program {i} (p{i}.exe)")).collect(),
+            named_only: Vec::new(),
             companions: 10,
         }
     }
@@ -195,6 +202,27 @@ mod tests {
         assert_eq!(verdict(&facts(false, true, true, true, 10)), Verdict::FromZip);
         // The one file is Setup's, wherever it is.
         assert_eq!(verdict(&Facts { one_file: true, ..facts(false, false, true, false, 10) }), Verdict::Whole);
+    }
+
+    /// restore-taskbar.exe missing (the review of 2026-12-06, finding 5): named once wherever the
+    /// copy starts and tells, never a refusal, never counted among the programs.
+    #[test]
+    fn a_file_named_only_never_stops_a_copy() {
+        let only = |installed, portable, in_temp, art, missing| Facts { named_only: vec!["Restore (r.exe)".into()], ..facts(installed, portable, in_temp, art, missing) };
+        let named = vec!["Restore (r.exe)".to_string()];
+        assert_eq!(verdict(&only(true, false, false, true, 0)), Verdict::Tell(named.clone()));
+        assert_eq!(verdict(&only(false, true, false, true, 0)), Verdict::Tell(named.clone()));
+        assert_eq!(verdict(&only(false, true, true, true, 0)), Verdict::InTempFolder, "the ordinary temporary-folder box, not the zip's refusal");
+        assert_eq!(verdict(&only(false, false, false, true, 0)), Verdict::Whole, "Setup's copy, as before");
+        // Every program but one missing, and this one: still not "incomplete"; named with the rest.
+        let nine = only(false, true, false, true, 9);
+        let Verdict::Tell(n) = verdict(&nine) else { panic!("{:?}", verdict(&nine)) };
+        assert_eq!(n.len(), 10);
+        assert_eq!(n.last(), Some(&named[0]));
+        // What stops a copy still does.
+        assert_eq!(verdict(&only(false, true, false, true, 10)), Verdict::Incomplete);
+        assert_eq!(verdict(&only(false, true, false, false, 0)), Verdict::Incomplete);
+        assert_eq!(verdict(&only(false, true, true, true, 1)), Verdict::FromZip);
     }
 
     #[test]

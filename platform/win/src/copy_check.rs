@@ -136,6 +136,10 @@ pub fn at_start() -> bool {
             if go && let Some(line) = rule::log_line(&verdict) {
                 log::log(&format!("{line}: Launch Anyway"));
             }
+            // A file named only (restore-taskbar.exe) is still named once the bar shows.
+            if go && !facts.named_only.is_empty() && let Ok(mut list) = TO_TELL.lock() {
+                *list = facts.named_only.clone();
+            }
             go
         }
         Verdict::FromZip | Verdict::Incomplete => {
@@ -177,18 +181,18 @@ const RESTORE_NAME: &str = "Restore Windows taskbar";
 fn facts_for(exe: &Path, installed: &Path, portable: bool, temps: &[PathBuf], one_file: bool) -> Facts {
     let root = exe.parent().map(Path::to_path_buf).unwrap_or_default();
     let all: Vec<(&str, &str)> = crate::start_menu::companions().collect();
-    let mut missing: Vec<String> = all
+    let missing: Vec<String> = all
         .iter()
         .filter(|(_, file)| crate::start_menu::companion_file(&root, file).is_none())
         .map(|(name, file)| format!("{name} ({file})"))
         .collect();
     // The way back without bevel95.exe, beside it (2026-12-06): named like a missing program, never a
-    // reason to refuse a copy that has its programs (it is not counted among them).
+    // reason to refuse a copy (the review of 2026-12-06, finding 5: not counted, not "anything
+    // missing" in a temporary folder).
     let restore = bevel_core::own_shortcuts::RESTORE_PROGRAM;
-    if !root.join(restore).is_file() {
-        missing.push(format!("{RESTORE_NAME} ({restore})"));
-    }
+    let named_only = if root.join(restore).is_file() { Vec::new() } else { vec![format!("{RESTORE_NAME} ({restore})")] };
     Facts {
+        named_only,
         installed: same_folder(&root, installed),
         one_file,
         portable,
@@ -317,9 +321,11 @@ mod tests {
         // All programs missing.
         assert!(matches!(verdict(&copy_in(&installed, true, all), false), Verdict::Tell(n) if n.len() == all));
         assert_eq!(verdict(&copy_in(&elsewhere, true, all), true), Verdict::Incomplete);
-        // restore-taskbar.exe missing (2026-12-06): named once, never a refusal of a copy that has its
-        // programs; with every program missing too, the copy is incomplete as before; in a temporary
-        // folder anything missing is the zip's case.
+        // restore-taskbar.exe missing (2026-12-06): named once, never a refusal, never counted (the
+        // review of 2026-12-06, finding 5); with every program missing too, the copy is incomplete as
+        // before (because of the programs); with all programs but one missing it starts and names
+        // them; a whole portable copy in a temporary folder that lacks only it gets the ordinary
+        // temporary-folder box, not the zip's refusal.
         let restore = bevel_core::own_shortcuts::RESTORE_PROGRAM;
         let without = |root: &Path, leave_out: usize| {
             let exe = copy_in(root, true, leave_out);
@@ -330,7 +336,10 @@ mod tests {
         assert_eq!(verdict(&without(&installed, 0), false), Verdict::Tell(vec![named.clone()]));
         assert_eq!(verdict(&without(&elsewhere, 0), true), Verdict::Tell(vec![named]));
         assert_eq!(verdict(&without(&elsewhere, all), true), Verdict::Incomplete);
-        assert_eq!(verdict(&without(&zip, 0), true), Verdict::FromZip);
+        assert!(matches!(verdict(&without(&elsewhere, all - 1), true), Verdict::Tell(n) if n.len() == all), "all programs but one, and this one");
+        assert_eq!(verdict(&without(&zip, 0), true), Verdict::InTempFolder);
+        assert_eq!(facts_for(&without(&zip, 0), &installed, true, &temps, false).named_only, vec![format!("Restore Windows taskbar ({restore})")]);
+        assert_eq!(verdict(&without(&zip, 1), true), Verdict::FromZip, "a program missing there is still the zip's case");
         // What Windows' "Run" leaves: bevel95.exe alone in the temporary folder.
         let _ = std::fs::remove_dir_all(&zip);
         std::fs::create_dir_all(&zip).unwrap();
