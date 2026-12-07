@@ -2491,5 +2491,6 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
 - Dates: 95 and 98 "<long date> <time>", Accessed the date alone; 2000 "<long date>, <time>", today's with "Today" in
   the weekday's place. Location: 95 the folder's name; 98 the whole path, "..." in the middle when wider than 256
   pixels ("C:\TES...\Another long folder name inside the first one"); 2000 the whole path clipped at its box.
-- Compared (`core/tests/file_props_pc.rs`, dates and this PC's paths left out): 0 pixels differ in every 95 and 2000
-  case and in 98's but where its captures show "C:\Test" for "C:\TEST" (57 pixels each).
+- Compared (`core/tests/file_props_pc.rs`, dates and this PC's paths left out): 0 pixels differ in all 75 cases (60
+  drawn from the PCs' test files' facts, 15 photographs of the live windows); 98's Location reads "C:\Test" in the
+  captures taken after its window was refreshed, "C:\TEST" before.

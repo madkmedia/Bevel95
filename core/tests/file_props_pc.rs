@@ -213,6 +213,14 @@ fn date_values(era: Era, folder: bool) -> Vec<Rect> {
     }
 }
 
+/// The folder as the 98 window that asked had it: "C:\Test" in the captures taken after Explorer
+/// refreshed its window, "C:\TEST" before (98's notes, Location).
+fn parent_of(pc: &str, name: &str) -> &'static str {
+    const REFRESHED: [&str; 8] =
+        ["file-readonly-general", "size-999", "size-1000", "size-1024000", "size-1047552", "size-1048576", "size-1500000", "folder-sample-general"];
+    if pc == "win98" && REFRESHED.contains(&name) { "C:\\Test" } else { "C:\\TEST" }
+}
+
 /// The opens-with picture (Notepad's, today's: not the PC's) of 2000.
 fn opens_picture() -> Rect {
     du(56, 56, 11, 10)
@@ -243,13 +251,17 @@ fn file_and_folder_properties_match_the_reference_pcs() {
         }
         report.push((format!("{pc} readonly ticked"), compare(&format!("{pc} readonly-ticked"), &fb, &capture(pc, "file-text-readonly-ticked-apply-enabled"), &tskip)));
         // Locked.txt (+r, 11 bytes).
-        let mut s = FileProps::new(era, Subject::One(Box::new(file(era, "Locked", "Locked.txt", 11, 0x21))), true);
+        let mut locked = file(era, "Locked", "Locked.txt", 11, 0x21);
+        locked.parent = parent_of(pc, "file-readonly-general").into();
+        let mut s = FileProps::new(era, Subject::One(Box::new(locked)), true);
         let fb = paint(&mut s);
         report.push((format!("{pc} file-readonly-general"), compare(&format!("{pc} file-readonly-general"), &fb, &capture(pc, "file-readonly-general"), &skip)));
         // Every size (the size line and the rest; the name and title are the PC's file names).
         let size_cap = if era == Era::Win2000 { "size-b-" } else { "size-" };
         for n in [0u64, 1, 999, 1_000, 1_023, 1_024, 1_536, 10_000, 123_456, 1_024_000, 1_047_552, 1_048_576, 1_263_616, 1_500_000] {
-            let mut s = FileProps::new(era, Subject::One(Box::new(file(era, "x", "x.txt", n, 0x20))), true);
+            let mut sized = file(era, "x", "x.txt", n, 0x20);
+            sized.parent = parent_of(pc, &format!("size-{n}")).into();
+            let mut s = FileProps::new(era, Subject::One(Box::new(sized)), true);
             let fb = paint(&mut s);
             let mut skip = skip.clone();
             skip.push(Rect::new(0, 0, s.size().0, 22));
@@ -265,6 +277,7 @@ fn file_and_folder_properties_match_the_reference_pcs() {
         sample.short_name = "SAMPLE".into();
         sample.icon = bevel_core::desktop_art::picture(era, bevel_core::desktop_art::Art::Folder, false, 0);
         sample.opens_with = None;
+        sample.parent = parent_of(pc, "folder-sample-general").into();
         let mut s = FileProps::new(era, Subject::One(Box::new(sample)), true);
         s.counted = Some(bevel_core::file_props::Counted { files: 4, folders: 1, bytes: 0, on_disk: 0, done: true });
         let fb = paint(&mut s);
@@ -329,6 +342,7 @@ fn file_and_folder_properties_match_the_reference_pcs() {
     for (name, (n, bad)) in &report {
         println!("{name}: {bad} of {n}");
     }
+    assert!(report.iter().all(|(_, (_, bad))| *bad == 0), "the Properties windows differ from the captures");
 }
 
 /// The windows the installed program opened for the scratch test files
@@ -398,4 +412,5 @@ fn the_live_windows_match_the_reference_pcs() {
     for (name, (n, bad)) in &report {
         println!("{name}: {bad} of {n}");
     }
+    assert!(report.iter().all(|(_, (_, bad))| *bad == 0), "the live windows differ from the captures");
 }
