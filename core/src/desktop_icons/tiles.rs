@@ -203,7 +203,7 @@ impl Desktop {
 
     /// The tile's picture at 48: XP's own where it has one, else the person's own 48×48 (read under
     /// XP's style), else the 32-pixel picture made larger smoothly (a stand-in until it is read).
-    fn tile_picture(&self, theme: &Theme, i: usize, selected: bool) -> Option<Icon> {
+    pub(super) fn tile_picture(&self, theme: &Theme, i: usize, selected: bool) -> Option<Icon> {
         if self.xp_window
             && !self.items[i].shortcut
             && let Some(icon) = self.xp_picture(i, TILE_ICON)

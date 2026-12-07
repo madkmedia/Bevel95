@@ -957,7 +957,13 @@ impl Desktop {
                 continue;
             }
             let selected = self.era == Era::Win2000;
-            let picture = if self.mode.small() { self.small_picture(theme, i, selected) } else { self.picture(theme, i, selected) };
+            let picture = if self.mode == ViewMode::Tiles {
+                self.tile_picture(theme, i, selected)
+            } else if self.mode.small() {
+                self.small_picture(theme, i, selected)
+            } else {
+                self.picture(theme, i, selected)
+            };
             if let Some(icon) = picture {
                 for (k, &p) in icon.pixels.iter().enumerate() {
                     let (x, y) = (icon_rect.x + k as i32 % icon.width - x0, icon_rect.y + k as i32 / icon.width - y0);

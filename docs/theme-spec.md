@@ -1557,6 +1557,10 @@ real time). Built in `core::drag`, `winkit::dragdrop`, `winkit::undo`.
 | Toolbar Undo | (no toolbar) | between Paste and Delete | after Delete, before Views |
 | A shortcut made by a drag | (not measured) | not undoable | (not measured) |
 
+Under XP's and 7's styles the picture is drawn the 2000 way with the window's own pictures (XP's
+Tiles: the tile's 48-pixel picture, 2026-12-07), and it also shows over Windows' own desktop,
+which those styles leave in place. XP's own dragged picture is not measured.
+
 Not measured: the "no" sign's hot spot, tree scrolling at the edges (Bevel95: one row every
 150 ms within 16 pixels of the edge, PROVISIONAL), drives in My Computer as drop places, Undo of a
 move or copy that cannot be done (Bevel95 uses the rename message's pattern), the undo depth's limit

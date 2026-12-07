@@ -978,8 +978,8 @@ const GHOST_CLASS: &str = "Bevel95DragPicture";
 
 /// The see-through window that carries the dragged picture beside the pointer. It takes no
 /// clicks (Windows looks through it for the window under the pointer) and shows only over
-/// Bevel95's own windows (98 showed it only over the shell's; another program just gets the
-/// pointer).
+/// Bevel95's own windows and Windows' desktop (`is_ours`; 98 showed it only over the shell's;
+/// another program just gets the pointer).
 struct Ghost {
     hwnd: HWND,
     dc: HDC,
@@ -1078,7 +1078,9 @@ impl Drop for Ghost {
     }
 }
 
-/// Whether `hwnd` belongs to one of Bevel95's windows (the kit's or the desktop's).
+/// Whether `hwnd` belongs to one of Bevel95's windows (the kit's or the desktop's), or to
+/// Windows' own desktop: the shell's desktop where XP's and 7's styles leave it (no classic
+/// desktop over it), as each Windows showed the picture over its shell.
 fn is_ours(hwnd: HWND) -> bool {
     if hwnd.is_null() {
         return false;
@@ -1089,7 +1091,7 @@ fn is_ours(hwnd: HWND) -> bool {
     // SAFETY: a buffer of the length given.
     let n = unsafe { GetClassNameW(if root.is_null() { hwnd } else { root }, buf.as_mut_ptr(), buf.len() as i32) };
     let name = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
-    name == crate::kit::KIT_CLASS || name == "Bevel95Desktop"
+    matches!(name.as_str(), "Bevel95Desktop" | "Progman" | "WorkerW") || name == crate::kit::KIT_CLASS
 }
 
 #[cfg(test)]

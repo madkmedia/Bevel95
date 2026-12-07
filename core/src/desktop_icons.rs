@@ -4357,6 +4357,23 @@ mod tests {
         }
     }
 
+    /// XP's Tiles: the dragged picture is the tile's own 48-pixel picture, as the tile shows it
+    /// (it was the 32-pixel one in the corner of the tile's 48-pixel box).
+    #[test]
+    fn a_dragged_tile_shows_its_tile_picture() {
+        let f = font();
+        let mut d = Desktop::new(Era::Win2000, Rect::new(0, 0, 800, 572));
+        let mut item = file("g", false);
+        item.picture = Picture::Own(Some(Icon { width: 32, height: 32, pixels: vec![0xFF60_6060; 32 * 32] }));
+        d.set_files(vec![item]);
+        d.set_mode(ViewMode::Tiles);
+        let g = d.index_of("C:\\Desktop\\g").unwrap();
+        let r = d.icon_rect(g);
+        assert_eq!((r.w, r.h), (48, 48));
+        let (pic, x0, y0) = d.drag_picture(&crate::theme::WINXP_FILES, &f, &[g], WINDOW).unwrap();
+        assert_ne!(pic.get(r.x + 40 - x0, r.y + 40 - y0) >> 24, 0, "the picture fills the tile's 48 pixels");
+    }
+
     #[test]
     fn renaming_types_in_a_box_over_the_label() {
         let f = font();
