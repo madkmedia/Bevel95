@@ -534,13 +534,67 @@ pub fn known_type(ext: &str) -> bool {
 /// Rename: `id` gets the name `typed` (as the desktop shows names). `done(new_id)` runs when
 /// Windows renamed it; Windows' own message comes for a name it refuses or one that is taken.
 pub fn rename(target: Target, typed: String, done: impl FnOnce(String) + Send + 'static) {
+    rename_checked(target, typed, |_| true, move |end| {
+        if let RenameEnd::Renamed(new) = end {
+            done(new);
+        }
+    });
+}
+
+/// How a rename asked with `rename_checked` ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RenameEnd {
+    /// Renamed: the new path.
+    Renamed(String),
+    /// Not renamed: refused before it started, stopped, or Windows' own message told why.
+    NotRenamed,
+    /// Not tried: the item was not the one asked for any more (`still_same` said no).
+    Gone,
+}
+
+/// Calls `done` exactly once: with what was handed to `tell`, or `NotRenamed` when dropped
+/// without (a thread that could not start, or ended in a panic).
+struct TellOnce<F: FnOnce(RenameEnd)>(Option<F>);
+
+impl<F: FnOnce(RenameEnd)> TellOnce<F> {
+    fn tell(mut self, end: RenameEnd) {
+        if let Some(f) = self.0.take() {
+            f(end);
+        }
+    }
+}
+
+impl<F: FnOnce(RenameEnd)> Drop for TellOnce<F> {
+    fn drop(&mut self) {
+        if let Some(f) = self.0.take() {
+            f(RenameEnd::NotRenamed);
+        }
+    }
+}
+
+/// `rename`, first asking `still_same(path)` on the rename's own thread (never the window's)
+/// whether the item is still the one asked for, and telling `done` how it ended in every case
+/// (once; also when nothing was started). A Properties window stays busy until then.
+pub fn rename_checked(
+    target: Target,
+    typed: String,
+    still_same: impl FnOnce(&str) -> bool + Send + 'static,
+    done: impl FnOnce(RenameEnd) + Send + 'static,
+) {
+    let told = TellOnce(Some(done));
     // Never a path or a name Windows refuses (the windows refuse it first, with the look's
     // message, and keep the box open: `bevel_core::rename_warning::bad_name`).
     if bevel_core::rename_warning::bad_name(&typed) {
         log("Rename refused: the name holds a character a file name cannot have");
+        told.tell(RenameEnd::NotRenamed);
         return;
     }
     on_thread("desktop rename", move || {
+        if !still_same(&target.id) {
+            log("Rename not started: the item is gone or another is in its place");
+            told.tell(RenameEnd::Gone);
+            return;
+        }
         let old = PathBuf::from(&target.id);
         let Some(parent) = old.parent() else { return };
         let name = new_file_name(&old, &target.name, &typed, target.kind == ItemKind::Folder);
@@ -552,11 +606,12 @@ pub fn rename(target: Target, typed: String, done: impl FnOnce(String) + Send + 
         match renamed {
             Ok(true) => {
                 log("Rename done");
-                done(new.to_string_lossy().into_owned());
+                told.tell(RenameEnd::Renamed(new.to_string_lossy().into_owned()));
             }
             Ok(false) => log("Rename stopped (Windows' own message)"),
             Err(e) => log(&format!("Rename: Windows' file machinery said 0x{e:X}")),
         }
+        // Not renamed: `told`, dropped with this job, says so.
         changed();
     });
 }

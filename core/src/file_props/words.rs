@@ -226,6 +226,50 @@ pub fn failed_message(name: &str, why: &str) -> String {
     format!("Cannot change the attributes of '{name}': {why}")
 }
 
+/// Added to a refused attribute change when a new name was asked too (it is not tried then).
+pub const NAME_NOT_CHANGED: &str = "\n\nIts name was not changed.";
+
+/// The attributes were written, and the item was gone when it was to be renamed (Bevel95's words,
+/// PROVISIONAL).
+pub fn renamed_gone_message(name: &str) -> String {
+    format!("The attributes of '{name}' were changed, but its name was not: it cannot be found. It may have been moved, renamed or deleted elsewhere.")
+}
+
+/// How many of the names that could not be changed a message lists before "and N more".
+const LISTED: usize = 10;
+
+/// Several items, some of which could not be changed: how many were (`done` of `tried`), then
+/// each one that could not be, by name, with Windows' words (None: it cannot be found). Bevel95's
+/// words, PROVISIONAL.
+pub fn several_failed_message(done: usize, tried: usize, failed: &[(String, Option<String>)]) -> String {
+    let head = match done {
+        0 => "Nothing was changed.".to_string(),
+        1 => format!("The attributes of 1 of {tried} items were changed."),
+        n => format!("The attributes of {n} of {tried} items were changed."),
+    };
+    let mut lines: Vec<String> = failed
+        .iter()
+        .take(LISTED)
+        .map(|(name, why)| match why {
+            Some(why) => format!("'{name}': {why}"),
+            None => format!("'{name}' cannot be found. It may have been moved, renamed or deleted elsewhere."),
+        })
+        .collect();
+    if failed.len() > LISTED {
+        lines.push(format!("and {} more.", failed.len() - LISTED));
+    }
+    let these = if failed.len() == 1 { "This item could not be changed:" } else { "These items could not be changed:" };
+    format!("{head}\n\n{these}\n{}", lines.join("\n"))
+}
+
+/// OK or Apply left a folder's Read-only bit as it is (`plan::folder_read_only_kept`). PROVISIONAL.
+pub const FOLDER_READ_ONLY: &str = "Bevel95 does not change the Read-only attribute of a folder. Windows uses it to mark folders that have their own icon or name.";
+
+/// The item could not be read for its window (Windows' own Properties window opens instead).
+pub fn cannot_read_message(why: &str) -> String {
+    format!("Bevel95 cannot read this item's properties.\n\n{why}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

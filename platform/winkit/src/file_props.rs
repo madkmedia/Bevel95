@@ -21,14 +21,15 @@ use bevel_core::colors16::Depth;
 use bevel_core::desktop::ItemKind;
 use bevel_core::drag::Identity;
 use bevel_core::file_kinds::{self, Choice};
-use bevel_core::file_props::{Counted, Facts, Several, Stamp, Version, words};
+use bevel_core::file_props::{Counted, Facts, Several, Stamp, Version, plan, words};
 use bevel_core::theme::Era;
-use windows_sys::Win32::Foundation::SYSTEMTIME;
+use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, SYSTEMTIME};
 use windows_sys::Win32::Globalization::{DATE_LONGDATE, GetDateFormatEx, GetLocaleInfoEx, GetTimeFormatEx, LOCALE_SLONGDATE};
 use windows_sys::Win32::Storage::FileSystem::{
-    GetCompressedFileSizeW, GetDiskFreeSpaceW, GetFileAttributesExW, GetFileExInfoStandard, GetFileVersionInfoSizeW, GetFileVersionInfoW,
-    GetShortPathNameW, GetVolumeInformationW, GetVolumePathNameW, SetFileAttributesW, VerLanguageNameW, VerQueryValueW,
-    WIN32_FILE_ATTRIBUTE_DATA,
+    FIND_FIRST_EX_LARGE_FETCH, FindClose, FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, FindNextFileW, GetCompressedFileSizeW,
+    GetDiskFreeSpaceW, GetFileAttributesExW, GetFileExInfoStandard, GetFileVersionInfoSizeW, GetFileVersionInfoW, GetShortPathNameW,
+    GetVolumeInformationW, GetVolumePathNameW, SetFileAttributesW, VerLanguageNameW, VerQueryValueW, WIN32_FILE_ATTRIBUTE_DATA,
+    WIN32_FIND_DATAW,
 };
 use windows_sys::Win32::UI::Shell::{ASSOCF_INIT_IGNOREUNKNOWN, ASSOCF_NOTRUNCATE, ASSOCSTR_EXECUTABLE, ASSOCSTR_FRIENDLYAPPNAME, AssocQueryStringW};
 
@@ -61,6 +62,40 @@ pub fn is_ours(t: &Target) -> bool {
     }
     let ending = p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     !(t.kind == ItemKind::File && matches!(ending.as_str(), "lnk" | "url" | "pif"))
+}
+
+/// Where a path handed over to the folder windows' program goes (`folders.exe --properties` or
+/// its WM_COPYDATA form): the receiver repeats the routing test, as any process could send it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Handed {
+    /// Bevel95's window (a shortcut file found when it is read still goes to Windows' own).
+    Ours,
+    /// Windows' own Properties window, as an item of this kind (a drive's root, a Recycle Bin item).
+    Windows(ItemKind),
+    /// Nothing at all (no absolute path, or a `::` id): a log line without the path.
+    Dropped,
+}
+
+/// The routing test for a handed-over path, without reading the disk (the window's thread).
+pub fn handed(id: &str) -> Handed {
+    let p = Path::new(id);
+    if id.is_empty() || id.starts_with("::") || !p.is_absolute() {
+        return Handed::Dropped;
+    }
+    if bevel_core::drag::in_recycle_bin(id) {
+        return Handed::Windows(ItemKind::File);
+    }
+    if p.parent().is_none() {
+        return Handed::Windows(ItemKind::Drive);
+    }
+    Handed::Ours
+}
+
+/// A file whose window is Windows' own: a shortcut (.lnk, .url, .pif); a folder of such a name
+/// is a folder.
+pub fn is_shortcut_file(id: &str, attrs: u32) -> bool {
+    let ending = Path::new(id).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    attrs & plan::FOLDER == 0 && matches!(ending.as_str(), "lnk" | "url" | "pif")
 }
 
 /// Which items Bevel95's window shows and which Windows' (Shift held: all Windows'; `classic`:
@@ -160,30 +195,17 @@ pub fn same_item(id: &str, proof: &ItemProof) -> bool {
     })
 }
 
-/// The attributes OK and Apply may set (SetFileAttributesW refuses the others).
-const SETTABLE: u32 = 0x1 | 0x2 | 0x4 | 0x20 | 0x100 | 0x1000 | 0x2000;
-const BOXES: u32 = 0x1 | 0x2 | 0x4 | 0x20;
-
-/// Changes the boxes that differ between `from` and `to` on the item `id` (its other attributes
-/// as they are now), after checking it is the item the window opened for. `Err`: Windows' error
-/// number (2: it is gone or another item is in its place).
+/// Changes the boxes that differ between `from` and `to` on the item `id` (every other attribute
+/// SetFileAttributesW carries written back as it is now: `plan::attribute_word`, `plan::SETTABLE`
+/// names them and their source), after checking it is the item the window opened for. `Err`:
+/// Windows' error number (`plan::GONE`: it is gone or another item is in its place).
 pub fn set_attributes(id: &str, from: u32, to: u32, proof: &ItemProof) -> Result<(), u32> {
     if !same_item(id, proof) {
         log("Properties: the item is gone or another is in its place; nothing changed");
-        return Err(2);
+        return Err(plan::GONE);
     }
     let Some(data) = attributes_of(id) else { return Err(last_error()) };
-    let now = data.dwFileAttributes;
-    let mask = (from ^ to) & BOXES;
-    let wanted = (now & !mask) | (to & mask);
-    if wanted == now {
-        return Ok(());
-    }
-    let mut set = wanted & SETTABLE;
-    if set == 0 {
-        // FILE_ATTRIBUTE_NORMAL: no attribute at all.
-        set = 0x80;
-    }
+    let Some(set) = plan::attribute_word(data.dwFileAttributes, from, to) else { return Ok(()) };
     let p = wide(id);
     // SAFETY: a null-terminated path.
     if unsafe { SetFileAttributesW(p.as_ptr(), set) } == 0 {
@@ -205,9 +227,13 @@ fn last_error() -> u32 {
     unsafe { windows_sys::Win32::Foundation::GetLastError() }
 }
 
-/// Windows' words for error `code` (for the failure message).
+/// Windows' words for error `code` (for the failure message), without Rust's " (os error N)".
 pub fn error_words(code: u32) -> String {
-    std::io::Error::from_raw_os_error(code as i32).to_string()
+    let words = std::io::Error::from_raw_os_error(code as i32).to_string();
+    match words.rfind(" (os error ") {
+        Some(at) => words[..at].trim_end().to_string(),
+        None => words,
+    }
 }
 
 fn text_of(buf: &[u16]) -> String {
@@ -438,10 +464,44 @@ fn version_of(id: &str) -> Option<Version> {
     })
 }
 
-/// Everything the window shows of one file or folder, read now (off the window's thread). None
-/// when it is not there.
-pub fn read_one(id: &str, shown: &str, era: Era, depth: Depth) -> Option<(Facts, ItemProof)> {
-    let data = attributes_of(id)?;
+/// The attributes that say a file's contents are not on this PC (RECALL_ON_DATA_ACCESS,
+/// RECALL_ON_OPEN, OFFLINE): reading them would download it (from a cloud folder) or wait for it.
+const NOT_HERE: u32 = 0x40_0000 | 0x4_0000 | 0x1000;
+
+/// Whether a file with the attribute word `attrs` is opened for its version information: never
+/// a folder, never a file whose contents are not on this PC (no Version page for it, as for a
+/// file without version information; the review of 2026-12-07, finding 3).
+pub fn reads_version(attrs: u32) -> bool {
+    attrs & plan::FOLDER == 0 && attrs & NOT_HERE == 0
+}
+
+/// How long the window waits for a file's version information before it opens without the
+/// Version page (a slow file: the tab row never changes once the window shows, as on the
+/// originals, where the sheet's pages were known before it showed).
+const VERSION_PATIENCE: Duration = Duration::from_millis(500);
+
+/// `version_of` on a thread of its own, waited for at most `VERSION_PATIENCE` (a late answer is
+/// dropped).
+fn version_in_time(id: &str) -> Option<Version> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let id = id.to_string();
+    crate::worker::spawn("properties version", move || {
+        let _ = tx.send(version_of(&id));
+    })
+    .ok()?;
+    match rx.recv_timeout(VERSION_PATIENCE) {
+        Ok(v) => v,
+        Err(_) => {
+            log("Properties: the version information was not read in time; no Version page");
+            None
+        }
+    }
+}
+
+/// Everything the window shows of one file or folder, read now (off the window's thread).
+/// `Err`: Windows' error number when it cannot be read (gone, or a path Windows cannot take).
+pub fn read_one(id: &str, shown: &str, era: Era, depth: Depth) -> Result<(Facts, ItemProof), u32> {
+    let data = attributes_of(id).ok_or_else(last_error)?;
     let folder = data.dwFileAttributes & 0x10 != 0;
     let (cluster, fat) = volume_of(id);
     let size = (u64::from(data.nFileSizeHigh) << 32) | u64::from(data.nFileSizeLow);
@@ -458,7 +518,7 @@ pub fn read_one(id: &str, shown: &str, era: Era, depth: Depth) -> Option<(Facts,
     let today = today();
     let file_name = Path::new(id).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let program = !folder && matches!(file_kinds::decide(era, &file_name).picture, Choice::OwnOrProgram);
-    let version = if folder { None } else { version_of(id) };
+    let version = if reads_version(data.dwFileAttributes) { version_in_time(id) } else { None };
     let facts = Facts {
         id: id.to_string(),
         shown: if shown.is_empty() { file_name.clone() } else { shown.to_string() },
@@ -479,96 +539,197 @@ pub fn read_one(id: &str, shown: &str, era: Era, depth: Depth) -> Option<(Facts,
         fat,
     };
     let proof = ItemProof { identity: crate::undo::identity_of(id), created: ticks(data.ftCreationTime) };
-    Some((facts, proof))
+    Ok((facts, proof))
 }
 
 /// Several items at once (each `(path, name shown)`): their attributes, the type and folder they
-/// share. None when none of them is there any more.
-pub fn read_several(items: &[(String, String)], era: Era, depth: Depth) -> Option<(Several, Vec<ItemProof>)> {
+/// share. Items not there any more are left out (the title names the first one found). `Err`:
+/// Windows' error number when none of them can be read.
+pub fn read_several(items: &[(String, String)], era: Era, depth: Depth) -> Result<(Several, Vec<ItemProof>), u32> {
     let mut list = Vec::new();
     let mut proofs = Vec::new();
     let mut types = Vec::new();
     let mut folders = Vec::new();
-    for (id, _) in items {
-        let Some(data) = attributes_of(id) else { continue };
+    let mut first = None;
+    let mut first_error = None;
+    for (id, name) in items {
+        let Some(data) = attributes_of(id) else {
+            first_error.get_or_insert_with(last_error);
+            continue;
+        };
         list.push((id.clone(), data.dwFileAttributes));
         proofs.push(ItemProof { identity: crate::undo::identity_of(id), created: ticks(data.ftCreationTime) });
         types.push(type_name_of(id, data.dwFileAttributes & 0x10 != 0, era));
         folders.push(Path::new(id).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
+        first.get_or_insert_with(|| if name.is_empty() { Path::new(id).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default() } else { name.clone() });
     }
     if list.is_empty() {
-        return None;
+        return Err(first_error.unwrap_or(plan::GONE));
     }
     let shared = |v: &[String]| v.iter().all(|t| t.eq_ignore_ascii_case(&v[0])).then(|| v[0].clone());
     let fat = volume_of(&list[0].0).1;
-    let first = items.first().map(|(id, n)| if n.is_empty() { Path::new(id).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default() } else { n.clone() }).unwrap_or_default();
-    Some((
+    let first = first.unwrap_or_default();
+    Ok((
         Several { items: list, first, shared_type: shared(&types), shared_folder: shared(&folders), fat, icon: bevel_core::file_props::several_picture(era, depth) },
         proofs,
     ))
 }
 
-/// Counts `paths` (files and folders; folders with everything below them, links inside counted,
-/// not followed), telling `each` what is found so far about every 100 ms and once at the end
-/// (`done`). Stops, telling nothing more, once `stop` is set. Never on a window's thread.
+/// What a directory entry counts as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Entry {
+    /// A folder: counted and gone into. Cloud folders (OneDrive, Dropbox, ProjFS and the like) are
+    /// reparse points too, and are folders here: listing their entries downloads nothing.
+    Folder,
+    /// A real link to a folder (a junction, a symbolic link, a mount point): counted as one folder,
+    /// never gone into (no loops, no other volumes); what it leads to is not counted.
+    Link,
+    /// A file (a link to a file too, with the size its entry gives).
+    File,
+}
+
+/// FILE_ATTRIBUTE_REPARSE_POINT.
+const REPARSE_POINT: u32 = 0x400;
+
+/// What an entry with the attribute word `attrs` and the reparse tag `tag` (WIN32_FIND_DATAW's
+/// dwReserved0, meaningful only for a reparse point) counts as. A link is a reparse point whose
+/// tag is a name surrogate (IsReparseTagNameSurrogate: bit 0x20000000 of the tag): junctions and
+/// mount points (0xA0000003), symbolic links (0xA000000C). Every other reparse point is what its
+/// attributes say.
+pub fn entry_kind(attrs: u32, tag: u32) -> Entry {
+    if attrs & plan::FOLDER == 0 {
+        Entry::File
+    } else if attrs & REPARSE_POINT != 0 && tag & 0x2000_0000 != 0 {
+        Entry::Link
+    } else {
+        Entry::Folder
+    }
+}
+
+/// `path` in Windows' long form (`\\?\C:\...`, `\\?\UNC\server\share\...`), so a folder deeper
+/// than 260 characters is still listed (as std::fs did).
+fn long_form(path: &str) -> String {
+    let p = path.replace('/', "\\");
+    if p.starts_with("\\\\?\\") || p.starts_with("\\\\.\\") {
+        p
+    } else if let Some(rest) = p.strip_prefix("\\\\") {
+        format!("\\\\?\\UNC\\{rest}")
+    } else {
+        format!("\\\\?\\{p}")
+    }
+}
+
+fn name_of_entry(fd: &WIN32_FIND_DATAW) -> &[u16] {
+    let n = fd.cFileName.iter().position(|&c| c == 0).unwrap_or(fd.cFileName.len());
+    &fd.cFileName[..n]
+}
+
+fn size_of_entry(fd: &WIN32_FIND_DATAW) -> u64 {
+    (u64::from(fd.nFileSizeHigh) << 32) | u64::from(fd.nFileSizeLow)
+}
+
+/// Lists `pattern` (a folder's `\*`, or one item's own path) with FindFirstFileExW, giving `each`
+/// every entry but `.` and `..`: its name, attributes, reparse tag and size. `each` returns false
+/// to stop. Nothing is opened: only the folder's entries are read.
+fn find(pattern: &[u16], mut each: impl FnMut(&[u16], u32, u32, u64) -> bool) {
+    let p: Vec<u16> = pattern.iter().copied().chain([0]).collect();
+    let mut fd = WIN32_FIND_DATAW::default();
+    // SAFETY: a null-terminated pattern and a correctly sized out-struct; the handle is closed below.
+    let h = unsafe {
+        FindFirstFileExW(p.as_ptr(), FindExInfoBasic, (&mut fd as *mut WIN32_FIND_DATAW).cast(), FindExSearchNameMatch, null(), FIND_FIRST_EX_LARGE_FETCH)
+    };
+    if h == INVALID_HANDLE_VALUE {
+        return;
+    }
+    loop {
+        let name = name_of_entry(&fd);
+        let dots = name == [u16::from(b'.')] || name == [u16::from(b'.'), u16::from(b'.')];
+        if !dots && !each(name, fd.dwFileAttributes, fd.dwReserved0, size_of_entry(&fd)) {
+            break;
+        }
+        // SAFETY: the open search handle and the same out-struct.
+        if unsafe { FindNextFileW(h, &mut fd) } == 0 {
+            break;
+        }
+    }
+    // SAFETY: the handle FindFirstFileExW gave.
+    unsafe { FindClose(h) };
+}
+
+/// Counts `paths` (files and folders; folders with everything below them; real links inside
+/// counted as one folder or file, never followed: `entry_kind`), telling `each` what is found so
+/// far about every 100 ms and once at the end (`done`). Sizes are the directory entries' own.
+/// Stops, telling nothing more, once `stop` is set. Never on a window's thread. The window's own
+/// folder being a link: 0 files, 0 folders (what it leads to is not counted).
 pub fn count(paths: &[String], stop: &AtomicBool, mut each: impl FnMut(Counted)) {
     let cluster = paths.first().map_or(4_096, |p| volume_of(p).0);
     let mut c = Counted::default();
     let mut last = Instant::now();
-    let mut stack: Vec<std::path::PathBuf> = Vec::new();
+    // Folders still to list, in the long form, as Windows' own UTF-16 (a name that is no valid
+    // text is still gone into).
+    let mut stack: Vec<Vec<u16>> = Vec::new();
     // The window's own folder counts its contents only; several items count themselves too.
     let alone = paths.len() == 1;
     for p in paths {
-        let path = Path::new(p);
-        match path.symlink_metadata() {
-            Ok(m) if m.is_dir() => {
+        let p: Vec<u16> = long_form(p.trim_end_matches(['\\', '/'])).encode_utf16().collect();
+        let mut own = None;
+        find(&p, |_, attrs, tag, size| {
+            own = Some((attrs, tag, size));
+            false
+        });
+        let Some((attrs, tag, size)) = own else { continue };
+        match entry_kind(attrs, tag) {
+            Entry::Folder => {
                 if !alone {
                     c.folders += 1;
                 }
-                stack.push(path.to_path_buf());
+                stack.push(p);
             }
-            Ok(m) => {
+            Entry::Link => {
+                if !alone {
+                    c.folders += 1;
+                }
+            }
+            Entry::File => {
                 c.files += 1;
-                c.bytes += m.len();
-                c.on_disk += rounded(m.len(), cluster);
+                c.bytes += size;
+                c.on_disk += rounded(size, cluster);
             }
-            Err(_) => {}
         }
     }
     while let Some(dir) = stack.pop() {
         if stop.load(Ordering::SeqCst) {
             return;
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for e in entries.flatten() {
+        let pattern: Vec<u16> = dir.iter().copied().chain("\\*".encode_utf16()).collect();
+        find(&pattern, |name, attrs, tag, size| {
             if stop.load(Ordering::SeqCst) {
-                return;
+                return false;
             }
-            let Ok(m) = e.metadata() else { continue };
-            if m.is_dir() {
-                c.folders += 1;
-                // A junction or link to a folder is counted, never followed.
-                if !m.file_type().is_symlink() && !is_reparse(&m) {
-                    stack.push(e.path());
+            match entry_kind(attrs, tag) {
+                Entry::Folder => {
+                    c.folders += 1;
+                    stack.push(dir.iter().copied().chain([u16::from(b'\\')]).chain(name.iter().copied()).collect());
                 }
-            } else {
-                c.files += 1;
-                c.bytes += m.len();
-                c.on_disk += rounded(m.len(), cluster);
+                Entry::Link => c.folders += 1,
+                Entry::File => {
+                    c.files += 1;
+                    c.bytes += size;
+                    c.on_disk += rounded(size, cluster);
+                }
             }
             if last.elapsed() >= Duration::from_millis(100) {
                 last = Instant::now();
                 each(c);
             }
-        }
+            true
+        });
+    }
+    if stop.load(Ordering::SeqCst) {
+        return;
     }
     c.done = true;
     each(c);
-}
-
-fn is_reparse(m: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    m.file_attributes() & 0x400 != 0
 }
 
 #[cfg(test)]
@@ -659,5 +820,87 @@ mod tests {
         }
         assert_eq!(set_attributes(&dir.join("gone.tst").to_string_lossy(), 0, 1, &other), Err(2));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A junction inside a folder counts as one folder and is not gone into; the window's own
+    /// folder being a junction counts 0 and 0 (the review of 2026-12-07, findings 4 and 8).
+    #[test]
+    fn a_junction_is_one_folder_never_followed() {
+        let dir = crate::log::installed_dir().join("file-props-junction");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Counted").join("Inner")).unwrap();
+        std::fs::create_dir_all(dir.join("Elsewhere")).unwrap();
+        for (n, len) in [("Counted\\a.tst", 3usize), ("Counted\\Inner\\b.tst", 5), ("Elsewhere\\c.tst", 7), ("Elsewhere\\d.tst", 11)] {
+            std::fs::write(dir.join(n), vec![b'x'; len]).unwrap();
+        }
+        let link = dir.join("Counted").join("Link");
+        // mklink /J needs no rights; the console started without a window (`quiet`).
+        let made = crate::quiet::command("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&link)
+            .arg(dir.join("Elsewhere"))
+            .stdout(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        assert!(made, "the junction could be made");
+        let stop = AtomicBool::new(false);
+        let mut last = Counted::default();
+        count(&[dir.join("Counted").to_string_lossy().into_owned()], &stop, |c| last = c);
+        assert_eq!((last.files, last.folders, last.bytes, last.done), (2, 2, 8, true), "Inner and the junction; c and d not counted");
+        count(&[link.to_string_lossy().into_owned()], &stop, |c| last = c);
+        assert_eq!((last.files, last.folders, last.bytes, last.done), (0, 0, 0, true), "a link's target is not counted");
+        // Several items: the junction itself is one folder.
+        count(&[link.to_string_lossy().into_owned(), dir.join("Counted\\a.tst").to_string_lossy().into_owned()], &stop, |c| last = c);
+        assert_eq!((last.files, last.folders, last.bytes), (1, 1, 3));
+        // The link goes, its target stays.
+        let _ = std::fs::remove_dir(&link);
+        assert!(dir.join("Elsewhere\\c.tst").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_links_are_told_from_cloud_folders() {
+        const D: u32 = 0x10;
+        const R: u32 = 0x400;
+        assert_eq!(entry_kind(D | R, 0xA000_0003), Entry::Link, "a junction or mount point");
+        assert_eq!(entry_kind(D | R, 0xA000_000C), Entry::Link, "a symbolic link");
+        assert_eq!(entry_kind(D | R, 0x9000_001A), Entry::Folder, "a cloud files folder (no name surrogate)");
+        assert_eq!(entry_kind(D | R, 0x9000_001C), Entry::Folder, "ProjFS");
+        assert_eq!(entry_kind(D, 0xA000_0003), Entry::Folder, "the tag means nothing without the reparse bit");
+        assert_eq!(entry_kind(R, 0xA000_000C), Entry::File, "a link to a file is a file");
+        assert_eq!(entry_kind(0x20, 0), Entry::File);
+        assert_eq!(long_form("C:\\a\\b"), "\\\\?\\C:\\a\\b");
+        assert_eq!(long_form("\\\\server\\share\\x"), "\\\\?\\UNC\\server\\share\\x");
+        assert_eq!(long_form("\\\\?\\C:\\a"), "\\\\?\\C:\\a");
+    }
+
+    /// The receiver of a hand-over repeats the routing test (finding 10).
+    #[test]
+    fn a_handed_over_path_is_routed_again() {
+        assert_eq!(handed("C:\\a\\b.txt"), Handed::Ours);
+        assert_eq!(handed("\\\\server\\share\\b.txt"), Handed::Ours, "network items as the folder windows: read off the window's thread");
+        assert_eq!(handed("C:\\"), Handed::Windows(ItemKind::Drive));
+        assert_eq!(handed("C:\\$Recycle.Bin\\S-1\\$R1.txt"), Handed::Windows(ItemKind::File));
+        // (Not a bare .txt name: the data files' list test reads every such name in the source as one.)
+        assert_eq!(handed("b.tst"), Handed::Dropped);
+        assert_eq!(handed("..\\b.txt"), Handed::Dropped);
+        assert_eq!(handed(""), Handed::Dropped);
+        assert_eq!(handed("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), Handed::Dropped);
+        assert!(is_shortcut_file("C:\\a\\b.LNK", 0x20));
+        assert!(is_shortcut_file("C:\\a\\b.url", 0x20));
+        assert!(!is_shortcut_file("C:\\a\\b.lnk", 0x10), "a folder of that name is a folder");
+        assert!(!is_shortcut_file("C:\\a\\b.txt", 0x20));
+    }
+
+    #[test]
+    fn windows_words_come_without_rusts_tail() {
+        assert_eq!(error_words(5), "Access is denied.");
+        assert!(!error_words(2).contains("os error"));
+        // Online-only files are not opened for their version information.
+        assert!(reads_version(0x20));
+        assert!(!reads_version(0x20 | 0x40_0000));
+        assert!(!reads_version(0x20 | 0x4_0000));
+        assert!(!reads_version(0x20 | 0x1000));
+        assert!(!reads_version(0x10));
     }
 }

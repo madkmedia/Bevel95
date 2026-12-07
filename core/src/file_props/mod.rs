@@ -341,8 +341,9 @@ fn general(era: Era, subject: &Subject) -> General {
 /// What the person asked for that the platform carries out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Asked {
-    /// OK (then close) or Apply: the steps of `plan::plan`.
-    Apply { steps: Vec<Step>, close: bool },
+    /// OK (then close) or Apply: the steps of `plan::plan`; `kept`: a folder's Read-only change
+    /// is left out (`plan::folder_read_only_kept`: the window says so).
+    Apply { steps: Vec<Step>, close: bool, kept: bool },
     Close,
     /// A control drawn as the original but not built yet (its name for the message).
     NotBuilt(&'static str),
@@ -570,7 +571,7 @@ impl FileProps {
     /// The items OK and Apply act on, each with its attribute word as last read.
     pub fn items(&self) -> Vec<(String, u32)> {
         match &self.subject {
-            Subject::One(f) => vec![(f.id.clone(), f.attrs)],
+            Subject::One(f) => vec![(f.id.clone(), if f.folder { f.attrs | plan::FOLDER } else { f.attrs })],
             Subject::Several(s) => s.items.clone(),
         }
     }
@@ -585,7 +586,12 @@ impl FileProps {
 
     /// What OK (`close`) or Apply would do now.
     pub fn asked_apply(&self, close: bool) -> Asked {
-        Asked::Apply { steps: plan::plan(&self.items(), self.applied, self.boxes, self.renamed_to()), close }
+        let items = self.items();
+        Asked::Apply {
+            steps: plan::plan(&items, self.applied, self.boxes, self.renamed_to()),
+            close,
+            kept: plan::folder_read_only_kept(&items, self.applied, self.boxes),
+        }
     }
 
     /// The platform carried out what was asked and read the items again: the window shows what is

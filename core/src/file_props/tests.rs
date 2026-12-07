@@ -59,15 +59,38 @@ fn the_keys_are_the_sheets() {
     s.space();
     assert_eq!(s.boxes.get(Bit::ReadOnly), Tri::Off);
     assert!(s.enabled(Part::Apply), "Apply stays usable");
-    assert_eq!(s.asked(Part::Apply), Some(Asked::Apply { steps: Vec::new(), close: false }));
+    assert_eq!(s.asked(Part::Apply), Some(Asked::Apply { steps: Vec::new(), close: false, kept: false }));
     s.access('d');
-    assert_eq!(s.asked(Part::Ok), Some(Asked::Apply { steps: vec![Step::Attributes { id: "C:\\TEST\\Readme.txt".into(), from: 0x20, to: 0x22 }], close: true }));
+    assert_eq!(
+        s.asked(Part::Ok),
+        Some(Asked::Apply { steps: vec![Step::Attributes { id: "C:\\TEST\\Readme.txt".into(), from: 0x20, to: 0x22 }], close: true, kept: false })
+    );
     // System cannot be changed here.
     s.access('s');
     assert_eq!(s.boxes.get(Bit::System), Tri::Off);
     assert_eq!(s.enter(), Part::Ok);
     assert_eq!(s.escape(), Part::Cancel);
     assert_eq!(s.asked(Part::Cancel), Some(Asked::Close));
+}
+
+/// A folder's Read-only box can be clicked, but OK writes nothing for it and says so; the box
+/// then shows what is on the disk again (the review of 2026-12-07, finding 5).
+#[test]
+fn a_folders_read_only_box_writes_nothing() {
+    let mut folder = readme(Era::Win98);
+    folder.folder = true;
+    folder.attrs = 0x10 | 0x1;
+    let mut s = FileProps::new(Era::Win98, Subject::One(Box::new(folder)), true);
+    assert_eq!(s.boxes.get(Bit::ReadOnly), Tri::On);
+    s.access('r');
+    assert_eq!(s.boxes.get(Bit::ReadOnly), Tri::Off, "the box can be clicked");
+    assert_eq!(s.asked(Part::Ok), Some(Asked::Apply { steps: Vec::new(), close: true, kept: true }));
+    // Hidden on a folder still works, Read-only stays.
+    s.access('d');
+    assert_eq!(s.asked(Part::Apply), Some(Asked::Apply { steps: vec![Step::Attributes { id: "C:\\TEST\\Readme.txt".into(), from: 0x11, to: 0x13 }], close: false, kept: true }));
+    // After Apply, read again from the disk: Read-only shows on again.
+    s.applied_now(&[("C:\\TEST\\Readme.txt".into(), 0x13)], None);
+    assert_eq!((s.boxes.get(Bit::ReadOnly), s.boxes.get(Bit::Hidden)), (Tri::On, Tri::On));
 }
 
 #[test]
@@ -101,7 +124,7 @@ fn windows_2000s_name_box_renames_and_its_buttons_are_not_built_yet() {
     }
     assert_eq!(s.name.text, "Readme2");
     assert!(!s.enabled(Part::Apply), "a changed name does not make Apply usable (as the capture)");
-    assert_eq!(s.asked(Part::Ok), Some(Asked::Apply { steps: vec![Step::Rename { id: "C:\\TEST\\Readme.txt".into(), to: "Readme2".into() }], close: true }));
+    assert_eq!(s.asked(Part::Ok), Some(Asked::Apply { steps: vec![Step::Rename { id: "C:\\TEST\\Readme.txt".into(), to: "Readme2".into() }], close: true, kept: false }));
     // On NTFS: no Archive box, Advanced... instead (not built yet).
     let mut ntfs = readme(Era::Win2000);
     ntfs.opens_with = Some(("Notepad".into(), None));
@@ -125,5 +148,5 @@ fn applied_shows_what_is_now_true() {
     assert_eq!(steps, vec![Step::Attributes { id: "a".into(), from: 0x20, to: 0x21 }]);
     s.applied_now(&[("a".into(), 0x21)], None);
     assert_eq!((s.boxes.get(Bit::ReadOnly), s.applied.get(Bit::ReadOnly)), (Tri::On, Tri::On));
-    assert_eq!(s.asked(Part::Apply), Some(Asked::Apply { steps: Vec::new(), close: false }));
+    assert_eq!(s.asked(Part::Apply), Some(Asked::Apply { steps: Vec::new(), close: false, kept: false }));
 }
