@@ -911,7 +911,7 @@ fn factor() -> i32 {
 }
 
 /// The look's drag pointer (made once per thread and kept for the program's life).
-fn drag_cursor(era: Era, effect: Option<Effect>) -> HCURSOR {
+pub(crate) fn drag_cursor(era: Era, effect: Option<Effect>) -> HCURSOR {
     if let Some(c) = CURSORS.with(|c| c.borrow().get(&(era as u8, effect)).copied()) {
         return c;
     }

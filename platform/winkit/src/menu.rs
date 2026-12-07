@@ -38,7 +38,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SW_SHOW, ShowWindow, TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_ERASEBKGND, WM_KEYDOWN,
     WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL, WM_PAINT, WM_QUIT, WM_RBUTTONUP,
     WM_SYSCOMMAND, WM_SYSKEYDOWN, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
-    WS_POPUP, WS_THICKFRAME, MA_NOACTIVATE, WM_MOUSEACTIVATE,
+    WS_POPUP, WS_THICKFRAME, MA_NOACTIVATE, WM_MOUSEACTIVATE, HTCLIENT, WM_SETCURSOR,
 };
 
 use crate::kit::{self, Hosted, Look};
@@ -617,6 +617,13 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             // SAFETY: posting to our own window.
             unsafe { PostMessageW(hwnd, WM_NULL, 0, 0) };
             return 0;
+        }
+        // The open menu's look's arrow, over its parents too.
+        WM_SETCURSOR
+            if (lparam as u32 & 0xffff) == HTCLIENT
+                && TRACKING.with(|t| t.try_borrow().ok()?.as_ref().map(|t| t.look.theme)).is_some_and(crate::pointer::arrow) =>
+        {
+            return 1;
         }
         _ => {}
     }

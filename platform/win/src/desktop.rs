@@ -69,7 +69,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     IsIconic, MSG, PostMessageW, PostQuitMessage, TranslateMessage, WM_DESTROY,
     IsWindowVisible, MA_NOACTIVATE, OBJID_WINDOW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
     SM_YVIRTUALSCREEN, SW_SHOWNA, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetPropW,
-    SetWindowPos, ShowWindow, WINDOWPOS, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_ERASEBKGND,
+    SetWindowPos, ShowWindow, WINDOWPOS, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_ERASEBKGND, HTCLIENT, WM_SETCURSOR,
     WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_WINDOWPOSCHANGING,
     WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
@@ -2222,6 +2222,13 @@ pub unsafe extern "system" fn desktop_proc(hwnd: HWND, msg: u32, wparam: WPARAM,
         // Clicking the desktop must not bring it forward or take the focus.
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
         WM_ERASEBKGND => return 1,
+        // The look's own arrow (this thread's: the desktop's look).
+        WM_SETCURSOR
+            if (lparam as u32 & 0xffff) == HTCLIENT
+                && STATE.with(|c| c.try_borrow().ok()?.as_ref().map(|st| st.look.theme)).is_some_and(bevel_winkit::pointer::arrow) =>
+        {
+            return 1;
+        }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             // SAFETY: paired BeginPaint/EndPaint on our own window; the brush is ours to delete.

@@ -28,7 +28,7 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OPENFILENAMEW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, SW_HIDE, SW_SHOWNA, ShowWindow, WM_ERASEBKGND, WM_PAINT,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, SW_HIDE, SW_SHOWNA, ShowWindow, WM_ERASEBKGND, WM_PAINT, WM_SETCURSOR,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -466,6 +466,7 @@ pub unsafe extern "system" fn dim_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
             unsafe { EndPaint(hwnd, &ps) };
             0
         }
+        WM_SETCURSOR if crate::bar::show_arrow(lparam) => 1,
         // SAFETY: default handling.
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }

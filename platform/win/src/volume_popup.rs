@@ -20,7 +20,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, IsWindow, KillTimer, PostMessageW, SW_SHOW,
-    SetForegroundWindow, SetTimer, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_ERASEBKGND,
+    SetForegroundWindow, SetTimer, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_ERASEBKGND, WM_SETCURSOR,
     WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SYSCHAR, WM_SYSKEYDOWN, WM_TIMER,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
@@ -358,6 +358,7 @@ pub unsafe extern "system" fn volume_proc(hwnd: HWND, msg: u32, wparam: WPARAM, 
             paint(hwnd);
             return 0;
         }
+        WM_SETCURSOR if crate::bar::show_arrow(lparam) => return 1,
         WM_LBUTTONDOWN => {
             let (x, y) = point(lparam);
             mouse_down(hwnd, x, y);

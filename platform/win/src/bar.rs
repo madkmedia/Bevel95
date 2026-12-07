@@ -783,6 +783,14 @@ thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
 }
 
+/// Over the bar's windows (the bar, its menus and boxes, the dimmed screen): the arrow of the
+/// bar's look where Windows would show its own (`pointer::arrow`); true when shown. The state is
+/// read quietly (not `with_app`): asked at each move of the mouse.
+pub fn show_arrow(lparam: LPARAM) -> bool {
+    (lparam as u32 & 0xffff) == HTCLIENT
+        && APP.with(|c| c.try_borrow().ok()?.as_ref().map(|app| app.theme)).is_some_and(bevel_winkit::pointer::arrow)
+}
+
 /// Runs `f` on the app state, if there is one and it is not already in use further up the
 /// stack. (Windows calls window procedures re-entrantly, so Win32 calls that can send us
 /// messages are never made while the state is borrowed; a busy state just means "skip".)
@@ -4857,6 +4865,9 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                 && let Some(pointer) = quick_pointer(at.x - left, at.y - top)
                 && bevel_winkit::pointer::show(pointer)
             {
+                return 1;
+            }
+            if show_arrow(lparam) {
                 return 1;
             }
         }

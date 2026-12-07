@@ -2290,6 +2290,25 @@ Placed in the notification area as every icon is (XP: 16 at the icons' places; 7
 `Dpi::tray_icon`). Bevel95's thresholds: 7's speaker at 0, 1/3, 2/3; 7's battery warning at 10% and cross
 at 5% (Windows 7's default levels), levels rounded to the nearest frame.
 
+## The arrow (2026-12-07)
+
+Over Bevel95's own windows (the bar, its menus and boxes, the desktop, every program's windows
+and menus) the plain arrow is the look's own, drawn as big as Windows draws its pointers
+(`winkit::pointer::arrow`); over other programs it stays Windows'. Nothing of Windows' pointer
+settings is changed.
+
+| Look | Arrow | Source |
+|---|---|---|
+| 95, 98 | the same pixels | the drag "move" pointer read off the Reference PCs (Dragging files) |
+| 2000 | its own, a row longer | the same |
+| XP's style | 2000's (XP's not measured) | assumed the same arrow; the 2000 look under it |
+| 7's style | Windows' own over the bar and the Start menu; 2000's over the windows in the 2000 look | today's Windows' arrow is 7's (aero_arrow.cur) |
+
+A person whose Windows pointer is not Windows' own arrow at its own size (another scheme, a
+colored or larger pointer: `HKCU\Control Panel\Cursors` `Arrow` other than aero_arrow.cur, or
+`CursorBaseSize` other than 32) keeps theirs everywhere. Not done: the look's other pointers
+(the hourglass, the sizing arrows, the hand), which stay Windows'.
+
 ## XP taskbar pointer states (2026-12-06, GitHub issue 25)
 
 The Windows host passes the tracked pointer and left-button state to the XP painter as well

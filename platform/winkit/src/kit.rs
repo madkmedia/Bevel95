@@ -583,7 +583,8 @@ impl<H: Hosted> Host<H> {
                         && windows_sys::Win32::Graphics::Gdi::ScreenToClient(self.hwnd, &mut p) != 0
                 };
                 let (x, y) = on_form(p.x, p.y);
-                if ok && crate::pointer::show_at(form.pointer(x, y), s.quarters()) {
+                // Elsewhere the look's own arrow.
+                if (ok && crate::pointer::show_at(form.pointer(x, y), s.quarters())) || crate::pointer::arrow(self.look.theme) {
                     return (Some(1), Vec::new());
                 }
                 return (None, Vec::new());
