@@ -32,6 +32,7 @@ pub mod drag;
 pub mod droplist;
 pub mod fb;
 pub mod file_kinds;
+pub mod file_props;
 pub mod find;
 pub mod flag;
 pub mod flyout;
