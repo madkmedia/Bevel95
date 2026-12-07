@@ -84,11 +84,12 @@ impl DiskBox {
     }
 
     /// Windows' own message box with the error picture, `text` and OK, titled `title` (the address
-    /// bar's message; an Undo that cannot be done: 98 "Error Renaming File").
+    /// bar's message; an Undo that cannot be done: 98 "Error Renaming File"). A line break in
+    /// `text` starts a new line (two: an empty line between), as in Windows' message boxes.
     pub fn message(era: Era, title: &str, text: &str, screen_w: i32, font: &crate::text::Font) -> DiskBox {
-        let (title, text) = (title.to_string(), text.to_string());
+        let title = title.to_string();
         let most = screen_w * 5 / 8 - TEXT_X - TEXT_RIGHT;
-        let lines: Vec<String> = dialog::wrap(font, &text, most).into_iter().map(|l| l.trim().to_string()).collect();
+        let lines: Vec<String> = text.split('\n').flat_map(|part| dialog::wrap(font, part, most)).map(|l| l.trim().to_string()).collect();
         let widest = lines.iter().map(|l| font.measure(l)).max().unwrap_or(0);
         let width = (TEXT_X + widest + TEXT_RIGHT).max(189);
         DiskBox { era, title, lines, picture: None, focus: Part::Ok, pressed: None, active: true, keys: era.always_shows_keys(), width, address: true }
@@ -288,5 +289,16 @@ mod tests {
             let wanted: String = text.chars().filter(|c| *c != ' ').collect();
             assert_eq!(shown.chars().filter(|c| *c != ' ').collect::<String>(), wanted, "nothing lost");
         }
+    }
+
+    /// A line break starts a new line, two leave an empty one (a Properties message's paragraphs);
+    /// before, they were drawn as boxes in the line.
+    #[test]
+    fn line_breaks_start_new_lines() {
+        let ms = crate::text::Font::parse(include_str!("../tests/fixtures/ms-sans-serif-11px.font")).unwrap();
+        let w = DiskBox::message(Era::Win98, "T", "One line.\n\nThis item:\n'Two.tst' cannot be found.", 800, &ms);
+        assert_eq!(w.lines, ["One line.", "", "This item:", "'Two.tst' cannot be found."]);
+        let plain = DiskBox::message(Era::Win98, "T", "No break here.", 800, &ms);
+        assert_eq!(plain.lines, ["No break here."]);
     }
 }
