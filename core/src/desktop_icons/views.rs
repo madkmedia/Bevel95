@@ -957,7 +957,10 @@ impl Desktop {
                 continue;
             }
             let selected = self.era == Era::Win2000;
-            let picture = if self.mode == ViewMode::Tiles {
+            let picture = if self.xp && self.host == Host::Desktop {
+                // XP's desktop: its own pictures, as it shows them (not the 2000 look's).
+                crate::xp_desktop::dragged_picture(self, i)
+            } else if self.mode == ViewMode::Tiles {
                 self.tile_picture(theme, i, selected)
             } else if self.mode.small() {
                 self.small_picture(theme, i, selected)

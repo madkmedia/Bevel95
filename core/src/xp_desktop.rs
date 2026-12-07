@@ -442,6 +442,18 @@ fn over_selected(s: u32, a: u32, bg: u32, hl: u32) -> u32 {
     (((p + hl + 1) >> 1) + (bg * (255 - a) + 127) / 255).min(255)
 }
 
+/// Icon `i`'s 32x32 picture as XP's desktop shows it selected, over nothing (the picture carried by
+/// a drag of files, `Desktop::drag_picture`): a pixel more than half opaque half picture, half
+/// 316AC5 (`over_selected` without what is under it), the others as they are.
+pub fn dragged_picture(d: &Desktop, i: usize) -> Option<Icon> {
+    let mut icon = picture(d, i, false)?;
+    for p in icon.pixels.iter_mut().filter(|p| **p >> 24 > 128) {
+        let half = |k: u32| ((((*p >> k) & 0xFF) + ((SELECTED >> k) & 0xFF) + 1) >> 1) << k;
+        *p = (*p & 0xFF00_0000) | half(16) | half(8) | half(0);
+    }
+    Some(icon)
+}
+
 /// Lays `icon` (straight alpha) with its corner at (x, y) of `out`, inside `clip`; `opacity` of
 /// 255 is the picture as it is (a cut or dragged one shows less).
 fn lay(out: &mut Framebuffer, icon: &Icon, x: i32, y: i32, clip: Rect, selected: bool, opacity: u32) {
@@ -733,6 +745,23 @@ mod tests {
             let bin = d.index_of(System::RecycleBin.id()).unwrap();
             let r = d.icon_rect(bin);
             assert_eq!((r.x, r.y), (w - 56, 2 + 81 * (h / 81 - 1)), "{w}x{h}");
+        }
+    }
+
+    /// A drag of My Computer on XP's desktop carries XP's own picture, selected (it carried the
+    /// 2000 look's).
+    #[test]
+    fn a_dragged_icon_carries_xps_own_picture() {
+        let font = tahoma();
+        let d = Desktop::new_xp(Rect::new(0, 0, 800, 570));
+        let i = d.index_of(System::MyComputer.id()).unwrap();
+        let (pic, x0, y0) = d.drag_picture(&crate::theme::WINXP_DIALOGS, &font, &[i], 0).unwrap();
+        let r = d.icon_rect(i);
+        let xp = dragged_picture(&d, i).unwrap();
+        assert_ne!(xp.pixels, picture(&d, i, false).unwrap().pixels, "selected: tinted");
+        for (k, &p) in xp.pixels.iter().enumerate().filter(|(_, p)| **p >> 24 >= 0x80) {
+            let got = pic.get(r.x + k as i32 % 32 - x0, r.y + k as i32 / 32 - y0);
+            assert_eq!(got & 0xFF_FFFF, p & 0xFF_FFFF, "pixel {k}");
         }
     }
 
