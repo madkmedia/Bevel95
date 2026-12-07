@@ -857,7 +857,10 @@ impl Properties {
             // program's windows are grouped, the battery's percentage is not drawn and there is no
             // desktop of Bevel95's; the classic programs only and small Start menu icons are the classic Start
             // menus' (XP's and 7's ignore them). (2000's Favorites and Log Off rows are a list's
-            // rows, left as they are.)
+            // rows, left as they are.) PROVISIONAL since XP's own Quick Launch (decisions.md, "Quick
+            // Launch", XP): its box stays greyed under XP until the golden picture
+            // winxp-controls-settings-2 may be redrawn with it live (Toolbars > Quick Launch switches
+            // XP's band meanwhile).
             Part::Check(Check::QuickLaunch) => !self.xp() && !self.seven(),
             Part::Check(Check::Group | Check::BatteryPercent | Check::Desktop) => !self.seven(),
             // (Under XP the desktop's Properties opens XP's Display Properties since 2026-12-02, or

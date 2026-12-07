@@ -107,5 +107,6 @@ pub mod xp_desktop;
 pub mod xp_icons;
 pub mod xp_kinds;
 pub mod xp_notify;
+pub mod xp_quick;
 pub mod xp_start;
 pub mod xp4;

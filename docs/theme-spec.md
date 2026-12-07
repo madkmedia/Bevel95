@@ -2309,6 +2309,45 @@ edge: from 9 left of the area's dark line (698 with the line at 707; 680 with it
 area keeps the width it has without the arrow (93 with one icon, 111 with two) and the icons their places
 (11 right of the dark line, 18 apart). Exact (`xp_tray_arrow_matches_the_owners_pc`).
 
+## Quick Launch on XP's bar (measured 2026-12-06 on the XP Reference PC's captures `xp-quick-launch/*`)
+
+XP Professional SP3, Luna blue, 800x600, the bar locked (as XP ships) at y 570..599. Bevel95 draws
+the locked form only (it has no Lock the Taskbar command). All exact against the captures
+(`core/tests/xp_pc.rs`, `xp_quick_launch_matches_the_reference_pc`: the band, the Start button and
+the task buttons in six captures, 0 pixels differing outside the task buttons' letters and icons,
+the notification area and the pointer; the "»" in three).
+- **Off** (XP's default): the first task button at x 106 (`ql-off-locked-0tasks`).
+- **Buttons**: the first at x 106 (8 after Bevel95's 98-wide Start button), 23 wide, touching
+  (106, 129, 152, ...), the visible box y 3..27 of the bar (25 rows); the icon 16x16 at the button's
+  x + 3, bar row 7 (`ql-on-locked-0tasks`: x 109 and 132, y 577..592).
+- **Task buttons** 6 after the last button (two icons: the last ends at 151, the first task button at
+  158; `ql-on-locked-1task`, `-3tasks`). Locked, there is no grip and no band of its own between Start
+  and the first button: a right-click at x 102 opens the taskbar's menu (`ql-band-menu-locked-at-x102`).
+- **Under the pointer, held**: `[TaskBar::Toolbar.Button]` TaskBandButtonNoEdge.bmp (13x168, 6 states of
+  28: normal, hot, pressed, disabled, checked, hot and checked; SizingMargins 8, 3, 18, 8; magenta
+  see-through) laid over the bar's whole height at the button's columns (its own see-through rows leave
+  the box at rows 3..27); the normal state draws nothing. Held, the icon moves 1 column right, not down
+  (`ql-pressed-showdesktop`: 133, 577).
+- **XP's icons**: Internet Explorer (iexplore.exe 32528) and Show Desktop (explorer.exe 103) as XP drew
+  them: XP lays a premultiplied colour with `(d * (255 - a) + 127) / 255` of what is under it, and its
+  colours are a level off the icon files' even where opaque, so the colour is cut from
+  `ql-on-locked-0tasks` (the capture less the band's share, `a` the file's alpha); the same colour laid
+  over the hot and pressed buttons equals `ql-hot-*-pointer-at-corner` and `ql-pressed-showdesktop`.
+- **"»"** when not every icon fits (`[TaskBar::Rebar.Chevron]`; measured on the unlocked bar, no chevron
+  was seen locked: `ql-many-icons-unlocked-chevron`, `ql-many-chevron-hot`, `-menu-open`): a box 17x25
+  at bar rows 3..27, 4 columns after the last whole button, the task band 2 after it; its background the
+  same TaskBandButtonNoEdge states (hot, pressed while its list is open); the glyph TaskbarChevron.bmp
+  (8x72, 6 states of 12; magenta see-through; VAlign Top) 4 columns in, its "»" at bar rows 7..11,
+  7BB6E8, white under the pointer. Its list opens at the press, above the "»" with its left edge at the
+  "»"'s, and holds only the icons left out.
+- **Tooltips** (`ql-tooltip-ie`, `-showdesktop`; the pointer at 117,586 and 139,586): over the bar, the
+  left edge at the pointer's x, the bottom row 15 below the bar's top (585); a two-line tooltip grows
+  upward (Internet Explorer's: x 117..423, y 556..585). XP's drop shadow below and right of it (rows
+  586..589) is not drawn.
+- **Not drawn by Bevel95** (captured): the unlocked bar (34 rows from y 566, TaskbarSizingBarBottom; the
+  grip TaskbarGripper.bmp 6x16 at x 106..111, y 576..595; the first button at 116), Show Title, Show Text,
+  Large Icons (the bar 46 rows), two rows, dragging an icon (a black insertion mark).
+
 ## Windows 7's box of hidden icons: the Customize line (2026-12-04, GitHub issue 13)
 
 On `win7-truecolor-tray-arrow-open` (100%, two icons; the box 99x91 at 825, 637): under the cells 7 white

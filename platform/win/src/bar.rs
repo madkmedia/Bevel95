@@ -643,16 +643,22 @@ impl App {
         }
     }
 
-    /// Whether Quick Launch shows now (settings.txt, else the look's default).
+    /// Whose Quick Launch band the bar shows: XP's own under the XP style, else the look's.
+    pub fn band_look(&self) -> bevel_core::quick_launch::BandLook {
+        use bevel_core::quick_launch::BandLook;
+        if self.bar_style == theme::BarStyle::Xp { BandLook::Xp } else { BandLook::Classic(self.era) }
+    }
+
+    /// Whether Quick Launch shows now (settings.txt, else the look's default: XP's off, as XP
+    /// shipped). Never under the 7 style, whose pinned programs are Quick Launch's shortcuts.
     pub fn quick_launch_on(&self) -> bool {
-        // Not shown under Windows XP's bar style (XP shipped with it hidden; brief 112).
-        !self.xp() && self.ql.on(self.era)
+        self.bar_style != theme::BarStyle::Seven && self.ql.on(self.band_look())
     }
 
     /// Quick Launch as settings.txt (or the look's default) has it, shown or not (Bevel95
     /// Settings' box; brief 112).
     pub fn quick_launch_setting(&self) -> bool {
-        self.ql.on(self.era)
+        self.ql.on(self.band_look())
     }
 
     /// The top edge of the bar, in screen pixels.
@@ -2024,9 +2030,14 @@ fn quick_at(x: i32, y: i32) -> Option<usize> {
 }
 
 /// Whether a point in the bar window is on the Quick Launch band's own part (its lines, grips and
-/// gaps), not on one of its icons: the band's menu opens there.
+/// gaps), not on one of its icons: the band's menu opens there. Never on XP's band: it is locked
+/// as XP shipped, and a right-click beside its buttons opens the taskbar's own menu
+/// (`ql-band-menu-locked-at-x102`).
 fn on_band(x: i32, y: i32) -> bool {
     with_app(|app| {
+        if app.bar_style == theme::BarStyle::Xp {
+            return None;
+        }
         let band = app.layout.as_ref()?.quick.as_ref()?;
         let (x, y) = (app.bar_scale().old(x), app.bar_scale().old(y));
         Some(band.rect.contains(x, y) && band.button_at(x, y).is_none())
@@ -2192,7 +2203,7 @@ pub fn quick_item_command(target: &quick_launch::Target, entry: bevel_core::quic
         // (quick-launch.txt), No does nothing. Switching Quick Launch off and on brings it back.
         (IconEntry::Delete, quick_launch::Target::Builtin(b)) => {
             let b = *b;
-            let Some(name) = with_app(|app| b.tooltip(app.era).lines().next().unwrap_or_default().to_string()) else {
+            let Some(name) = with_app(|app| app.band_look().tooltip(b).lines().next().unwrap_or_default().to_string()) else {
                 return;
             };
             let question = bevel_core::delete_confirm::Question::RemoveFromBand(name);
@@ -2350,7 +2361,7 @@ fn show_tip(bar: HWND) {
         Hover::Tray(POWER_KEY) => with_app(|app| bevel_core::status::power_tooltip(app.era, &app.power)),
         Hover::Tray(key) => tray::tooltip_of(key),
         Hover::Clock => Some(long_date(with_app(|app| app.clock_offset).unwrap_or(0))),
-        Hover::Quick(i) => with_app(|app| app.ql.tooltip(app.era, i)).flatten(),
+        Hover::Quick(i) => with_app(|app| app.ql.tooltip(app.band_look(), i)).flatten(),
     };
     let Some(text) = text.filter(|t| !t.is_empty()) else {
         return;
@@ -3669,8 +3680,9 @@ fn paint_bar(bar: HWND) {
             row: app.task_row,
             scroll_pressed: app.scroll_pressed,
             quick_launch: if app.quick_launch_on() {
-                app.ql.refresh(app.era);
-                Some(app.ql.band(app.era, app.menus.first().is_some_and(popup::Popup::is_quick_list)))
+                let look = app.band_look();
+                app.ql.refresh(look);
+                Some(app.ql.band(look, app.menus.first().is_some_and(popup::Popup::is_quick_list)))
             } else {
                 None
             },
@@ -3679,8 +3691,8 @@ fn paint_bar(bar: HWND) {
         // Windows 7's slots (brief 114): Quick Launch's shortcuts pinned, a running program in its
         // pinned place (its program file the shortcut's target), 32×32 pictures, the short date.
         if app.bar_style == theme::BarStyle::Seven {
-            let era = app.era;
-            app.ql.refresh(era);
+            let look = app.band_look();
+            app.ql.refresh(look);
             let links: Vec<String> = app.ql.shortcuts.iter().map(|s| s.path.display().to_string()).collect();
             let programs: Vec<String> = app.groups.iter().map(|g| g.key.clone()).collect();
             // Only lookups here: the files are read on the store's own thread, which repaints the
@@ -3772,8 +3784,8 @@ fn paint_bar(bar: HWND) {
         }
         // The band as it was laid out: the pictures wanted, 98's scroll position kept within it,
         // 2000's band grown by icons arriving (`quick_launch::State::shown`).
-        let era = app.era;
-        app.ql.shown(era, layout.quick.as_ref());
+        let look = app.band_look();
+        app.ql.shown(look, layout.quick.as_ref());
         app.layout = Some(layout);
         (rects, well, moved.then_some(app.placed))
     });
@@ -3808,8 +3820,8 @@ pub fn ask_start_pictures_now() {
         if !app.bar_style.is_later() {
             return None;
         }
-        let era = app.era;
-        app.ql.refresh(era);
+        let look = app.band_look();
+        app.ql.refresh(look);
         Some(app.ql.shortcuts.iter().map(|s| s.path.display().to_string()).collect::<Vec<_>>())
     })
     .flatten();
@@ -3896,6 +3908,17 @@ fn final_pictures(app: &App, state: &mut Bar, width_1x: i32) -> Vec<(Rect, Icon)
         };
         let picture = match which {
             LiveIcon::Pinned(k) => app.ql.shortcuts.get(k).and_then(|s| file(s.path.display().to_string())),
+            // XP's Quick Launch: a built-in icon's XP picture at the final size above size 1
+            // (`xp_icons`' rule; at size 1 the band's own, as XP drew it), the person's shortcut's
+            // own from the store, as a task button's program file.
+            LiveIcon::Quick(i) => match app.ql.items.get(i) {
+                Some(bevel_core::quick_launch::Item::Builtin(b)) if side > 16 => {
+                    Some(bevel_core::xp_icons::icon(bevel_core::quick_launch::xp_picture(*b), side))
+                }
+                Some(bevel_core::quick_launch::Item::Builtin(_)) => None,
+                Some(bevel_core::quick_launch::Item::Shortcut(k)) => app.ql.shortcuts.get(*k).and_then(|s| file(s.path.display().to_string())),
+                None => None,
+            },
             LiveIcon::Task(t) if app.groups.get(t).is_some_and(|g| app.group_is_classic(g)) => {
                 app.groups.get(t).and_then(|g| app.group_style_picture(g, side))
             }

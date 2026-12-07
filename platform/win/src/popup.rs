@@ -249,8 +249,8 @@ pub fn open_quick_list(bar: HWND, all: bool) {
         }
         // Where the list opens: above the "»" (or, for the leak check without one, the band's end).
         let at = app.on_screen(band.chevron.unwrap_or(Rect::new(band.end_line, band.rect.y, 1, band.rect.h)));
-        let pictures = app.ql.band(app.era, false).icons;
-        let name = |i: usize| app.ql.tooltip(app.era, i).map(|t| t.lines().next().unwrap_or_default().to_string()).unwrap_or_default();
+        let pictures = app.ql.band(app.band_look(), false).icons;
+        let name = |i: usize| app.ql.tooltip(app.band_look(), i).map(|t| t.lines().next().unwrap_or_default().to_string()).unwrap_or_default();
         // One list of (name, picture, target): a row whose icon has no target any more (the folder
         // shrank before the next paint) is left out whole, so no row can stand for another icon.
         let rows: Vec<(String, Option<Icon>, _)> =
@@ -461,11 +461,11 @@ pub fn open_start(bar: HWND, by_keyboard: bool) {
 fn xp_start_menu(room: i32) -> (Kind, Menu) {
     use bevel_core::xp_start;
     let era = Era::Win2000;
-    // Quick Launch's folder as last read, whatever its band shows (under XP it never paints, and
-    // only its paint took the readings in: the review of brief 112, finding 2).
+    // Quick Launch's folder as last read, whatever its band shows (its band is off as XP shipped,
+    // and only its paint took the readings in: the review of brief 112, finding 2).
     let pinned: Vec<(String, String)> = with_app(|app| {
-        let era = app.era;
-        app.ql.refresh(era);
+        let look = app.band_look();
+        app.ql.refresh(look);
         app.ql.shortcuts.iter().map(|s| (bevel_core::quick_launch::shortcut_tooltip(&s.name).to_string(), s.path.display().to_string())).collect()
     })
     .unwrap_or_default();
@@ -763,7 +763,7 @@ fn submenu_of(level: usize, index: usize) -> Option<(Kind, Menu, MenuStyle)> {
                 Want::Ready(Kind::BarOwn(own), bar_menu::own_menu_in(own, app.bar_style), MenuStyle::Popup)
             }
             Kind::BarMenu(clock, newer) if bar_menu::entry_for(app.era, *clock, *newer, index) == Some(BarEntry::Toolbars) => {
-                Want::Ready(Kind::Toolbars, bar_menu::toolbars_menu_in(app.quick_launch_on(), app.xp()), MenuStyle::Popup)
+                Want::Ready(Kind::Toolbars, bar_menu::toolbars_menu_in(app.quick_launch_on(), app.bar_style), MenuStyle::Popup)
             }
             Kind::Band if bevel_core::quick_launch::band_entry(app.era, index) == Some(bevel_core::quick_launch::BandEntry::Toolbars) => {
                 Want::Ready(Kind::Toolbars, bar_menu::toolbars_menu(app.quick_launch_on()), MenuStyle::Popup)

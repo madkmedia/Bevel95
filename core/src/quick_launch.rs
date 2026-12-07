@@ -96,6 +96,88 @@ pub fn on_by_default(era: Era) -> bool {
     era != Era::Win95
 }
 
+/// Whose band it is: a classic look's (Windows 95, 98, 2000), or Windows XP's bar style's
+/// (decisions.md, "Quick Launch", XP). What the band shares in every look (the folder, the
+/// person's shortcuts, what a click starts, the menus' commands, the setting) takes this; what XP
+/// drew its own way (the band's measures and pictures, its built-in icons) asks it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BandLook {
+    Classic(Era),
+    Xp,
+}
+
+impl BandLook {
+    /// The classic look whose rules the band follows where XP shares them (XP's bar runs over the
+    /// 2000 look: `theme::bar_theme`).
+    pub fn era(self) -> Era {
+        match self {
+            BandLook::Classic(era) => era,
+            BandLook::Xp => Era::Win2000,
+        }
+    }
+
+    /// Whether Quick Launch shows while settings.txt does not say: the classic looks as
+    /// `on_by_default`; Windows XP shipped with it hidden (switched on from the taskbar's menu,
+    /// Toolbars > Quick Launch), so off.
+    pub fn on_by_default(self) -> bool {
+        match self {
+            BandLook::Classic(era) => on_by_default(era),
+            BandLook::Xp => false,
+        }
+    }
+
+    /// The built-in icons, left to right (`builtins` for a classic look, `xp_builtins` for XP).
+    pub fn builtins(self) -> &'static [Builtin] {
+        match self {
+            BandLook::Classic(era) => builtins(era),
+            BandLook::Xp => xp_builtins(),
+        }
+    }
+
+    /// `builtin`'s 16-pixel picture in this look (`None` where that Windows had none).
+    pub fn picture(self, builtin: Builtin) -> Option<Icon> {
+        match self {
+            BandLook::Classic(era) => picture(era, builtin),
+            BandLook::Xp => Some(crate::xp_icons::icon(xp_picture(builtin), 16)),
+        }
+    }
+
+    /// `builtin`'s tooltip in this look.
+    pub fn tooltip(self, builtin: Builtin) -> &'static str {
+        match self {
+            BandLook::Classic(era) => builtin.tooltip(era),
+            BandLook::Xp => xp_tooltip(builtin),
+        }
+    }
+}
+
+/// Windows XP's built-in icons, left to right (the XP Reference PC's SP3 band: Launch Internet
+/// Explorer Browser, Show Desktop; `xp-quick-launch/ql-on-locked-0tasks`), then Bevel95's own
+/// Windows Explorer as in every look.
+pub fn xp_builtins() -> &'static [Builtin] {
+    use Builtin::*;
+    &[InternetExplorer, ShowDesktop, WindowsExplorer]
+}
+
+/// XP's own picture of `builtin` (from the XP Reference PC's files): Internet Explorer
+/// iexplore.exe 32528, Outlook Express msimn.exe 2, Show Desktop explorer.exe 103 (its Show
+/// Desktop.scf names explorer.exe,3), Windows Explorer explorer.exe 101.
+pub fn xp_picture(builtin: Builtin) -> crate::xp_icons::XpIcon {
+    use crate::xp_icons::XpIcon;
+    match builtin {
+        Builtin::InternetExplorer => XpIcon::InternetExplorer,
+        Builtin::OutlookExpress => XpIcon::OutlookExpress,
+        Builtin::ShowDesktop => XpIcon::ShowDesktop,
+        Builtin::WindowsExplorer => XpIcon::WindowsExplorer,
+    }
+}
+
+/// XP's tooltips (`xp-quick-launch/ql-tooltip-ie`, `-showdesktop`): the 2000 words, Internet
+/// Explorer's with its second line; Windows Explorer's is Bevel95's own.
+pub fn xp_tooltip(builtin: Builtin) -> &'static str {
+    builtin.tooltip(Era::Win2000)
+}
+
 /// One icon on the band.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Item {
@@ -109,7 +191,12 @@ pub enum Item {
 /// `shortcuts` (already in their order). Every one of them: icons the band has no room for are
 /// reached by 98's arrows or through 2000's "»" list (brief 70; before, at most 10 showed).
 pub fn items(era: Era, removed: &[Builtin], available: impl Fn(Builtin) -> bool, shortcuts: usize) -> Vec<Item> {
-    builtins(era)
+    items_in(BandLook::Classic(era), removed, available, shortcuts)
+}
+
+/// `items` for a band of `look` (XP's own built-in icons under its bar style).
+pub fn items_in(look: BandLook, removed: &[Builtin], available: impl Fn(Builtin) -> bool, shortcuts: usize) -> Vec<Item> {
+    look.builtins()
         .iter()
         .copied()
         .filter(|b| !removed.contains(b) && available(*b))
@@ -1227,6 +1314,24 @@ mod tests {
         assert_eq!(release(Some(held), None::<&str>), Release { give_back: true, start: None });
         // No icon held: the release is not the band's.
         assert_eq!(release(None, Some("a.lnk")), Release { give_back: false, start: None });
+    }
+
+    /// XP's band: off unless settings.txt says, XP's own icons (Internet Explorer, Show Desktop, then
+    /// Bevel95's Windows Explorer) with XP's pictures, Internet Explorer's tooltip in two lines.
+    #[test]
+    fn xp_has_its_own_band() {
+        use Builtin::*;
+        assert!(!BandLook::Xp.on_by_default());
+        assert!(BandLook::Classic(Era::Win98).on_by_default());
+        assert_eq!(items_in(BandLook::Xp, &[], |_| true, 1), [Item::Builtin(InternetExplorer), Item::Builtin(ShowDesktop), Item::Builtin(WindowsExplorer), Item::Shortcut(0)]);
+        assert_eq!(items_in(BandLook::Xp, &[ShowDesktop], |_| true, 0), [Item::Builtin(InternetExplorer), Item::Builtin(WindowsExplorer)]);
+        assert_eq!(BandLook::Xp.tooltip(InternetExplorer).lines().count(), 2);
+        for b in Builtin::ALL {
+            let p = BandLook::Xp.picture(b).unwrap();
+            assert_eq!((p.width, p.height), (16, 16));
+            assert_ne!(Some(p), picture(Era::Win2000, b), "{b:?}: XP's own picture, not 2000's");
+        }
+        assert_eq!(BandLook::Xp.era(), Era::Win2000);
     }
 
     #[test]

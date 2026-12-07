@@ -261,6 +261,113 @@ fn xp_tray_arrow_matches_the_owners_pc() {
     assert!(wrong.is_empty(), "\n{}\n", wrong.join("\n"));
 }
 
+/// A capture of XP's Quick Launch (`private/reference/refs/vm/xp-quick-launch/<name>.png`).
+fn ql_capture(name: &str) -> Framebuffer {
+    read_png(&private().join("reference").join("refs").join("vm").join("xp-quick-launch").join(format!("{name}.png")))
+}
+
+/// XP's own band of the XP Reference PC: Internet Explorer and Show Desktop, with XP's pictures.
+fn reference_band(hot: Option<usize>, pressed: Option<usize>) -> bevel_core::quick_launch::Band {
+    use bevel_core::quick_launch::{BandLook, Builtin};
+    let icons = [Builtin::InternetExplorer, Builtin::ShowDesktop].into_iter().map(|b| BandLook::Xp.picture(b)).collect();
+    bevel_core::quick_launch::Band { icons, hot, pressed, ..Default::default() }
+}
+
+/// Quick Launch on XP's bar against the XP Reference PC (`xp-quick-launch`): the locked band of two
+/// icons with no, one and three windows, an icon under the pointer and one held down. Counted by
+/// part outside the task buttons' letters and icons, the notification area (its icons and clock
+/// differ between the captures) and the pointer: the Start button, the band (its buttons and
+/// XP's own icons, not masked), the task buttons and the bar between them.
+#[test]
+#[ignore = "reads the private Windows XP captures (BEVEL95_PRIVATE or private/)"]
+fn xp_quick_launch_matches_the_reference_pc() {
+    let n = TaskState::Normal;
+    let a = TaskState::Active;
+    let none = |_: i32, _: i32| false;
+    // The pointer, left at the button's bottom right corner: its picture and shadow.
+    let at_ie = |x: i32, y: i32| (125..137).contains(&x) && y >= 25;
+    let at_desktop = |x: i32, y: i32| (148..160).contains(&x) && y >= 25;
+    type Scene<'a> = (&'a str, Vec<(TaskState, bool)>, Option<usize>, Option<usize>, &'a dyn Fn(i32, i32) -> bool);
+    let scenes: Vec<Scene> = vec![
+        ("ql-on-locked-0tasks", vec![], None, None, &none),
+        ("ql-on-locked-1task", vec![(a, false)], None, None, &none),
+        ("ql-on-locked-3tasks", vec![(n, false), (n, false), (a, false)], None, None, &none),
+        ("ql-hot-ie-pointer-at-corner", vec![(n, false), (n, false), (a, false)], Some(0), None, &at_ie),
+        ("ql-hot-showdesktop-pointer-at-corner", vec![(n, false), (n, false), (a, false)], Some(1), None, &at_desktop),
+        ("ql-pressed-showdesktop", vec![(n, false), (n, false), (a, false)], Some(1), Some(1), &at_desktop),
+    ];
+    let mut wrong = Vec::new();
+    for (name, tasks, hot, pressed, mask) in scenes {
+        let shot = ql_capture(name);
+        let bar = Bar { quick_launch: Some(reference_band(hot, pressed)), ..owners_bar(&tasks, None, false, false) };
+        // The notification area is not this job's: masked whole (its icons and clock differ).
+        let well = fonts_and(|fonts| bevel_core::paint::bar_layout(&bevel_core::theme::WINXP, fonts, 800, &bar).well.x);
+        let rows = compare_bar(&shot, &bar, &|x, y| mask(x, y) || x >= well - 9);
+        for (part, (_, ne, _)) in &rows {
+            if *ne > 0 && part != "tray" {
+                wrong.push(format!("{name} {part}: {ne} differ"));
+            }
+        }
+        print_counts(name, &rows);
+    }
+    // The "»" (seen only on the unlocked bar, whose rows from 570 are the locked bar's): its box
+    // x 189..205 over the bar's rows, normal, under the pointer (the pointer's rows masked: its
+    // tip rests on the box's corner) and held with the list open.
+    for (name, hot, open) in [("ql-many-icons-unlocked-chevron", false, false), ("ql-many-chevron-hot", true, false), ("ql-many-chevron-menu-open", false, true)] {
+        let shot = ql_capture(name);
+        let mut fb = Framebuffer::new(800, 30, 0xFF00_0000);
+        fonts_and(|fonts| bevel_core::paint::paint_bar(&mut fb, &bevel_core::theme::WINXP, fonts, &owners_bar(&[], None, false, false)));
+        let chevron = Rect::new(189, 3, 17, 25);
+        let layout = bevel_core::quick_launch::Layout {
+            rect: Rect::new(98, 0, 110, 30),
+            line: 98,
+            grip: 98,
+            buttons: Vec::new(),
+            view: (106, 206),
+            left: None,
+            right: None,
+            chevron: Some(chevron),
+            hidden: Vec::new(),
+            scroll: 0,
+            max_scroll: 0,
+            width: 110,
+            min_width: 110,
+            max_width: 110,
+            end_line: 208,
+            end_grip: 208,
+            tasks_right: 700,
+            tray_line: None,
+        };
+        let q = bevel_core::quick_launch::Band {
+            hot_control: hot.then_some(bevel_core::quick_launch::Control::Chevron),
+            list_open: open,
+            ..Default::default()
+        };
+        bevel_core::xp_quick::paint(&mut fb, &layout, &q, |_| false);
+        let (mut equal, mut differ) = (0, 0);
+        for y in 0..30 {
+            for x in 189..206 {
+                // (the pointer's tip on the hot box's corner; with the list open, the XP menu's drop
+                // shadow over the bar's top rows from 4 right of the menu's left edge: Bevel95's bar
+                // menus are drawn without it)
+                if hot && y >= 22 && x >= 203 || open && y < 5 && x >= 193 {
+                    continue;
+                }
+                if rgb(fb.get(x, y)) == rgb(shot.get(x, TOP + y)) {
+                    equal += 1;
+                } else {
+                    differ += 1;
+                }
+            }
+        }
+        println!("{name}: the chevron {equal} equal, {differ} differ");
+        if differ > 0 {
+            wrong.push(format!("{name} chevron: {differ} differ"));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}\n", wrong.join("\n"));
+}
+
 const MENU_TOP: i32 = 92;
 
 /// The Start menu against the owner's start-open (a fresh account: two pinned programs, five used
@@ -681,6 +788,57 @@ fn cut_xp_tray_chevron() {
     let open = luna("TRAYCHEVRONHORIZONTALOPEN", None);
     assert_eq!((closed.width, closed.height, open.width, open.height), (19, 60, 19, 60));
     write_rgba("tray-chevron", &Framebuffer { width: 19, height: 120, pixels: [closed.pixels, open.pixels].concat() });
+}
+
+/// Writes XP's Quick Launch parts into art/assets/xp from the XP Reference PC: Luna's
+/// TaskBar::Toolbar.Button (TaskBandButtonNoEdge, 13x168, 6 states of 28: normal, under the
+/// pointer, pressed, disabled, checked, checked under the pointer; magenta see-through) and the
+/// "»" glyph of TaskBar::Rebar.Chevron (TaskbarChevron, 8x72, 6 states of 12; magenta
+/// see-through); and Show Desktop's picture, explorer.exe's icon 103 (XP's Show Desktop.scf names
+/// explorer.exe,3), its 32-bit 16, 32 and 48 into art/assets/xp4/icons. Run on request:
+/// `cargo test -p bevel-core --test xp_pc -- --ignored cut_xp_quick_launch`.
+#[test]
+#[ignore = "writes art/assets/xp from the XP Reference PC; run on request"]
+fn cut_xp_quick_launch() {
+    const MAGENTA: Option<u32> = Some(0xFF00FF);
+    let button = luna("TASKBANDBUTTONNOEDGE", MAGENTA);
+    assert_eq!((button.width, button.height), (13, 168));
+    write_rgba("quick-button", &button);
+    let glyph = luna("TASKBARCHEVRON", MAGENTA);
+    assert_eq!((glyph.width, glyph.height), (8, 72));
+    write_rgba("quick-chevron", &glyph);
+    // Internet Explorer and Show Desktop as XP drew them on the band (`ql-on-locked-0tasks`: x 109
+    // and 132, bar rows 7..22): XP lays a picture's premultiplied colour over what is under it with
+    // `(d * (255 - a) + 127) / 255` (`xp_start::over_fill`), and its premultiplied colours are a
+    // level off the icon files' even where they are opaque, so the colour is taken out of the
+    // capture: the capture less the band's share, `a` the icon file's own alpha. Stored as that
+    // premultiplied colour with the file's alpha, 16x32 (Internet Explorer, then Show Desktop).
+    let shot = ql_capture("ql-on-locked-0tasks");
+    let mut band = Framebuffer::new(800, 30, 0xFF00_0000);
+    fonts_and(|fonts| bevel_core::paint::paint_bar(&mut band, &bevel_core::theme::WINXP, fonts, &owners_bar(&[], None, false, false)));
+    let share = |c: u32, a: u32| (c * (255 - a) + 127) / 255;
+    let mut cut = Vec::new();
+    for (file, x0) in [(private().join("probes").join("xp-icons").join("iexplore.exe").join("32528-16-32bit.png"), 109), (private().join("probes").join("xp-icons").join("explorer.exe").join("103-16-32bit.png"), 132)] {
+        let native = read_png(&file);
+        for y in 0..16 {
+            for x in 0..16 {
+                let a = native.get(x, y) >> 24;
+                let (p, d) = (shot.get(x0 + x, TOP + 7 + y), band.get(x0 + x, 7 + y));
+                let c = |s: u32| ((p >> s) & 255).saturating_sub(share((d >> s) & 255, a));
+                cut.push(if a == 0 { 0 } else { (a << 24) | (c(16) << 16) | (c(8) << 8) | c(0) });
+            }
+        }
+    }
+    write_rgba("quick-icons", &Framebuffer { width: 16, height: 32, pixels: cut });
+    let icons = private().join("probes").join("xp-icons").join("explorer.exe");
+    let to = art_dir().join("..").join("xp4").join("icons");
+    for n in [16, 32, 48] {
+        let icon = read_png(&icons.join(format!("103-{n}-32bit.png")));
+        assert_eq!((icon.width, icon.height), (n, n));
+        let bytes: Vec<u8> = icon.pixels.iter().flat_map(|&p| [(p >> 16) as u8, (p >> 8) as u8, p as u8, (p >> 24) as u8]).collect();
+        std::fs::write(to.join(format!("show-desktop-{n}.rgba")), bytes).unwrap();
+        println!("wrote xp4/icons/show-desktop-{n}.rgba");
+    }
 }
 
 /// Writes Windows XP's pictures into art/assets/xp from the owner's own Windows XP (brief 117):

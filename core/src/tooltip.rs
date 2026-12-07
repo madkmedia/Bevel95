@@ -58,6 +58,15 @@ pub fn place_quick_launch(era: Era, pointer: (i32, i32), w: i32, h: i32, tool: R
     (x.min(screen.right() - margin - w).max(screen.x), y.max(screen.y))
 }
 
+/// Where a Quick Launch icon's tooltip `w`×`h` goes on XP's bar (the XP Reference PC,
+/// `xp-quick-launch/ql-tooltip-ie` and `-showdesktop`, the bar at 570): over the bar, its left edge
+/// at the pointer's x, its bottom row 15 below the bar's top (585; XP's drop shadow below it to 589
+/// is not drawn); a two-line tooltip grows upward. Then kept `margin` inside the screen's right edge.
+pub fn place_quick_launch_xp(pointer: (i32, i32), w: i32, h: i32, bar_top: i32, screen: Rect, margin: i32, unit: Scale) -> (i32, i32) {
+    let (x, y) = (pointer.0, bar_top + unit.at(16) - h);
+    (x.min(screen.right() - margin - w).max(screen.x), y.max(screen.y))
+}
+
 /// Paints a tooltip for `text` filling the framebuffer (made `size` big).
 pub fn paint(fb: &mut Framebuffer, theme: &Theme, font: &Font, text: &str) {
     let c = &theme.colors;
@@ -98,6 +107,10 @@ mod tests {
         assert_eq!(place_quick_launch(Era::Win98, (126, 586), 76, 17, button, 572, screen, 1, Scale::ONE), (126, 559));
         assert_eq!(place_quick_launch(Era::Win2000, (82, 586), 74, 17, button, 572, screen, 1, Scale::ONE), (81, 572));
         assert_eq!(place_quick_launch(Era::Win2000, (105, 586), 302, 30, button, 572, screen, 1, Scale::ONE), (104, 559));
+        // XP's (the bar at 570): Show Desktop's 79×17 for the pointer at 139: x 139..217, y
+        // 569..585; Internet Explorer's two lines 307×30 at 117: x 117..423, y 556..585.
+        assert_eq!(place_quick_launch_xp((139, 586), 79, 17, 570, screen, 1, Scale::ONE), (139, 569));
+        assert_eq!(place_quick_launch_xp((117, 586), 307, 30, 570, screen, 1, Scale::ONE), (117, 556));
     }
 
     #[test]

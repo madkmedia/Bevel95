@@ -43,6 +43,18 @@ pub(crate) const ENTRIES: &[Entry] = &[
     // TrayNotifyHorizOpen::Button, each 3 states of 20 (normal, under the pointer, pressed; TrueSize,
     // alpha); `cut_xp_tray_chevron`.
     xp("xp/tray-chevron", include_bytes!("../assets/xp/tray-chevron.rgba")),
+    // Quick Launch on XP's bar (`core::xp_quick`; `cut_xp_quick_launch`). 13x168:
+    // TaskBar::Toolbar.Button (TaskBandButtonNoEdge), 6 states of 28 (normal, under the pointer,
+    // pressed, disabled, checked, checked under the pointer; margins 8, 3, 18, 8; magenta
+    // see-through). 8x72: TaskBar::Rebar.Chevron's glyph (TaskbarChevron), 6 states of 12 (magenta
+    // see-through).
+    xp("xp/quick-button", include_bytes!("../assets/xp/quick-button.rgba")),
+    xp("xp/quick-chevron", include_bytes!("../assets/xp/quick-chevron.rgba")),
+    // 16x32: Internet Explorer, then Show Desktop, as XP drew them on the band (cut from the XP
+    // Reference PC's capture `xp-quick-launch/ql-on-locked-0tasks`): each pixel XP's PREMULTIPLIED
+    // colour (the capture less the band's share) with the icon file's own alpha (iexplore.exe
+    // 32528, explorer.exe 103), laid by `(d * (255 - a) + 127) / 255` (`core::xp_quick`).
+    xp("xp/quick-icons", include_bytes!("../assets/xp/quick-icons.rgba")),
     // The Start menu. 120x63: StartPanel.UserPane (margins 59, 60, 62, 0; magenta see-through: the
     // rounded corners).
     xp("xp/menu-band", include_bytes!("../assets/xp/menu-band.rgba")),
@@ -378,6 +390,11 @@ pub(crate) const ENTRIES: &[Entry] = &[
     xp("xp4/icon/windows-explorer-16", include_bytes!("../assets/xp4/icons/windows-explorer-16.rgba")),
     xp("xp4/icon/windows-explorer-32", include_bytes!("../assets/xp4/icons/windows-explorer-32.rgba")),
     xp("xp4/icon/windows-explorer-48", include_bytes!("../assets/xp4/icons/windows-explorer-48.rgba")),
+    // Show Desktop on XP's Quick Launch: explorer.exe's icon 103 (XP's Show Desktop.scf names
+    // explorer.exe,3), its 32-bit 16, 32, 48; `core/tests/xp_pc.rs`, `cut_xp_quick_launch`.
+    xp("xp4/icon/show-desktop-16", include_bytes!("../assets/xp4/icons/show-desktop-16.rgba")),
+    xp("xp4/icon/show-desktop-32", include_bytes!("../assets/xp4/icons/show-desktop-32.rgba")),
+    xp("xp4/icon/show-desktop-48", include_bytes!("../assets/xp4/icons/show-desktop-48.rgba")),
     // XP's own program icons for Bevel95's own programs under the XP style (2026-12-02): Calculator,
     // Minesweeper and Solitaire from XP's calc.exe, winmine.exe and sol.exe (the survey's cuts
     // `41-icon-*`, the 32-bit images), Notepad notepad.exe 2; 16, 32, 48. Brought in by

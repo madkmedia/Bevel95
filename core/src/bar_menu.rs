@@ -107,13 +107,14 @@ impl BarCommand {
     /// What the command switches, when it switches something that shows nothing under `style`
     /// (XP's or 7's) but would change what a classic look gets (the bar then refuses it, whichever
     /// menu or Quick Search entry asked: the review of brief 114, finding 5). The desktop shows
-    /// under XP since the XP desktop (2026-11-29); under 7 it still shows nothing.
+    /// under XP since the XP desktop (2026-11-29), and so does Quick Launch since XP's own band
+    /// (decisions.md, "Quick Launch", XP); under 7 neither shows.
     pub fn shows_nothing_under(self, style: crate::theme::BarStyle) -> Option<&'static str> {
-        if !style.is_later() {
+        if style != crate::theme::BarStyle::Seven {
             return None;
         }
         match self {
-            BarCommand::DesktopOn | BarCommand::DesktopOff if style == crate::theme::BarStyle::Seven => Some("the classic desktop"),
+            BarCommand::DesktopOn | BarCommand::DesktopOff => Some("the classic desktop"),
             BarCommand::QuickLaunch => Some("Toolbars > Quick Launch"),
             BarCommand::QuickLaunchClose => Some("Quick Launch's Close"),
             _ => None,
@@ -243,10 +244,11 @@ pub fn own_menu_in(own: Own, style: crate::theme::BarStyle) -> Menu {
     m
 }
 
-/// The Toolbars submenu under a bar style (`later`: XP or 7, where its Quick Launch is greyed).
-pub fn toolbars_menu_in(quick_launch: bool, later: bool) -> Menu {
+/// The Toolbars submenu under a bar style: under 7 its Quick Launch is greyed (7 has no band;
+/// its pinned programs are Quick Launch's shortcuts); under XP it switches XP's own band.
+pub fn toolbars_menu_in(quick_launch: bool, style: crate::theme::BarStyle) -> Menu {
     let mut m = toolbars_menu(quick_launch);
-    m.entries[TOOLBARS_QUICK_LAUNCH].disabled |= later;
+    m.entries[TOOLBARS_QUICK_LAUNCH].disabled |= style == crate::theme::BarStyle::Seven;
     m
 }
 
@@ -801,23 +803,23 @@ mod tests {
     }
 
     /// The review of brief 114, finding 5: every route to the classic desktop and to Quick
-    /// Launch's switches is refused under 7 (and Quick Launch's under XP too), Quick Search's
-    /// entries among them; the desktop's are live under XP since its desktop (2026-11-29).
+    /// Launch's switches is refused under 7, Quick Search's entries among them; the desktop's are
+    /// live under XP since its desktop (2026-11-29), Quick Launch's since XP's own band.
     #[test]
     fn switches_that_show_nothing_under_xp_and_7() {
         use crate::theme::BarStyle;
         let refused = |style| -> Vec<BarCommand> { BarCommand::ALL.iter().copied().filter(|c| c.shows_nothing_under(style).is_some()).collect() };
         assert_eq!(refused(BarStyle::Seven), [BarCommand::DesktopOn, BarCommand::DesktopOff, BarCommand::QuickLaunch, BarCommand::QuickLaunchClose]);
-        assert_eq!(refused(BarStyle::Xp), [BarCommand::QuickLaunch, BarCommand::QuickLaunchClose]);
+        assert!(refused(BarStyle::Xp).is_empty(), "XP has its desktop and its Quick Launch");
         assert!(refused(BarStyle::Classic).is_empty());
-        let quick_desktop: Vec<BarCommand> = crate::quick::commands()
+        let quick_refused: Vec<BarCommand> = crate::quick::commands()
             .iter()
             .filter_map(|e| match e.action {
-                crate::quick::Action::Bar(c) if c.shows_nothing_under(BarStyle::Seven).is_some() && c.shows_nothing_under(BarStyle::Xp).is_none() => Some(c),
+                crate::quick::Action::Bar(c) if c.shows_nothing_under(BarStyle::Seven).is_some() => Some(c),
                 _ => None,
             })
             .collect();
-        assert_eq!(quick_desktop, [BarCommand::DesktopOn, BarCommand::DesktopOff], "Quick Search's two desktop entries");
+        assert!(quick_refused.starts_with(&[BarCommand::DesktopOn, BarCommand::DesktopOff]), "Quick Search's two desktop entries: {quick_refused:?}");
         // And greyed in the menus: Colors under XP and 7, the desktop's entry under 7 only.
         for desktop in [false, true] {
             let own = Own { desktop, desktop_key: true, find_key: false };
@@ -831,7 +833,8 @@ mod tests {
             assert!(under[1].contains("desktop"));
             assert_eq!(greyed(BarStyle::Xp), ["Colors"]);
         }
-        assert!(!toolbars_menu_in(true, false).entries[TOOLBARS_QUICK_LAUNCH].disabled);
-        assert!(toolbars_menu_in(true, true).entries[TOOLBARS_QUICK_LAUNCH].disabled);
+        assert!(!toolbars_menu_in(true, BarStyle::Classic).entries[TOOLBARS_QUICK_LAUNCH].disabled);
+        assert!(!toolbars_menu_in(false, BarStyle::Xp).entries[TOOLBARS_QUICK_LAUNCH].disabled, "XP switches its own band");
+        assert!(toolbars_menu_in(true, BarStyle::Seven).entries[TOOLBARS_QUICK_LAUNCH].disabled);
     }
 }

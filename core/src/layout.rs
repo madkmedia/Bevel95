@@ -257,7 +257,7 @@ pub fn task_buttons(
 /// `task_buttons` in the space from `left` to `right`. A space narrower than nothing (a bar too
 /// narrow for its parts) counts as empty, and the arrows never start left of it: no width is ever
 /// negative (the review before 0.1.2, B3).
-fn task_buttons_in(theme: &Theme, left: i32, right: i32, count: usize, row: usize) -> (Vec<Rect>, usize, Option<TaskScroll>) {
+pub fn task_buttons_in(theme: &Theme, left: i32, right: i32, count: usize, row: usize) -> (Vec<Rect>, usize, Option<TaskScroll>) {
     let t = &theme.task;
     let right = right.max(left);
     let (y, h) = (theme.bar.item_y(), theme.bar.item_h());

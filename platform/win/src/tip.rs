@@ -39,8 +39,13 @@ pub fn show(owner: HWND, text: &str, pointer: POINT, tool: Rect) {
 
 /// Shows a Quick Launch icon's tooltip: where each look put it (`tooltip::place_quick_launch`).
 pub fn show_quick_launch(owner: HWND, text: &str, pointer: POINT, tool: Rect) {
+    let xp = crate::bar::with_app(|app| app.bar_style == bevel_core::theme::BarStyle::Xp).unwrap_or(false);
     show_placed(owner, text, &|w, h, screen, _, era, bar_top, scale| {
-        tooltip::place_quick_launch(era, (pointer.x, pointer.y), w, h, tool, bar_top, screen, scale.len(1), scale)
+        if xp {
+            tooltip::place_quick_launch_xp((pointer.x, pointer.y), w, h, bar_top, screen, scale.len(1), scale)
+        } else {
+            tooltip::place_quick_launch(era, (pointer.x, pointer.y), w, h, tool, bar_top, screen, scale.len(1), scale)
+        }
     });
 }
 

@@ -15,8 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bevel_core::fb::Icon;
-use bevel_core::quick_launch::{self, Band, Builtin, Control, FolderEntry, Held, Item};
-use bevel_core::theme::Era;
+use bevel_core::quick_launch::{self, Band, BandLook, Builtin, Control, FolderEntry, Held, Item};
 use bevel_winkit::state_file;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
@@ -223,8 +222,16 @@ fn run() {
             // person's: the person's own browser shortcuts in this folder stay theirs. Outlook
             // Express's starts Bevel95's own Outlook Express (decisions.md, "Outlook Express"),
             // the person's mail program only where Bevel95's is missing.
+            // Under XP's style Bevel95's browser has no XP version yet and is not offered
+            // (`programs::later_place`): XP's Internet Explorer icon starts the browser Windows has
+            // registered for web addresses, as Quick Launch did before brief 125 (PROVISIONAL).
+            let browser = if crate::start_menu::own_programs_hidden() {
+                registered("http")
+            } else {
+                crate::start_menu::own_program_target("explorer-web.exe")
+            };
             programs = (
-                crate::start_menu::own_program_target("explorer-web.exe"),
+                browser,
                 crate::start_menu::own_program_target("mail.exe").or_else(|| registered("mailto")),
             );
         }
@@ -395,12 +402,15 @@ impl State {
         State { setting, removed: saved.removed, sizing: quick_launch::Sizing::new(saved.width), ..State::default() }
     }
 
-    pub fn on(&self, era: Era) -> bool {
-        self.setting.unwrap_or_else(|| quick_launch::on_by_default(era))
+    /// Whether the band shows in `look` (settings.txt's `quick_launch`, else the look's default:
+    /// XP's is off, as XP shipped).
+    pub fn on(&self, look: BandLook) -> bool {
+        self.setting.unwrap_or_else(|| look.on_by_default())
     }
 
-    /// Takes in what the reading thread found (if anything new), and works out the icons shown.
-    pub fn refresh(&mut self, era: Era) {
+    /// Takes in what the reading thread found (if anything new), and works out the icons shown in
+    /// `look` (XP's band has XP's own built-in icons).
+    pub fn refresh(&mut self, look: BandLook) {
         if let Some(s) = take() {
             self.shortcuts = s.shortcuts;
             self.browser = s.browser;
@@ -411,7 +421,7 @@ impl State {
                 self.logged_programs = Some(programs);
                 log(&format!(
                     "quick launch: {}; {}",
-                    if programs.0 { "Bevel95's Internet Explorer is there" } else { "Bevel95's Internet Explorer (explorer-web.exe) is missing: its icon is left out" },
+                    if programs.0 { "Internet Explorer's icon has its program" } else { "no program for Internet Explorer's icon (Bevel95's explorer-web.exe, or under XP a registered browser): its icon is left out" },
                     if programs.1 { "a mail program Windows can start" } else { "no mail program Windows can start by itself: Outlook Express's icon is left out" },
                 ));
             }
@@ -422,7 +432,7 @@ impl State {
             Builtin::OutlookExpress => mail,
             _ => true,
         };
-        let items = quick_launch::items(era, &self.removed, available, self.shortcuts.len());
+        let items = quick_launch::items_in(look, &self.removed, available, self.shortcuts.len());
         // A held icon is left to its release (`Held`): it decides by what the icon is.
         if items != self.items {
             self.hot = None;
@@ -435,7 +445,7 @@ impl State {
     /// position is kept within the band, Windows 2000's band grown by icons arriving keeps that
     /// width (`quick_launch::grown`, saved), and the log says, once per change, how many icons
     /// show whole.
-    pub fn shown(&mut self, era: Era, band: Option<&quick_launch::Layout>) {
+    pub fn shown(&mut self, look: BandLook, band: Option<&quick_launch::Layout>) {
         let Some(band) = band else {
             want_pictures(0);
             return;
@@ -450,8 +460,10 @@ impl State {
         // bar is not grown and saved again: the review of brief 70, fault 3).
         let arrived = self.painted_count.is_some_and(|n| self.items.len() > n);
         self.painted_count = Some(self.items.len());
+        // (XP's band is locked and never takes the width the classic bands keep.)
         if arrived
             && !self.sizing.dragging()
+            && let BandLook::Classic(era) = look
             && let Some(w) = quick_launch::grown(era, self.items.len(), self.sizing.kept)
         {
             self.sizing.kept = Some(w);
@@ -476,13 +488,13 @@ impl State {
         }
     }
 
-    /// What the band shows in `era` (`list_open`: Windows 2000's list of the icons left out is open).
-    pub fn band(&self, era: Era, list_open: bool) -> Band {
+    /// What the band shows in `look` (`list_open`: the list of the icons left out is open).
+    pub fn band(&self, look: BandLook, list_open: bool) -> Band {
         let icons = self
             .items
             .iter()
             .map(|item| match *item {
-                Item::Builtin(b) => quick_launch::picture(era, b),
+                Item::Builtin(b) => look.picture(b),
                 Item::Shortcut(i) => self.shortcuts.get(i).and_then(|s| s.icon.clone()),
             })
             .collect();
@@ -512,10 +524,10 @@ impl State {
         (0..self.items.len()).any(|i| self.target(i).as_ref() == Some(target))
     }
 
-    /// Icon `index`'s tooltip in `era`.
-    pub fn tooltip(&self, era: Era, index: usize) -> Option<String> {
+    /// Icon `index`'s tooltip in `look`.
+    pub fn tooltip(&self, look: BandLook, index: usize) -> Option<String> {
         match *self.items.get(index)? {
-            Item::Builtin(b) => Some(b.tooltip(era).to_string()),
+            Item::Builtin(b) => Some(look.tooltip(b).to_string()),
             Item::Shortcut(i) => self.shortcuts.get(i).map(|s| quick_launch::shortcut_tooltip(&s.name).to_string()),
         }
     }
@@ -637,6 +649,8 @@ pub fn start_item(target: &Target, browser: Option<&str>, mail: Option<&str>) {
             Some(program) => crate::window_list::launch(program),
             None => log("quick launch: no mail program to start"),
         },
+        // Under XP's style, as its Windows Explorer opens (My Documents with Folders: `bar::xp_explorer`).
+        Target::Builtin(Builtin::WindowsExplorer) if crate::start_menu::own_programs_hidden() => crate::bar::xp_explorer(),
         Target::Builtin(Builtin::WindowsExplorer) => match crate::start_menu::own_program_target("folders.exe") {
             Some(program) => crate::window_list::launch(&program),
             None => log("quick launch: the folder windows' program is missing"),

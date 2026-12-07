@@ -115,6 +115,8 @@ pub enum PointerPart {
 pub enum LiveIcon {
     Pinned(usize),
     Task(usize),
+    /// A Quick Launch icon on XP's bar (by its place on the band, `quick_launch::Band::icons`).
+    Quick(usize),
 }
 
 /// The 1x boxes of the live program pictures `bar` shows, under XP's and 7's styles (none under

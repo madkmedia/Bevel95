@@ -53,6 +53,9 @@ pub enum XpIcon {
     OutlookExpress,
     /// XP's Paint (mspaint.exe 2, 2026-12-03).
     Paint,
+    /// Show Desktop on XP's Quick Launch (explorer.exe 103: its Show Desktop.scf names
+    /// explorer.exe,3).
+    ShowDesktop,
 }
 
 /// XP's picture of a drive of `kind`.
@@ -111,6 +114,8 @@ const NOTEPAD: &[(i32, crate::art::Pic)] = sizes![16 => "xp4/icon/notepad-16", 3
 const INTERNET: &[(i32, crate::art::Pic)] = sizes![16 => "xp4/icon/internet-16", 32 => "xp4/icon/internet-32", 48 => "xp4/icon/internet-48"];
 const E_MAIL: &[(i32, crate::art::Pic)] = sizes![16 => "xp4/icon/e-mail-16", 32 => "xp4/icon/e-mail-32", 48 => "xp4/icon/e-mail-48"];
 const PAINT: &[(i32, crate::art::Pic)] = sizes![16 => "xp4/icon/paint-16", 32 => "xp4/icon/paint-32", 48 => "xp4/icon/paint-48"];
+const SHOW_DESKTOP: &[(i32, crate::art::Pic)] =
+    sizes![16 => "xp4/icon/show-desktop-16", 32 => "xp4/icon/show-desktop-32", 48 => "xp4/icon/show-desktop-48"];
 
 /// XP's own picture for one of Bevel95's own programs (`file`, as in `programs::OWN_PROGRAMS`), or
 /// `None` where XP's is not among the pictures cut (since 2026-12-03 every one of them is).
@@ -161,6 +166,7 @@ pub fn icon(what: XpIcon, n: i32) -> Icon {
         XpIcon::InternetExplorer => INTERNET,
         XpIcon::OutlookExpress => E_MAIL,
         XpIcon::Paint => PAINT,
+        XpIcon::ShowDesktop => SHOW_DESKTOP,
     };
     let (size, bytes) = all.iter().copied().find(|&(s, _)| s >= n).unwrap_or(all[all.len() - 1]);
     let native = crate::luna::icon_of(bytes, size);

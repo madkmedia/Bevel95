@@ -166,13 +166,19 @@ fn tray(fonts: &Fonts, width: i32, icons: usize, number: Option<usize>, clock: &
     (layout::TrayWell { well: Rect::new(x, 0, w, h), tray, clock, number }, arrow)
 }
 
-/// Where everything of `bar` goes on an XP bar `width` wide. Quick Launch is not shown (XP shipped
-/// with it hidden).
+/// Where everything of `bar` goes on an XP bar `width` wide; Quick Launch (`Bar::quick_launch`,
+/// off as XP shipped, switched on from Toolbars) right of the Start button, the task buttons after
+/// it (`xp_quick::layout`).
 pub fn bar_layout(theme: &Theme, fonts: &Fonts, width: i32, bar: &Bar) -> BarLayout {
     let number = bar.tray_number.as_ref().filter(|(_, text)| !text.is_empty()).map(|&(i, _)| i);
     let start = Rect::new(0, 0, START_W, theme.bar.height);
     let (w, arrow) = tray(fonts, width, bar.tray.len(), number, &bar.clock, &bar.clock_widest, bar.xp_arrow.is_some());
-    let (tasks, first_task, scroll) = layout::task_buttons(theme, start, w.well, bar.tasks.len(), bar.row);
+    let tasks_right = w.well.x - theme.tray.margin_x;
+    let quick = bar.quick_launch.as_ref().map(|q| crate::xp_quick::layout(start, tasks_right, &q.shape(), &theme.task, theme.bar.height));
+    let (tasks, first_task, scroll) = match &quick {
+        Some(band) => layout::task_buttons_in(theme, band.rect.right(), band.tasks_right, bar.tasks.len(), bar.row),
+        None => layout::task_buttons(theme, start, w.well, bar.tasks.len(), bar.row),
+    };
     BarLayout {
         start,
         tasks,
@@ -182,7 +188,7 @@ pub fn bar_layout(theme: &Theme, fonts: &Fonts, width: i32, bar: &Bar) -> BarLay
         tray: w.tray,
         clock: w.clock,
         number: w.number,
-        quick: None,
+        quick,
         task_band: None,
         pinned: Vec::new(),
         show_desktop: None,
@@ -207,6 +213,10 @@ pub fn paint_bar(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, bar: &Bar) 
     };
     crate::xp4::paint_part_as(crate::xp4::Master::StartButton, fb, &luna(START_PIC, 99), 3, start, (6, 52, 13, 14), Rect::new(0, 0, 99, 32), false);
     crate::xp4::paint_part_as(crate::xp4::Master::StartWord, fb, &luna(WORD_PIC, 72), 3, start, (0, 0, 0, 0), Rect::new(8, 0, 72, 30), false);
+    if let (Some(band), Some(q)) = (&layout.quick, &bar.quick_launch) {
+        // (a picture the caller draws at the final size is left out, as the task buttons')
+        crate::xp_quick::paint(fb, band, q, |i| bar.drawn_later.contains(&LiveIcon::Quick(i)));
+    }
     let shown: Vec<(usize, &crate::paint::Task, Rect)> = bar
         .tasks
         .iter()
@@ -253,6 +263,11 @@ pub fn paint_bar(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, bar: &Bar) 
 /// picture; a dragged button where it is drawn).
 pub fn live_icon_boxes(theme: &Theme, fonts: &Fonts, width: i32, bar: &Bar) -> Vec<(LiveIcon, Rect)> {
     let layout = bar_layout(theme, fonts, width, bar);
+    let quick = match (&layout.quick, &bar.quick_launch) {
+        (Some(band), Some(q)) => crate::xp_quick::icon_boxes(band, q),
+        _ => Vec::new(),
+    };
+    let quick = quick.into_iter().map(|(i, r)| (LiveIcon::Quick(i), r));
     bar.tasks
         .iter()
         .skip(layout.first_task)
@@ -263,6 +278,7 @@ pub fn live_icon_boxes(theme: &Theme, fonts: &Fonts, width: i32, bar: &Bar) -> V
             let x = bar.task_x.get(i).copied().unwrap_or(r.x);
             (LiveIcon::Task(layout.first_task + i), Rect::new(x + TASK_ICON_X, r.y + TASK_ICON_Y, 16, 16))
         })
+        .chain(quick)
         .collect()
 }
 
