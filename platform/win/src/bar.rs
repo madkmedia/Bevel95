@@ -1698,7 +1698,16 @@ fn run_desktop_command_now(code: usize, by_keyboard: bool, ticket: u32) {
     match command {
         Some(Open) => targets.into_iter().for_each(|t| desktop::open_item(t.id)),
         Some(Explore) => crate::file_ops::explore(&targets),
-        Some(ItemProperties) => crate::file_ops::properties(&targets),
+        Some(ItemProperties) => {
+            // The one way in (`file_props::route`): files and folders open the look's own window in
+            // the folder windows' program; Shift, the XP and 7 styles and everything else Windows'.
+            let classic = with_app(|app| bevel_core::folder::bin::ours_under(app.bar_style)).unwrap_or(false);
+            bevel_winkit::file_props::route(&targets, classic, |mine| {
+                if !bevel_winkit::file_props::ask_folders_program(&mine, by_keyboard) {
+                    crate::file_ops::properties(&mine);
+                }
+            });
+        }
         Some(Cut | Copy) => {
             let cut = command == Some(Cut);
             if let Some(seq) = crate::file_ops::put_on_clipboard(bar, &targets, cut) {

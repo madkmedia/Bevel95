@@ -24,8 +24,11 @@ fn private() -> PathBuf {
 
 fn capture(pc: &str, name: &str) -> Framebuffer {
     let short = pc.trim_start_matches("win");
-    let path = private().join("reference").join("refs").join("vm").join(format!("properties-{short}")).join(format!("{pc}-{name}.png"));
-    let file = BufReader::new(File::open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())));
+    load(&private().join("reference").join("refs").join("vm").join(format!("properties-{short}")).join(format!("{pc}-{name}.png")))
+}
+
+fn load(path: &Path) -> Framebuffer {
+    let file = BufReader::new(File::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display())));
     let mut decoder = png::Decoder::new(file);
     decoder.set_transformations(png::Transformations::EXPAND);
     let mut reader = decoder.read_info().unwrap();
@@ -233,7 +236,12 @@ fn file_and_folder_properties_match_the_reference_pcs() {
         // Read-only ticked: Apply usable.
         s.access('r');
         let fb = paint(&mut s);
-        report.push((format!("{pc} readonly ticked"), compare(&format!("{pc} readonly-ticked"), &fb, &capture(pc, "file-text-readonly-ticked-apply-enabled"), &skip)));
+        let mut tskip = skip.clone();
+        if era == Era::Win2000 {
+            // The PC's mouse pointer lay on the title bar.
+            tskip.push(Rect::new(266, 0, 24, 26));
+        }
+        report.push((format!("{pc} readonly ticked"), compare(&format!("{pc} readonly-ticked"), &fb, &capture(pc, "file-text-readonly-ticked-apply-enabled"), &tskip)));
         // Locked.txt (+r, 11 bytes).
         let mut s = FileProps::new(era, Subject::One(Box::new(file(era, "Locked", "Locked.txt", 11, 0x21))), true);
         let fb = paint(&mut s);
@@ -262,6 +270,10 @@ fn file_and_folder_properties_match_the_reference_pcs() {
         let fb = paint(&mut s);
         let mut fskip = date_values(era, true);
         fskip.push(if era == Era::Win2000 { du(56, 72, 164, 30) } else { du(48, 66, 172, 10) });
+        if era == Era::Win2000 {
+            // The Sharing and Security tabs (not built).
+            fskip.push(Rect::new(62, 29, 110, 20));
+        }
         if era == Era::Win98 {
             // 98's fourth line and "Enable thumbnail view" (left out on purpose).
             fskip.push(du(7, 170, 213, 16));
@@ -284,7 +296,9 @@ fn file_and_folder_properties_match_the_reference_pcs() {
         };
         s.counted = Some(bevel_core::file_props::Counted { files: 3, folders: 0, bytes: 17, on_disk: 3 * cluster, done: true });
         let fb = paint(&mut s);
-        report.push((format!("{pc} multi-3-files-general"), compare(&format!("{pc} multi-3-files-general"), &fb, &capture(pc, "multi-3-files-general"), &[])));
+        // 2000: the Security and Summary tabs (not built).
+        let mskip = if era == Era::Win2000 { vec![Rect::new(62, 29, 110, 20)] } else { Vec::new() };
+        report.push((format!("{pc} multi-3-files-general"), compare(&format!("{pc} multi-3-files-general"), &fb, &capture(pc, "multi-3-files-general"), &mskip)));
         // Notepad's Version page.
         let (fv, desc, copy) = match era {
             Era::Win95 => ("4.00.950", "Windows Notepad application file", "Copyright \u{a9} Microsoft Corp. 1991-1995"),
@@ -310,6 +324,75 @@ fn file_and_folder_properties_match_the_reference_pcs() {
         report.push((format!("{pc} exe-notepad-version"), compare(&format!("{pc} exe-notepad-version (values left out)"), &fb, &capture(pc, "exe-notepad-version"), &vskip)));
         let _ = Part::Ok;
         let _ = Bit::ReadOnly;
+    }
+    println!("--- summary");
+    for (name, (n, bad)) in &report {
+        println!("{name}: {bad} of {n}");
+    }
+}
+
+/// The windows the installed program opened for the scratch test files
+/// (`private/probes/properties-build/live.ps1`, photographed alone with PrintWindow) against the
+/// captures of the same test files. Left out and named: the dates (this PC's own times), the
+/// Location of 98 and 2000 (the scratch folder's whole path), 98's "bytes used" (this disk's
+/// clusters), a folder's counted size, 2000's Security and Summary tabs and Notepad's picture.
+#[test]
+#[ignore = "needs the private captures and the live photographs (private/probes/properties-build/live)"]
+fn the_live_windows_match_the_reference_pcs() {
+    let dir = private().join("probes").join("properties-build").join("live");
+    let mut report = Vec::new();
+    for (era, pc) in [(Era::Win95, "win95"), (Era::Win98, "win98"), (Era::Win2000, "win2000")] {
+        let location = |folder: bool| match (era, folder) {
+            (Era::Win95, _) => Vec::new(),
+            (Era::Win98, _) => vec![du(48, 53, 172, 10)],
+            (Era::Win2000, false) => vec![du(56, 80, 164, 10)],
+            (Era::Win2000, true) => vec![du(56, 56, 164, 10)],
+        };
+        let size = |folder: bool| match (era, folder) {
+            (Era::Win98, _) => vec![du(48, 66, 172, 10)],
+            (_, true) => vec![if era == Era::Win2000 { du(56, 72, 164, 30) } else { du(48, 66, 172, 10) }],
+            _ => Vec::new(),
+        };
+        let tabs = if era == Era::Win2000 { vec![Rect::new(62, 29, 110, 20), opens_picture()] } else { Vec::new() };
+        for (name, folder, several) in [
+            ("file-text-general", false, false),
+            ("file-readonly-general", false, false),
+            ("size-1500000", false, false),
+            ("folder-sample-general", true, false),
+            ("multi-3-files-general", false, true),
+        ] {
+            let path = dir.join(format!("{pc}-{name}.png"));
+            if !path.exists() {
+                println!("{pc} {name}: no photograph");
+                continue;
+            }
+            let ours = load(&path);
+            let mut skip = if several { Vec::new() } else { date_values(era, folder) };
+            skip.extend(location(folder));
+            if !several {
+                skip.extend(size(folder));
+            }
+            skip.extend(tabs.iter().copied());
+            if era == Era::Win98 && folder {
+                skip.push(du(7, 170, 213, 16));
+            }
+            if several && era == Era::Win98 {
+                // 98's several items: "bytes used" of this disk's clusters, the folder's whole path.
+                skip.push(du(48, 53, 172, 23));
+            }
+            if several && era == Era::Win2000 {
+                skip.push(du(56, 56, 164, 10));
+            }
+            if name.starts_with("size-") {
+                // The PC's file names (title, name box, MS-DOS name) are its own.
+                skip.push(Rect::new(0, 0, ours.width, 22));
+                skip.push(if era == Era::Win2000 { du(56, 11, 164, 14) } else { du(48, 11, 172, 14) });
+                skip.push(if era == Era::Win2000 { du(56, 40, 164, 50) } else { du(68, 92, 152, 10) });
+            }
+            let cap = if era == Era::Win2000 && name.starts_with("size-") { name.replacen("size-", "size-b-", 1) } else { name.to_string() };
+            let r = compare(&format!("{pc} live {name}"), &ours, &capture(pc, &cap), &skip);
+            report.push((format!("{pc} live {name}"), r));
+        }
     }
     println!("--- summary");
     for (name, (n, bad)) in &report {

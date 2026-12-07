@@ -471,6 +471,79 @@ fn start_menu_small_scene(theme: &Theme, era: Era, fonts: &Fonts) -> Framebuffer
 /// Programs page has a scene of its own, `programs_scene`), as it opens: the usual settings,
 /// Start with Windows on, Bevel95's clock set 5 minutes ahead (so Use the PC's Time is on), its
 /// desktop switched on.
+/// The Properties window of a file, a folder, several files or a program's Version page.
+fn file_props_scene(theme: &Theme, era: Era, fonts: &Fonts, state: &str) -> Framebuffer {
+    use bevel_core::file_props::{Counted, Facts, FileProps, Several, Stamp, Subject, Version};
+    use bevel_core::kit::{Form, Key, Mods};
+    let depth = bevel_core::colors16::Depth::TrueColor;
+    let stamp = Some(Stamp { date: "Sunday, December 06, 2026".into(), today: Some("Today, December 06, 2026".into()), time: "9:24:06 PM".into() });
+    let fat = era != Era::Win2000;
+    let file = |name: &str, file_name: &str, size: u64| Facts {
+        id: format!("C:\\TEST\\{file_name}"),
+        shown: name.into(),
+        type_name: "Text Document".into(),
+        parent: "C:\\TEST".into(),
+        size,
+        on_disk: size.div_ceil(4_096) * 4_096,
+        short_name: file_name.to_uppercase(),
+        created: stamp.clone(),
+        modified: stamp.clone(),
+        accessed: stamp.clone(),
+        attrs: 0x20,
+        icon: bevel_core::file_kinds::picture(era, depth, bevel_core::file_kinds::Kind::Ending, file_name, false),
+        fat,
+        opens_with: (era == Era::Win2000).then(|| ("Notepad".to_string(), None)),
+        ..Facts::default()
+    };
+    let mut w = match state {
+        "folder-properties" => {
+            let mut f = file("Sample", "Sample", 0);
+            f.folder = true;
+            f.type_name = "File Folder".into();
+            f.attrs = 0x10;
+            f.opens_with = None;
+            f.icon = bevel_core::desktop_art::picture(era, bevel_core::desktop_art::Art::Folder, false, 0);
+            let mut w = FileProps::new(era, Subject::One(Box::new(f)), true);
+            w.counted = Some(Counted { files: 4, folders: 1, bytes: 1_234, on_disk: 16_384, done: true });
+            w.access('r');
+            w
+        }
+        "several-properties" => {
+            let s = Several {
+                items: vec![("C:\\TEST\\Multi\\One.txt".into(), 0x20), ("C:\\TEST\\Multi\\Two.txt".into(), 0x22), ("C:\\TEST\\Multi\\Three.txt".into(), 0x20)],
+                first: "One".into(),
+                shared_type: Some("Text Document".into()),
+                shared_folder: Some("C:\\TEST\\Multi".into()),
+                fat,
+                icon: bevel_core::file_props::several_picture(era, depth),
+            };
+            let mut w = FileProps::new(era, Subject::Several(Box::new(s)), true);
+            w.counted = Some(Counted { files: 3, folders: 0, bytes: 17, on_disk: 12_288, done: true });
+            w
+        }
+        "version-properties" => {
+            let mut f = file("Notepad", "NOTEPAD.EXE", 53_248);
+            f.type_name = "Application".into();
+            f.opens_with = None;
+            f.version = Some(Version {
+                file_version: "4.10.1998".into(),
+                description: "Windows Notepad application file".into(),
+                copyright: "Copyright (C) Microsoft Corp. 1991-1998".into(),
+                items: vec![("Company Name".into(), "Microsoft Corporation".into()), ("Internal Name".into(), "NOTEPAD".into()), ("Language".into(), "English (United States)".into())],
+            });
+            let mut w = FileProps::new(era, Subject::One(Box::new(f)), true);
+            w.key(Key::Tab, Mods { shift: false, ctrl: true });
+            w
+        }
+        _ => FileProps::new(era, Subject::One(Box::new(file("Readme", "Readme.txt", 15))), true),
+    };
+    w.layout(fonts);
+    let (width, height) = w.size();
+    let mut fb = Framebuffer::new(width, height, 0);
+    w.paint(&mut fb, theme, fonts);
+    fb
+}
+
 fn properties_scene(theme: &Theme, era: Era, fonts: &Fonts, sheet: properties::Sheet, page: usize) -> Framebuffer {
     let values = properties::Values {
         options: TaskbarOptions::default(),
@@ -2850,6 +2923,19 @@ fn scenes() -> Vec<Scene> {
         let mut fb = Framebuffer::new(w.size().0, w.size().1, 0);
         w.paint(&mut fb, &WIN2000, &fonts);
         out.push(Scene { section: "Windows 2000", name: "win2000-folder-options".into(), caption: "Folder Options (Tools menu): Web View and Browse Folders, classic folders just chosen", image: fb });
+    }
+    // The Properties window of files and folders (2026-12-06), each look.
+    for (era, theme, section) in [(Era::Win95, &WIN95, "Windows 95"), (Era::Win98, &WIN98, "Windows 98"), (Era::Win2000, &WIN2000, "Windows 2000")] {
+        let (regular, bold) = (load_font(theme, false), load_font(theme, true));
+        let fonts = Fonts { regular: &regular, bold: &bold };
+        for (state, caption) in [
+            ("file-properties", "A file's Properties: its General page as it opens, the focus on Read-only"),
+            ("folder-properties", "A folder's Properties: its contents counted (Contains), Read-only ticked and Apply usable"),
+            ("several-properties", "Properties of three files of one folder: all of one type, Hidden mixed (three-state)"),
+            ("version-properties", "A program's Version page: File version selected, Company Name chosen in the list"),
+        ] {
+            out.push(Scene { section, name: format!("{}-{state}", era_prefix(era)), caption, image: file_props_scene(theme, era, &fonts, state) });
+        }
     }
     out.extend(xp_scenes());
     out.extend(sixteen_color_scenes());

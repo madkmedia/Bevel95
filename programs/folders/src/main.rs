@@ -14,6 +14,7 @@
 //! window, icon and timer a folder window made when that window closes.
 #![windows_subsystem = "windows"]
 
+mod props;
 mod tab_tip;
 mod xp_links;
 
@@ -3828,7 +3829,7 @@ fn tree_command(hwnd: HWND, c: D, by_keyboard: bool) {
                 reread_soon(parent);
             }
         }
-        D::ItemProperties if !matches!(node.kind, NodeKind::ControlPanel | NodeKind::Printers) => file_ops::properties(&[target]),
+        D::ItemProperties if !matches!(node.kind, NodeKind::ControlPanel | NodeKind::Printers) => properties_of(vec![target], by_keyboard),
         // Windows' own unlock window; it asks for the password itself.
         D::UnlockDrive if node_locked(&node) => {
             if let Some(letter) = root_letter(&node.id) {
@@ -4494,6 +4495,14 @@ fn confirm_place(hwnd: HWND) -> Option<ConfirmPlace> {
     Some(ConfirmPlace { look, era, kind: Kind::Owned { owner: hwnd }, work: work_area(Some(hwnd)) })
 }
 
+/// Every Properties of the folder windows and their tree comes here (the one way in:
+/// `file_props::route`): files and folders open the look's own window in this program; Shift held,
+/// the XP and 7 styles, drives, shortcuts and the look's own places open Windows' own.
+fn properties_of(targets: Vec<Target>, by_keyboard: bool) {
+    let classic = the_look().is_some_and(|(_, look)| bevel_core::folder::bin::ours_under(look.theme.bar_style));
+    bevel_winkit::file_props::route(&targets, classic, |mine| props::open_targets(mine, by_keyboard));
+}
+
 /// Carries out a command of the menus or the keys on the current window.
 fn run(hwnd: HWND, command: Command, by_keyboard: bool) {
     // The Recycle Bin's window: its own commands, through the shell only; nothing of a file is
@@ -4574,9 +4583,9 @@ fn run(hwnd: HWND, command: Command, by_keyboard: bool) {
             };
             if dir.as_ref().is_some_and(|p| p.parent().is_none()) {
                 // A drive's root: its own Properties (the shell's, by its path).
-                file_ops::properties(&[Target { kind: ItemKind::Drive, ..target }]);
+                properties_of(vec![Target { kind: ItemKind::Drive, ..target }], by_keyboard);
             } else {
-                file_ops::properties(&[target]);
+                properties_of(vec![target], by_keyboard);
             }
         }
         Command::Up => {
@@ -4651,7 +4660,7 @@ fn run(hwnd: HWND, command: Command, by_keyboard: bool) {
                     bevel_winkit::bitlocker::start_unlock(letter);
                 }
             }
-            D::ItemProperties if offered(D::ItemProperties) => file_ops::properties(&selection),
+            D::ItemProperties if offered(D::ItemProperties) => properties_of(selection, by_keyboard),
             D::ItemProperties if selection.is_empty() => run(hwnd, Command::FolderProperties, by_keyboard),
             D::Cut | D::Copy if offered(c) => {
                 if let Some(seq) = file_ops::put_on_clipboard(hwnd, &selection, c == D::Cut) {
@@ -6139,6 +6148,10 @@ unsafe fn hub_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> L
             }
             0
         }
+        m if m == props::WM_PROPS.id() => {
+            props::message(wparam, lparam);
+            0
+        }
         m if m == WM_ITEMS.id() => {
             if lparam == 3 {
                 disk_answered();
@@ -6284,6 +6297,11 @@ const EXPLORER: &str = "::explorer";
 const EXPLORE: &str = "::explore:";
 
 fn open_arg(arg: &str) {
+    // The desktop's Properties of its files and folders (`file_props::ARG`): their window here.
+    if let Some((keys, items)) = bevel_winkit::file_props::parse_arg(arg) {
+        props::open(items, keys);
+        return;
+    }
     // Whether it is a folder (and which, for Explorer's start) is read off this thread (`ask`).
     ask(Ask::Arg(arg.to_string()));
 }
@@ -6300,7 +6318,7 @@ fn open_pending() {
 /// read (`ASKED`), its window not opened yet (`still_to_open`: within `PATIENCE`, the sixth safety
 /// review of 2026-11-18, C3).
 fn waiting_to_open() -> bool {
-    PENDING_OPEN.lock().is_ok_and(|p| !p.is_empty()) || ASKED.with(|a| still_to_open(&a.borrow()))
+    PENDING_OPEN.lock().is_ok_and(|p| !p.is_empty()) || ASKED.with(|a| still_to_open(&a.borrow())) || props::reading()
 }
 
 /// What the program does once its last window has closed.
@@ -6815,6 +6833,8 @@ fn main() {
     let arg = match args.as_slice() {
         [] => EXPLORER.to_string(),
         [flag, place, ..] if flag == "--explore" => format!("{EXPLORE}{place}"),
+        // "--properties <items>": the desktop's Properties (`file_props::arg_of`).
+        [flag, items, ..] if flag == "--properties" && items.starts_with(bevel_winkit::file_props::ARG) => items.clone(),
         [one, ..] => one.clone(),
     };
     // One program for every folder window: a second start hands its folder over and ends.
@@ -6878,7 +6898,8 @@ fn main() {
     loop {
         // The first window opens once its place is read (`ask`): until then there is none.
         wait_for_asked();
-        kit::run_until_closed::<FolderHost>();
+        // Until the last folder window and the last Properties window (or one being read) closed.
+        kit::run_while(|| !kit::windows::<FolderHost>().is_empty() || props::alive());
         // A folder handed over while the last window closed (its message still queued) is asked
         // for now, so the check below sees it.
         open_pending();
@@ -6898,7 +6919,7 @@ fn main() {
             "folders: the last window closed while {} file job(s) run; staying until they end",
             bevel_winkit::jobs::running()
         ));
-        if !bevel_winkit::jobs::wait_while_busy(|| !kit::windows::<FolderHost>().is_empty() || waiting_to_open()) {
+        if !bevel_winkit::jobs::wait_while_busy(|| !kit::windows::<FolderHost>().is_empty() || props::alive() || waiting_to_open()) {
             // The jobs ended; a folder handed over in the last moment is still opened.
             open_pending();
             if waiting_to_open() {

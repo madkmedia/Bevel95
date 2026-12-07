@@ -1076,7 +1076,7 @@ pub fn paste_shortcuts(owner: HWND, dir: PathBuf, made: impl FnOnce(String) + Se
 
 /// Bevel95's folder windows' program (`programs/folders.exe` beside the running program, or the
 /// running program itself).
-fn folders_exe() -> Option<PathBuf> {
+pub(crate) fn folders_exe() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
     [dir.join("programs").join("folders.exe"), dir.join("folders.exe")].into_iter().find(|p| p.is_file())

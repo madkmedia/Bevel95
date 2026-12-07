@@ -209,6 +209,23 @@ pub fn several_location(era: Era, shared: Option<&str>) -> String {
     }
 }
 
+/// A button drawn as the original but not built yet: what its message says (as the programs'
+/// unbuilt menu entries say it).
+pub fn not_yet(button: &str) -> String {
+    format!("{} is not available in Bevel95's Properties window yet.", button.replace("...", "").replace('&', ""))
+}
+
+/// OK or Apply found the item gone or another one in its place (Bevel95's words, PROVISIONAL: the
+/// originals were not seen refusing).
+pub fn gone_message(name: &str) -> String {
+    format!("'{name}' cannot be found. It may have been moved, renamed or deleted elsewhere.\n\nNothing was changed.")
+}
+
+/// Windows refused an attribute change (Bevel95's words, PROVISIONAL).
+pub fn failed_message(name: &str, why: &str) -> String {
+    format!("Cannot change the attributes of '{name}': {why}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

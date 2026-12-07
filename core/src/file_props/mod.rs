@@ -376,6 +376,8 @@ pub struct FileProps {
     copy: Option<String>,
     font: Option<Font>,
     parts: Vec<(Part, Rect)>,
+    /// "<name> Properties" (the title bar, the task button).
+    title: String,
 }
 
 impl FileProps {
@@ -412,7 +414,9 @@ impl FileProps {
             copy: None,
             font: None,
             parts: Vec::new(),
+            title: String::new(),
         };
+        w.title = w.title_text();
         w.lay_out();
         w
     }
@@ -616,6 +620,7 @@ impl FileProps {
         }
         self.applied = read;
         self.busy = false;
+        self.title = self.title_text();
     }
 
     fn value(&self, field: Field, font: &Font, width: i32) -> String {
@@ -688,7 +693,8 @@ impl FileProps {
             if self.era == Era::Win2000 {
                 let inner = dialog::well(fb, r, c);
                 let focused = self.focus == Part::Name && self.active;
-                let text_y = inner.y + (inner.h - font.height) / 2;
+                // The text a row below the box's inner edge (the capture: ink of "R" from y 74).
+                let text_y = inner.y + 1;
                 crate::edit::paint_line(fb, font, &self.name, inner.x + 1, text_y, inner.w - 2, focused, self.caret_on, c);
             } else {
                 let shown = match &self.subject {
@@ -812,14 +818,13 @@ impl FileProps {
 
     fn paint_window(&self, fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts) {
         let c = &theme.colors;
-        let font = fonts.regular;
+        let font = page_font(self.era, fonts);
         let held = |part: Part| self.pressed == Some(part);
         let buttons = TitleButtons {
             help: self.part_rect(Part::TitleHelp).map(|r| (r, held(Part::TitleHelp))),
             close: self.part_rect(Part::TitleClose).map(|r| (r, held(Part::TitleClose))),
         };
-        let title = self.title_text();
-        dialog::window_frame(fb, theme, fonts, self.era, &title, &buttons);
+        dialog::window_frame(fb, theme, fonts, self.era, &self.title, &buttons);
         let tabs = self.tabs(font);
         let page_r = self.page_rect();
         let pages = self.pages();
@@ -888,11 +893,20 @@ impl FileProps {
     }
 }
 
-/// The picture of several items (SHELL32's 133 of the look). 98's sheet of file pictures does not
-/// carry it; 98's own (the capture `win98-multi-3-files-general`) is pixel for pixel 95's, which
-/// is used there.
-pub fn several_picture(era: Era, depth: crate::colors16::Depth) -> Option<Icon> {
-    crate::file_kinds::named(era, depth, "shell32-133", false).or_else(|| crate::file_kinds::named(Era::Win95, depth, "shell32-133", false))
+/// The picture of several items (SHELL32's 133). The sheet shows the same picture in all three
+/// looks: 98's and 2000's captures (`win98-`, `win2000-multi-3-files-general`) are pixel for pixel
+/// 95's 32x32 picture, which is used for all three (98's sheet of file pictures does not carry it,
+/// and 2000's sheet's "shell32-133" is another of its images, 192 pixels off the capture).
+pub fn several_picture(_era: Era, depth: crate::colors16::Depth) -> Option<Icon> {
+    crate::file_kinds::named(Era::Win95, depth, "shell32-133", false)
+}
+
+/// The pages' letters: MS Sans Serif 8 in all three looks. 2000's templates name "MS Shell Dlg",
+/// and its sheets drew them in MS Sans Serif, not Tahoma (measured: `win2000-file-text-general`
+/// differs in 479 pixels drawn so, 3,545 in Tahoma), as its Folder Options; its title bar is the
+/// look's own (Tahoma bold).
+fn page_font<'a>(era: Era, fonts: &Fonts<'a>) -> &'a Font {
+    if era == Era::Win2000 { crate::text::ms_sans_serif() } else { fonts.regular }
 }
 
 /// A page's tab title.
@@ -958,14 +972,13 @@ impl Form for FileProps {
     type Part = Part;
 
     fn title(&self) -> &str {
-        // The host's window text; the drawn title is `title_text`.
-        "Properties"
+        &self.title
     }
     fn size(&self) -> (i32, i32) {
         self.the_size()
     }
     fn layout(&mut self, fonts: &Fonts) {
-        self.font = Some(fonts.regular.clone());
+        self.font = Some(page_font(self.era, fonts).clone());
         self.lay_out();
     }
     fn paint(&self, fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts) {
@@ -1198,7 +1211,7 @@ impl Form for FileProps {
         let (font, r) = (self.font.as_ref()?, self.part_rect(Part::Name)?);
         let before: String = self.name.text.chars().take(self.name.caret).collect();
         let x = r.x + 3 + font.measure(&before) - self.name.scroll.get();
-        Some(Rect::new(x, r.y + (r.h - font.height) / 2, 1, font.height))
+        Some(Rect::new(x, r.y + 3, 1, font.height))
     }
 }
 

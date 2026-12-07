@@ -2446,3 +2446,50 @@ LISTBOX.HTC). Window coordinates, frame included:
   question picture at (14, 33), the line from (65, 42); Yes and No 75 x 23, 6 apart, at y 82, one right of centered.
 - 6 pixels or fewer differ in each of the seven cases (`core/tests/appwiz2000_pc.rs`; 44 in all): letters where 2000's
   Tahoma put a pixel of a "y" or "g" elsewhere than the stored letters.
+
+## File and folder Properties (95, 98, 2000; measured 2026-12-06 on the three Reference PCs)
+
+Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several items, 1043 Version, 1044 a folder
+(`core::file_props`). All positions from the window's top-left pixel; text positions are the font cell's top
+(capitals' ink 2 rows lower).
+
+- Page origin (dialog unit 0,0) at 13,51; 1.5 pixels per unit across, 13/8 down (Windows' MulDiv, rounded). The page
+  frame: left x 9, top y 49, the template's 227 units wide (341 pixels, 8 more for the frame); the window 9 wider
+  than the frame's right edge and 39 taller than its bottom.
+- Window sizes: 95 367 x 419 always (templates 227 x 200); 98 367 x 426 a file (204 units high), 367 x 435 a folder
+  (210), 367 x 419 several items; 2000 370 x 443 a file and several items (its sheets carried the 3-pixel-wider
+  Summary page), 367 x 443 a folder (every 2000 page 215 high).
+- Tabs: the chosen one's top line at y 29 (2 rows above the others' y 31), "General" x 11..59; each tab its title's
+  width plus 6 each side. OK, Cancel, Apply 75 x 23, 6 apart, Apply's right edge at the page frame's, 7 below it (98
+  file: y 393, OK x 121; 2000 file: y 410, OK x 124). Apply grayed until a box changes, then usable for good.
+- Separators: etched, 318 wide (x 24..341: the shadow row 317, the light row under it closing its right end).
+- Letters: **2000's pages are MS Sans Serif 8, not Tahoma** (the title bar is Tahoma bold):
+  `win2000-file-text-general` differs in 3,545 pixels drawn in Tahoma, 0 in MS Sans Serif.
+- Check boxes 13 x 13, centered in their 16-pixel (10-unit) control, the label 18 right of the box; the focus
+  rectangle round the label 1 wider each side and 3 taller. System always grayed (95, 98).
+- 95 and 98 a file: icon at 24,62; name at 85,69 (read-only, no tab stop); separators y 103, 188, 293; Type y 116,
+  Location 137, Size 158 (values x 85), MS-DOS name 201 (value x 115), Created 222, Modified 243, Accessed 264;
+  Read-only 115,307, Hidden 207,307, Archive 115,327, System 207,327.
+- 95 and 98 a folder: separators y 103, 209, 272; Contains at y 179; boxes from y 286. 98's fourth separator and
+  "Enable thumbnail view" (template 170 and 175) are left out.
+- Several items: the count at the name's place, separators y 103, 188; boxes at 85,202 / 177,202 / 85,223 / 177,223.
+  The picture is SHELL32's 133, pixel for pixel the same in all three captures.
+- 2000 a file: the name box with a sunken border at 97,69, 246 x 23, editable, its text a row inside the border
+  (ink from 101,74); separators y 103, 168, 259, 350; "Opens with:" the program's small picture at 97,142 and its
+  name from x 119, Change... at 268,139; Location 181, Size 207, Size on disk 233, Created 272, Modified 298, Accessed
+  324; Read-only 97,364, Hidden 177,364; Advanced... (NTFS) at 268,360; Archive (FAT) at 256,364. A program shows
+  "Description:" with its file description in place of "Opens with:".
+- 2000 a folder: separators y 103, 246, 285; Read-only 97,299 and Hidden under it 97,322; Advanced... at 267,295.
+- Version page (identical in all three): File version, Description, Copyright at y 67, 98, 129 (values x 94, the
+  focused one's text selected); the group "Other version information" (its frame's top line 6 rows under its
+  title's top); the list 126 x 145 at 37,204 (rows of 13, no whole-row height: LBS_NOINTEGRALHEIGHT); the value box
+  159 x 145 at 171,204 with its scroll bar grayed.
+- The size line: below 1000 bytes (2000: below 1024) "N bytes"; else the count shifted down by 1024 while it is at
+  least 1000 x 1024, each step cutting off what is left, then three significant digits cut off ("1.42MB" for
+  1,500,000); 95 "0.99KB (1,023 bytes)", 98 adds ", 16,384 bytes used", 2000 "1.00 KB (1,024 bytes)", a lone
+  "0 bytes", and "Size on disk:" on a line of its own.
+- Dates: 95 and 98 "<long date> <time>", Accessed the date alone; 2000 "<long date>, <time>", today's with "Today" in
+  the weekday's place. Location: 95 the folder's name; 98 the whole path, "..." in the middle when wider than 256
+  pixels ("C:\TES...\Another long folder name inside the first one"); 2000 the whole path clipped at its box.
+- Compared (`core/tests/file_props_pc.rs`, dates and this PC's paths left out): 0 pixels differ in every 95 and 2000
+  case and in 98's but where its captures show "C:\Test" for "C:\TEST" (57 pixels each).

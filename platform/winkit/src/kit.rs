@@ -1123,6 +1123,22 @@ pub fn run_until_closed<H: Hosted>() {
     }
 }
 
+/// Runs the message loop while `alive` says so (looked at after every message): a program whose
+/// windows are of several kinds (the folder windows and their Properties windows).
+pub fn run_while(alive: impl Fn() -> bool) {
+    let mut msg = windows_sys::Win32::UI::WindowsAndMessaging::MSG::default();
+    while alive() {
+        // SAFETY: the standard message loop.
+        unsafe {
+            if windows_sys::Win32::UI::WindowsAndMessaging::GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
+                break;
+            }
+            windows_sys::Win32::UI::WindowsAndMessaging::TranslateMessage(&msg);
+            windows_sys::Win32::UI::WindowsAndMessaging::DispatchMessageW(&msg);
+        }
+    }
+}
+
 /// Opens one of the bar's own windows (`Kind::Tool`) of kind `H` with the look, fonts and
 /// size given; `place` gets its size in screen pixels and says where it goes. An open one of
 /// the same kind is closed first.
