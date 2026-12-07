@@ -1462,10 +1462,8 @@ unsafe extern "system" fn cbt(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRES
 /// desktop never waits: My Computer opens This PC, the Recycle Bin the Recycle Bin, My Documents
 /// the Documents folder.
 pub fn open_item(id: String) {
-    // My Computer, folders and (98, 2000) My Documents open in Bevel95's own folder windows
-    // (folders.exe); the Recycle Bin and files open as Windows' own.
-    // The XP desktop opens what the XP Start menu's entries open: Windows' own places and Explorer
-    // (Bevel95's folder windows are not used under the XP style).
+    // My Computer, folders, (98, 2000) My Documents and the Recycle Bin open in Bevel95's own
+    // folder windows (folders.exe); files open as Windows' own.
     let (era, xp) = LOOK.lock().ok().and_then(|l| l.as_ref().map(|l| (Some(l.era), l.xp))).unwrap_or((None, false));
     // XP folder windows: under the XP style the 2000 look's folder program draws XP's window,
     // unless `xp_folders = windows`.
@@ -1482,9 +1480,9 @@ pub fn open_item(id: String) {
     {
         return;
     }
-    // The Recycle Bin opens Bevel95's own window in the 95, 98 and 2000 looks (2026-12-05); under
-    // the XP and 7 styles Windows' own, as before.
-    if id == "::recycle-bin" && era.is_some() && !xp && open_in_folder_window(&id) {
+    // The Recycle Bin opens Bevel95's own window in the 95, 98 and 2000 looks (2026-12-05) and
+    // XP's style (2026-12-07); the folder program gives it to Windows under 7's (`bin::ours_under`).
+    if id == "::recycle-bin" && era.is_some() && open_in_folder_window(&id) {
         return;
     }
     // Internet Explorer (95: The Internet) starts Bevel95's own browser (brief 125), as its

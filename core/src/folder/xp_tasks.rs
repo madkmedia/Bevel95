@@ -81,17 +81,20 @@ const BUTTONS: crate::art::Pic = crate::art::pic_exactly::<{ 21 * 92 * 4 }>("xp/
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Section {
     System,
+    /// The Recycle Bin's own box (Recycle Bin Tasks), while it holds something.
+    Bin,
     Files,
     Places,
     Details,
 }
 
 impl Section {
-    pub const ALL: [Section; 4] = [Section::System, Section::Files, Section::Places, Section::Details];
+    pub const ALL: [Section; 5] = [Section::System, Section::Bin, Section::Files, Section::Places, Section::Details];
 
     pub fn title(self) -> &'static str {
         match self {
             Section::System => "System Tasks",
+            Section::Bin => "Recycle Bin Tasks",
             Section::Files => "File and Folder Tasks",
             Section::Places => "Other Places",
             Section::Details => "Details",
@@ -102,6 +105,7 @@ impl Section {
     pub fn key(self) -> &'static str {
         match self {
             Section::System => "system",
+            Section::Bin => "bin",
             Section::Files => "files",
             Section::Places => "places",
             Section::Details => "details",
@@ -146,6 +150,11 @@ pub enum Task {
     Email,
     Print,
     Delete,
+    /// The Recycle Bin's: Empty the Recycle Bin, Restore this item or the selected items, Restore
+    /// all items (nothing selected).
+    EmptyBin,
+    Restore,
+    RestoreAll,
     Go(Other),
 }
 
@@ -188,7 +197,7 @@ pub enum Pic {
 #[derive(Clone, Debug, Default)]
 pub struct Pane {
     /// Each box folded or not; `None`: XP's own default (Details open only in My Computer).
-    pub open: [Option<bool>; 4],
+    pub open: [Option<bool>; 5],
     pub scroll: i32,
     pub hot: Option<Hit>,
     /// The folder the place is in: its name and kind.
@@ -242,6 +251,8 @@ pub struct Facts<'a> {
     /// The items selected (the one with the focus first) and how many.
     pub selection: &'a [Info],
     pub count: usize,
+    /// The items the place shows (the Recycle Bin's box only while it holds something).
+    pub shown: usize,
     pub space: Option<Space>,
     pub pane: &'a Pane,
 }
@@ -320,7 +331,18 @@ pub fn offered(task: Task, kinds: &[crate::desktop::ItemKind]) -> bool {
 pub fn boxes(f: &Facts) -> Vec<TaskBox> {
     let mut out = Vec::new();
     let one = (f.count == 1).then(|| f.selection.first()).flatten();
-    if f.kind == Kind::MyComputer {
+    if f.kind == Kind::RecycleBin {
+        // XP SP3's Recycle Bin (2026-12-07): its box only while it holds something.
+        if f.shown > 0 {
+            let restore = match f.count {
+                0 => link(Task::RestoreAll, "Restore all items", Pic::Task("restore")),
+                1 => link(Task::Restore, "Restore this item", Pic::Task("restore")),
+                _ => link(Task::Restore, "Restore the selected items", Pic::Task("restore")),
+            };
+            let links = vec![link(Task::EmptyBin, "Empty the Recycle Bin", Pic::Xp(XpIcon::RecycleEmpty)), restore];
+            out.push(TaskBox { section: Section::Bin, links, details: Vec::new() });
+        }
+    } else if f.kind == Kind::MyComputer {
         let links = vec![
             link(Task::SystemInformation, "View system information", Pic::Task("system-information")),
             link(Task::AddRemove, "Add or remove programs", Pic::Task("add-remove")),
@@ -370,8 +392,8 @@ pub fn boxes(f: &Facts) -> Vec<TaskBox> {
         out.push(TaskBox { section: Section::Files, links, details: Vec::new() });
     }
     let places: &[Other] = match f.kind {
-        // (XP's Recycle Bin is not Bevel95's: it opens Windows' own window under XP.)
-        Kind::MyComputer | Kind::RecycleBin => &[Other::NetworkPlaces, Other::MyDocuments, Other::SharedDocuments, Other::ControlPanel],
+        Kind::MyComputer => &[Other::NetworkPlaces, Other::MyDocuments, Other::SharedDocuments, Other::ControlPanel],
+        Kind::RecycleBin => &[Other::Desktop, Other::MyDocuments, Other::MyComputer, Other::NetworkPlaces],
         Kind::MyDocuments => &[Other::Desktop, Other::SharedDocuments, Other::MyComputer, Other::NetworkPlaces],
         Kind::Drive => &[Other::MyComputer, Other::MyDocuments, Other::SharedDocuments, Other::NetworkPlaces],
         Kind::Folder => &[Other::Parent, Other::MyDocuments, Other::SharedDocuments, Other::MyComputer, Other::NetworkPlaces],
@@ -544,7 +566,7 @@ fn task_bytes(name: &str) -> &'static [u8] {
             }
         };
     }
-    k!("system-information", "add-remove", "new-folder", "publish", "share", "rename", "move", "copy", "e-mail", "print", "delete", "desktop")
+    k!("system-information", "add-remove", "new-folder", "publish", "share", "rename", "move", "copy", "e-mail", "print", "delete", "desktop", "restore")
 }
 
 /// The gradient's colour on row `row` of `rows`.
@@ -655,7 +677,7 @@ mod tests {
     }
 
     fn facts<'a>(kind: Kind, selection: &'a [Info], pane: &'a Pane) -> Facts<'a> {
-        Facts { kind, place_name: "Test Folder", selection, count: selection.len(), space: None, pane }
+        Facts { kind, place_name: "Test Folder", selection, count: selection.len(), shown: selection.len(), space: None, pane }
     }
 
     #[test]
@@ -692,6 +714,25 @@ mod tests {
         pane.parent = Some(("My Documents".into(), Parent::MyDocuments));
         assert_eq!(labels(&facts(Kind::Folder, &[], &pane))[1].1, s(&["My Documents", "Shared Documents", "My Computer", "My Network Places"]));
         assert!(Task::Publish.grayed() && !Task::Email.grayed());
+    }
+
+    /// XP SP3's Recycle Bin (2026-12-07): Recycle Bin Tasks only while it holds something, its
+    /// Restore link as the selection is, and its own Other Places.
+    #[test]
+    fn the_recycle_bins_boxes() {
+        let pane = Pane::default();
+        let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let empty = labels(&facts(Kind::RecycleBin, &[], &pane));
+        assert_eq!(empty.iter().map(|b| b.0).collect::<Vec<_>>(), [Section::Places, Section::Details]);
+        assert_eq!(empty[0].1, s(&["Desktop", "My Documents", "My Computer", "My Network Places"]));
+        let held = Facts { shown: 2, ..facts(Kind::RecycleBin, &[], &pane) };
+        assert_eq!(labels(&held)[0], (Section::Bin, s(&["Empty the Recycle Bin", "Restore all items"])));
+        let one = [info("Notes.txt", What::File)];
+        assert_eq!(labels(&facts(Kind::RecycleBin, &one, &pane))[0].1, s(&["Empty the Recycle Bin", "Restore this item"]));
+        let two = [info("a.txt", What::File), info("b.txt", What::File)];
+        assert_eq!(boxes(&facts(Kind::RecycleBin, &two, &pane))[0].links.iter().map(|l| l.task).collect::<Vec<_>>(), [Task::EmptyBin, Task::Restore]);
+        assert_eq!(labels(&facts(Kind::RecycleBin, &two, &pane))[0].1[1], "Restore the selected items");
+        assert!(!pane.is_open(Section::Details, Kind::RecycleBin) && pane.is_open(Section::Bin, Kind::RecycleBin));
     }
 
     #[test]

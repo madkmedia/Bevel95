@@ -58,7 +58,12 @@ pub use explorer::{ListRow, Tool};
 pub fn acts_on_files(part: Part) -> bool {
     use xp_tasks::{Hit, Task};
     matches!(part, Part::Tool(Tool::Undo | Tool::Cut | Tool::Copy | Tool::Paste | Tool::Delete | Tool::Properties))
-        || matches!(part, Part::XpTask(Hit::Task(Task::NewFolder | Task::Rename | Task::Move | Task::Copy | Task::Delete | Task::Email | Task::Print | Task::Share)))
+        || matches!(
+            part,
+            Part::XpTask(Hit::Task(
+                Task::NewFolder | Task::Rename | Task::Move | Task::Copy | Task::Delete | Task::Email | Task::Print | Task::Share | Task::EmptyBin | Task::Restore | Task::RestoreAll
+            ))
+        )
 }
 pub use history::{History, Place, Step};
 pub use menus::Command;
@@ -1113,7 +1118,7 @@ impl FolderWindow {
     /// The task pane's boxes for the place and the selection now.
     pub fn task_boxes(&self) -> Vec<xp_tasks::TaskBox> {
         let (infos, count) = self.web_selection();
-        let facts = xp_tasks::Facts { kind: self.web.kind, place_name: &self.place_name, selection: &infos, count, space: self.web.space, pane: &self.tasks };
+        let facts = xp_tasks::Facts { kind: self.web.kind, place_name: &self.place_name, selection: &infos, count, shown: self.view.items.len(), space: self.web.space, pane: &self.tasks };
         xp_tasks::boxes(&facts)
     }
 

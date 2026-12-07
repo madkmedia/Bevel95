@@ -218,6 +218,9 @@ pub(crate) const ENTRIES: &[Entry] = &[
     xp("xp4/icon/task-print-16", include_bytes!("../assets/xp4/icons/task-print-16.rgba")),
     xp("xp4/icon/task-delete-16", include_bytes!("../assets/xp4/icons/task-delete-16.rgba")),
     xp("xp4/icon/task-desktop-16", include_bytes!("../assets/xp4/icons/task-desktop-16.rgba")),
+    // The Recycle Bin's Restore links (shell32 255, read off XP SP3's shell32.dll, 2026-12-07; its
+    // Empty the Recycle Bin is shell32 32, `recycle-bin-empty-16`).
+    xp("xp4/icon/task-restore-16", include_bytes!("../assets/xp4/icons/task-restore-16.rgba")),
     // The XP folder window's Folders tree (third round, step 2): luna's TreeView glyph (9x18: plus,
     // then minus, 9x9 each; luna.msstyles' 96-DPI bitmap); XP's open folder (shell32 5, a selected
     // folder in the tree) and the Desktop (shell32 35; its 16 is `task-desktop-16`).

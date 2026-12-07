@@ -3,12 +3,12 @@
 
 use crate::theme::{BarStyle, Era};
 
-/// Whether Bevel95's own Recycle Bin window shows the Recycle Bin under `style`: only the classic
-/// looks (95, 98, 2000) had it; under the XP and 7 styles it is always Windows' own window (each
-/// look stays pure; the review of 2026-12-06, finding 2). The one rule every way into the Recycle
-/// Bin asks.
+/// Whether Bevel95's own Recycle Bin window shows the Recycle Bin under `style`: the classic looks
+/// (95, 98, 2000) and XP's style (XP's folder window, its Recycle Bin Tasks: `xp_tasks`); under 7's
+/// style it is always Windows' own window (each look stays pure; the review of 2026-12-06, finding
+/// 2). The one rule every way into the Recycle Bin asks.
 pub fn ours_under(style: BarStyle) -> bool {
-    style == BarStyle::Classic
+    style != BarStyle::Seven
 }
 
 /// What a refused command was.
@@ -76,9 +76,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_classic_looks_show_their_own_recycle_bin() {
+    fn the_classic_looks_and_xp_show_their_own_recycle_bin() {
         assert!(ours_under(BarStyle::Classic));
-        assert!(!ours_under(BarStyle::Xp));
+        assert!(ours_under(BarStyle::Xp));
         assert!(!ours_under(BarStyle::Seven));
     }
 
