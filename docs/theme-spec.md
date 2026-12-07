@@ -2301,7 +2301,7 @@ settings is changed.
 |---|---|---|
 | 95, 98 | the same pixels | the drag "move" pointer read off the Reference PCs (Dragging files) |
 | 2000 | its own, a row longer | the same |
-| XP's style | 2000's (XP's not measured) | assumed the same arrow; the 2000 look under it |
+| XP's style | 2000's | XP SP3's arrow, read from VirtualBox's pointer shape (2026-12-07): the same pixels, hot spot at the tip, under a soft shadow that is Windows' "pointer shadow" setting, which today's Windows still draws |
 | 7's style | Windows' own over the bar and the Start menu; 2000's over the windows in the 2000 look | today's Windows' arrow is 7's (aero_arrow.cur) |
 
 A person whose Windows pointer is not Windows' own arrow at its own size (another scheme, a
