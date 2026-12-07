@@ -2360,6 +2360,8 @@ columns 17..81, rows 64..72.
   `-logoff-window`, a 1-pixel black edge, no Luna frame; the buttons' pictures 33 x 33 (white edge included) with
   their left edges at 55, 141, 226 (Turn off) and 84, 199 (Log Off), top 81; Cancel's border 244..301 x 169..186
   (the button 243, 168, 60 x 20 with its blended corners). Equal to the captures (0 pixels differ).
+- Behind them the screen fades from its colors to gray (its luminance), over 1.5 s in steps of 15 ms
+  (`dialogs::FADE`; PROVISIONAL: XP's own time not measured).
 - Run: the window 347 x 186 at (3, 380) of `winxp-truecolor-ctl-run`, the same layout as 2000's inside XP's frame;
   XP's picture 32 x 33 at (14, 47) of the window (shell32's 32x32 drawn one row taller, its row 8 twice).
 
