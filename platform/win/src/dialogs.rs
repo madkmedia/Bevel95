@@ -48,17 +48,20 @@ pub struct DialogHost {
     form: DialogWindow,
 }
 
-/// Shut Down's dimming: the window over the screen, the picture it shows and, while XP's fade
-/// goes on, the screen's colors and when it began.
-type Dim = (HWND, Framebuffer, Option<(Framebuffer, Instant)>);
+/// Shut Down's dimming: the window over the screen, the picture it shows and, under XP's style,
+/// when its fade began and how many steps it has made.
+type Dim = (HWND, Framebuffer, Option<(Instant, u32)>);
 
 thread_local! {
     static DIM: RefCell<Option<Dim>> = const { RefCell::new(None) };
 }
 
-/// How long XP's screen takes to turn gray behind Turn off computer and Log Off Windows
-/// (PROVISIONAL: "a second or two", not measured), in steps of the bar's motion timer.
-const FADE: Duration = Duration::from_millis(1500);
+/// XP's fade behind Turn off computer and Log Off Windows, measured on XP SP3 (2026-12-07): the
+/// screen keeps its colors for 1.65 s after the box shows, then makes a step toward gray
+/// (`toward_gray`) every 250 ms, 16 times. The timer looks at the clock every motion tick.
+const FADE_DELAY: Duration = Duration::from_millis(1650);
+const FADE_STEP: Duration = Duration::from_millis(250);
+const FADE_STEPS: u32 = 16;
 const FADE_TIMER: usize = 1;
 
 impl Hosted for DialogHost {
@@ -129,7 +132,7 @@ pub fn close() {
 fn dim_screen(screen: Rect, scale: bevel_core::scale::Scale, gray: bool) -> Option<Dim> {
     let mut shot = capture(screen)?;
     let s = scale;
-    let colors = gray.then(|| (shot.clone(), Instant::now()));
+    let fade = gray.then(|| (Instant::now(), 0));
     if !gray {
         for y in 0..shot.height {
             for x in 0..shot.width {
@@ -169,38 +172,45 @@ fn dim_screen(screen: Rect, scale: bevel_core::scale::Scale, gray: bool) -> Opti
     }
     // Under the Monitor Lines at once (brief 102).
     crate::monitor_lines::raise();
-    Some((hwnd, shot, colors))
+    Some((hwnd, shot, fade))
 }
 
-/// One step of XP's fade to gray on the dimming window `hwnd`; the timer stops once it is gray.
+/// The steps of XP's fade that are due on the dimming window `hwnd`; the timer stops after the last.
 fn fade_step(hwnd: HWND) {
-    let done = DIM.with(|d| {
+    let (moved, done) = DIM.with(|d| {
         let mut d = d.borrow_mut();
-        let Some((_, shot, fade)) = d.as_mut().filter(|(dim, ..)| *dim == hwnd) else { return true };
-        let Some((colors, began)) = fade.as_ref() else { return true };
-        let k = (began.elapsed().as_millis() * 256 / FADE.as_millis()).min(256) as u32;
-        for (p, &c) in shot.pixels.iter_mut().zip(&colors.pixels) {
-            *p = toward_gray(c, k);
+        let Some((_, shot, Some((began, made)))) = d.as_mut().filter(|(dim, ..)| *dim == hwnd) else {
+            return (false, true);
+        };
+        let due = began.elapsed().checked_sub(FADE_DELAY).map_or(0, |t| {
+            (t.as_millis() / FADE_STEP.as_millis()).min(FADE_STEPS as u128 - 1) as u32 + 1
+        });
+        for _ in *made..due {
+            shot.pixels.iter_mut().for_each(|p| *p = toward_gray(*p));
         }
-        if k == 256 {
-            *fade = None;
-        }
-        k == 256
+        let moved = due > *made;
+        *made = due;
+        (moved, due == FADE_STEPS)
     });
     // SAFETY: our own window.
     unsafe {
-        InvalidateRect(hwnd, null(), 0);
+        if moved {
+            InvalidateRect(hwnd, null(), 0);
+        }
         if done {
             KillTimer(hwnd, FADE_TIMER);
         }
     }
 }
 
-/// `p` turned toward its gray (its luminance) by `k`/256: 0 its color, 256 wholly gray.
-fn toward_gray(p: u32, k: u32) -> u32 {
+/// One step of XP's fade: each of `p`'s channels keeps 213/256 of itself and takes 43/256 of the
+/// pixel's gray (18, 182 and 54 256ths of red, green and blue), each part rounded down. Fitted to
+/// XP SP3's screen after its 16 steps (2026-12-07, wallpaper and Paint's colors): within 7 levels,
+/// 3 on average; XP's own reckoning is not known.
+fn toward_gray(p: u32) -> u32 {
     let ch = |s: u32| (p >> s) & 0xFF;
-    let l = (ch(16) * 299 + ch(8) * 587 + ch(0) * 114) / 1000;
-    let mix = |s: u32| (ch(s) * (256 - k) + l * k) / 256;
+    let g = (18 * ch(16) + 182 * ch(8) + 54 * ch(0)) >> 8;
+    let mix = |s: u32| ((ch(s) * 213) >> 8) + ((g * 43) >> 8);
     0xFF00_0000 | (mix(16) << 16) | (mix(8) << 8) | mix(0)
 }
 /// The screen's pixels, read through GDI.
@@ -534,15 +544,18 @@ mod tests {
         }
     }
 
-    /// XP's fade: the screen's own colors at its start, wholly gray at its end, between them
-    /// part of the way.
+    /// XP's fade after its 16 steps: near what XP SP3 showed (white 239, pure red 21, 9, 9, pure
+    /// blue 39, 39, 53), black stays black.
     #[test]
-    fn the_fade_goes_from_the_colors_to_gray() {
-        let red = 0xFFFF_0000;
-        assert_eq!(toward_gray(red, 0), red);
-        assert_eq!(toward_gray(red, 256), 0xFF4C_4C4C);
-        let half = toward_gray(red, 128);
-        assert!(half != red && half != 0xFF4C_4C4C && (half >> 16) & 0xFF > 0x4C, "{half:08X}");
-        assert_eq!(toward_gray(0xFF80_8080, 77), 0xFF80_8080, "a gray stays");
+    fn the_fade_ends_near_xps_grays() {
+        let end = |mut p: u32| {
+            (0..FADE_STEPS).for_each(|_| p = toward_gray(p));
+            [(p >> 16) & 0xFF, (p >> 8) & 0xFF, p & 0xFF]
+        };
+        let near = |p: u32, xp: [u32; 3]| end(p).iter().zip(xp).all(|(&a, b)| a.abs_diff(b) <= 7);
+        assert!(near(0xFFFF_FFFF, [239, 239, 239]), "{:?}", end(0xFFFF_FFFF));
+        assert!(near(0xFFFF_0000, [21, 9, 9]), "{:?}", end(0xFFFF_0000));
+        assert!(near(0xFF00_00FF, [39, 39, 53]), "{:?}", end(0xFF00_00FF));
+        assert_eq!(end(0xFF00_0000), [0, 0, 0]);
     }
 }

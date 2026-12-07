@@ -2360,8 +2360,11 @@ columns 17..81, rows 64..72.
   `-logoff-window`, a 1-pixel black edge, no Luna frame; the buttons' pictures 33 x 33 (white edge included) with
   their left edges at 55, 141, 226 (Turn off) and 84, 199 (Log Off), top 81; Cancel's border 244..301 x 169..186
   (the button 243, 168, 60 x 20 with its blended corners). Equal to the captures (0 pixels differ).
-- Behind them the screen fades from its colors to gray (its luminance), over 1.5 s in steps of 15 ms
-  (`dialogs::FADE`; PROVISIONAL: XP's own time not measured).
+- Behind them the screen fades to gray (measured on XP SP3 in VirtualBox, 2026-12-07): its colors
+  stay for 1.65 s after the box shows, then every 250 ms (16 steps, 4 s) each pixel moves about a
+  sixth of the way to a gray weighted toward green (`dialogs::toward_gray`: Rec. 709's weights with
+  red and blue swapped), a little darker each step; white ends at 239, pure red at 21, 9, 9. The
+  reckoning is a fit, within 7 levels of XP's end.
 - Run: the window 347 x 186 at (3, 380) of `winxp-truecolor-ctl-run`, the same layout as 2000's inside XP's frame;
   XP's picture 32 x 33 at (14, 47) of the window (shell32's 32x32 drawn one row taller, its row 8 twice).
 
