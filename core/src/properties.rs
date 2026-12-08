@@ -309,6 +309,21 @@ impl Part {
                 | Part::Apply
         )
     }
+
+    /// An option button. One list for the click's release, Space, the access key and the arrows:
+    /// the XP drawing choice, missing from three of four such lists, could be chosen only with
+    /// the arrows (the person's report of 2026-12-08).
+    pub fn is_option(self) -> bool {
+        matches!(
+            self,
+            Part::Look(_) | Part::LookXp | Part::LookSeven | Part::Colors(_) | Part::XpDrawn(_) | Part::WinKey(_) | Part::Lines(_) | Part::Shown(_)
+        )
+    }
+
+    /// A check box or an option button: what a click, Space or its access key flips or chooses.
+    pub fn is_choice(self) -> bool {
+        matches!(self, Part::Check(_)) || self.is_option()
+    }
 }
 
 /// The two designs: Internet Explorer 4's (Windows 95 with it, and 98) and Windows 2000's.
@@ -2430,7 +2445,7 @@ impl kit::Form for PropertiesWindow {
     fn key(&mut self, key: Key, mods: Mods) -> Option<Vec<Effect<Part>>> {
         let p = &mut self.props;
         let (list, programs) = (p.focus == Part::List, p.focus == Part::Programs);
-        let options = matches!(p.focus, Part::Look(_) | Part::LookXp | Part::LookSeven | Part::Colors(_) | Part::XpDrawn(_) | Part::WinKey(_) | Part::Lines(_) | Part::Shown(_));
+        let options = p.focus.is_option();
         let drop_list = is_list(p.focus).then_some(p.focus);
         match key {
             // A drop-down list: Enter takes the highlighted entry and Esc leaves the choice as it
@@ -2534,7 +2549,7 @@ impl kit::Form for PropertiesWindow {
         // what the key reaches is not hidden under it and Enter and Esc mean OK and Cancel.
         p.drop = None;
         match p.access_key(ch) {
-            Some(part @ (Part::Check(_) | Part::Look(_) | Part::LookXp | Part::LookSeven | Part::Colors(_) | Part::WinKey(_) | Part::Lines(_) | Part::Shown(_))) => {
+            Some(part) if part.is_choice() => {
                 p.focus = part;
                 p.choose(part);
             }
@@ -2558,7 +2573,7 @@ impl kit::Form for PropertiesWindow {
             Part::Programs => {
                 p.choose(Part::ProgramRow(p.programs.sel));
             }
-            f @ (Part::Check(_) | Part::Look(_) | Part::LookXp | Part::LookSeven | Part::Colors(_) | Part::WinKey(_) | Part::Lines(_) | Part::Shown(_)) => {
+            f if f.is_choice() => {
                 p.choose(f);
             }
             f if f.is_push_button() => return kit::activate(self, f),
@@ -2639,8 +2654,8 @@ impl kit::Form for PropertiesWindow {
     }
     fn release(&mut self, part: Part) -> Vec<Effect<Part>> {
         match part {
-            Part::Check(_) | Part::Look(_) | Part::LookXp | Part::LookSeven | Part::Colors(_) | Part::WinKey(_) | Part::Lines(_) | Part::Shown(_) => {
-                self.props.choose(part);
+            p if p.is_choice() => {
+                self.props.choose(p);
                 Vec::new()
             }
             p if p.is_push_button() || matches!(p, Part::TitleHelp | Part::TitleClose) => vec![Effect::Activate(p)],
@@ -3378,6 +3393,123 @@ mod tests {
             q.show_page(THEME);
             assert!(!q.enabled(Part::XpDrawn(true)) && !q.tab_stops().iter().any(|s| matches!(s, Part::XpDrawn(_))), "{style:?}");
         }
+    }
+
+    /// Whether a check box, option button or Start Menu Settings row shows as ticked or chosen.
+    fn shown_on(p: &Properties, part: Part) -> bool {
+        let v = &p.values;
+        match part {
+            Part::Check(c) => p.is_checked(c),
+            Part::ListRow(i) => p.is_on(SETTINGS[i]),
+            Part::Look(_) | Part::LookXp | Part::LookSeven => look_part(v) == part,
+            Part::Colors(d) => v.colors == d,
+            Part::XpDrawn(up) => v.xp_upscaled == up,
+            Part::WinKey(k) => v.windows_key == k,
+            Part::Lines(s) => v.monitor_lines == s,
+            Part::Shown(s) => v.programs == s,
+            _ => unreachable!("{part:?}"),
+        }
+    }
+
+    /// Every check box, option button, Start Menu Settings row and drop-down list on every page of
+    /// both windows, in each look and style (95, 98, 2000, XP, 7), at size 2 with XP drawn
+    /// upscaled: a click on it through the kit's own controller (what the window host does with
+    /// the mouse's press and release), Space on it and its access key each change it at once and
+    /// turn Apply on. The person's report of 2026-12-08: under XP "Exactly as it was, enlarged"
+    /// could not be clicked (the release, Space and the access key left `XpDrawn` out).
+    #[test]
+    fn every_choice_follows_a_click_space_and_its_key() {
+        use crate::theme::BarStyle;
+        let sans = Font::parse(include_str!("../tests/fixtures/ms-sans-serif-11px.font")).unwrap();
+        let tahoma = Font::parse(include_str!("../tests/fixtures/tahoma-11px.font")).unwrap();
+        let looks = [
+            (Era::Win95, BarStyle::Classic),
+            (Era::Win98, BarStyle::Classic),
+            (Era::Win2000, BarStyle::Classic),
+            (Era::Win2000, BarStyle::Xp),
+            (Era::Win2000, BarStyle::Seven),
+        ];
+        let mut counted = [0usize; 4];
+        for sheet in [Sheet::Taskbar, Sheet::Bevel95] {
+            for (era, style) in looks {
+                let font = if era == Era::Win2000 { &tahoma } else { &sans };
+                let fonts = Fonts { regular: font, bold: font };
+                let mut v = values();
+                (v.era, v.bar_style, v.xp_upscaled, v.portable, v.desktop) = (era, style, true, true, true);
+                for page in 0..sheet.pages().len() {
+                    let mut base = Properties::new(sheet, era, v);
+                    base.show_page(page);
+                    let fresh = || {
+                        let mut w = PropertiesWindow::new(base.clone(), &fonts);
+                        kit::Form::layout(&mut w, &fonts);
+                        w
+                    };
+                    let parts = fresh().layout.parts.clone();
+                    for (part, r) in parts {
+                        let what = format!("{sheet:?} {era:?} {style:?} {:?}: {part:?}", base.current_page());
+                        if !base.enabled(part) {
+                            continue;
+                        }
+                        if is_list(part) {
+                            // Opened by a click, an entry taken by a click on it.
+                            let mut w = fresh();
+                            let mut ctl = kit::Controller::default();
+                            let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+                            ctl.mouse_down(&mut w, x, y);
+                            ctl.mouse_up(&mut w, x, y);
+                            assert!(w.props.drop.is_some(), "{what}: the list opens");
+                            kit::Form::layout(&mut w, &fonts);
+                            let (i, row) = w.layout.parts.iter().filter_map(|&(p, r)| if let Part::DropRow(i) = p { Some((i, r)) } else { None }).next_back().unwrap();
+                            let (i, row) = if base.list_chosen(part) == Some(i) { (0, w.layout.rect(Part::DropRow(0)).unwrap()) } else { (i, row) };
+                            ctl.mouse_down(&mut w, row.x + 2, row.y + 2);
+                            ctl.mouse_up(&mut w, row.x + 2, row.y + 2);
+                            assert!(w.props.drop.is_none() && w.props.list_chosen(part) == Some(i) && w.props.enabled(Part::Apply), "{what}: entry {i}");
+                            counted[3] += 1;
+                            continue;
+                        }
+                        // (A heading row of Start Menu Settings has no box.)
+                        if !part.is_choice() && !matches!(part, Part::ListRow(_)) || !base.clone().choose(part) {
+                            continue;
+                        }
+                        let before = shown_on(&base, part);
+                        let expect = if part.is_option() { true } else { !before };
+                        // The click: a row of Start Menu Settings on its check box.
+                        let mut w = fresh();
+                        let (x, y) = if matches!(part, Part::ListRow(_)) { (r.x + 5, r.y + r.h / 2) } else { (r.x + r.w / 2, r.y + r.h / 2) };
+                        assert_eq!(kit::Form::hit(&w, x, y), Some(part), "{what}");
+                        let mut ctl = kit::Controller::default();
+                        ctl.mouse_down(&mut w, x, y);
+                        ctl.mouse_up(&mut w, x, y);
+                        assert_eq!(shown_on(&w.props, part), expect, "{what}: a click");
+                        // (Allow quarter sizes alone, at a whole size, changes nothing to apply.)
+                        assert!(w.props.enabled(Part::Apply) || part == Part::Check(Check::QuarterSizes), "{what}: Apply after a click");
+                        counted[0] += 1;
+                        // Space on it.
+                        let mut w = fresh();
+                        match part {
+                            Part::ListRow(i) => (w.props.focus, w.props.list_sel) = (Part::List, i),
+                            _ => w.props.focus = part,
+                        }
+                        kit::Controller::default().key(&mut w, Key::Space, Mods::default());
+                        assert_eq!(shown_on(&w.props, part), expect, "{what}: Space");
+                        counted[1] += 1;
+                        // Its access key (where the page has no other control with the same one).
+                        let key = label_of(era, part).and_then(|label| {
+                            let (text, k) = split_access_key(&label);
+                            k.and_then(|k| text.chars().nth(k))
+                        });
+                        if let Some(ch) = key.filter(|&ch| base.access_key(ch) == Some(part)) {
+                            let mut w = fresh();
+                            kit::Controller::default().access(&mut w, ch);
+                            assert_eq!(shown_on(&w.props, part), expect, "{what}: access key {ch}");
+                            counted[2] += 1;
+                        }
+                    }
+                }
+            }
+        }
+        // Every kind was reached (clicks, Space, access keys, lists), the XP choice among them.
+        assert!(counted.iter().all(|&n| n > 0), "{counted:?}");
     }
 
     /// The Folders page's hint fits its group in every look's letters (the owner's change of
