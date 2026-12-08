@@ -187,6 +187,13 @@ const
   CLSID_ShellLink = '{00021401-0000-0000-C000-000000000046}';
   { The Start with Windows value's name (platform/win/src/autostart.rs: VALUE). }
   RunValue = 'Bevel95';
+  { Windows' errors that have a plain meaning when Windows refuses to start Bevel95's program (Exec
+    returns False and its ResultCode is Windows' error, not an exit code: Inno's help, Exec; WinError.h).
+    225: an antivirus blocked it. 2 and 5 on a file the installer has just written: an antivirus may
+    have removed or be holding it. }
+  ErrorFileNotFound = 2;
+  ErrorAccessDenied = 5;
+  ErrorVirusInfected = 225;
 
 type
   TWin32FindDataW = record
@@ -278,6 +285,49 @@ end;
 function BevelSilent: Boolean;
 begin
   Result := HasParam('/VERYSILENT') or (HasParam('/SILENT') and HasParam('/SUPPRESSMSGBOXES'));
+end;
+
+{ Runs Bevel95's program File with Params and waits for it (Exec). False when Windows refused to start
+  it: Code is then Windows' error, written into Setup's log. The trials' seam, in Bevel95's test mode
+  only (BEVEL95_SETUP_TEST, as every other seam): BEVEL95_TEST_START_FAILS = "<first argument>=<error>"
+  makes that step's start fail with that error, as an antivirus would. }
+function RunBevel(File, Params, Dir: String; Show: Integer; var Code: Integer): Boolean;
+var
+  Fake, Step: String;
+  N: Integer;
+begin
+  Fake := '';
+  if GetEnv('BEVEL95_SETUP_TEST') <> '' then
+    Fake := GetEnv('BEVEL95_TEST_START_FAILS');
+  N := Pos('=', Fake);
+  Step := Copy(Fake, 1, N - 1);
+  if (N > 1) and (Pos(Step + ' ', Params + ' ') = 1) then
+  begin
+    Log('test mode: the start of bevel95.exe ' + Step + ' fails on purpose (BEVEL95_TEST_START_FAILS)');
+    Code := StrToIntDef(Copy(Fake, N + 1, Length(Fake)), 0);
+    Result := False;
+  end
+  else
+    Result := Exec(File, Params, Dir, Show, ewWaitUntilTerminated, Code);
+  if not Result then
+    Log('Windows did not start bevel95.exe ' + Copy(Params, 1, Pos(' ', Params + ' ') - 1) + ': Windows error ' + IntToStr(Code) + ' (' + SysErrorMessage(Code) + ')');
+end;
+
+{ The words when Windows refused to start Bevel95's program (RunBevel False). Kept out of them:
+  Windows' own sentence for 225, which frightens and adds nothing (the log has the code). }
+function VirusWords: String;
+begin
+  Result := 'Windows blocked Bevel95''s program as a possible virus. This is a false alarm from your antivirus program: Bevel95 is open source and contains nothing harmful.';
+end;
+
+function ProtectionHistory: String;
+begin
+  Result := '(for Windows'' own: Windows Security > Virus & threat protection > Protection history)';
+end;
+
+function MaybeRemoved(Code: Integer): Boolean;
+begin
+  Result := (Code = ErrorFileNotFound) or (Code = ErrorAccessDenied);
 end;
 
 { One install, update or removal at a time (the review of 2026-12-06): the lock BusyMutex is taken by
@@ -425,9 +475,15 @@ begin
   Params := '--prepare-install "' + ExpandConstant('{app}') + '" "' + AnswerFile + '"';
   if BevelSilent then
     Params := Params + ' --silent';
-  if not Exec(Bar, Params, ExpandConstant('{tmp}'), SW_SHOWNORMAL, ewWaitUntilTerminated, Code) then
+  { Windows refused to start it (an antivirus, 2026-12-08): none of Bevel95's code ran. }
+  if not RunBevel(Bar, Params, ExpandConstant('{tmp}'), SW_SHOWNORMAL, Code) then
   begin
-    Result := 'Bevel95 could not prepare the installation (' + SysErrorMessage(Code) + '). Nothing was changed.';
+    if Code = ErrorVirusInfected then
+      Result := VirusWords + #13#10#13#10 + 'You can allow it in your antivirus ' + ProtectionHistory + ', or use the portable zip from the same download page instead.' + #13#10#13#10 + 'Nothing was changed.'
+    else if MaybeRemoved(Code) then
+      Result := 'Bevel95''s program could not be started: it is missing or blocked just after it was unpacked. An antivirus program may have removed it: see your antivirus''s history ' + ProtectionHistory + ', or use the portable zip from the same download page.' + #13#10#13#10 + 'Nothing was changed.'
+    else
+      Result := 'Bevel95 could not prepare the installation (' + SysErrorMessage(Code) + '). Nothing was changed.';
     Exit;
   end;
   if FileExists(AnswerFile) then
@@ -475,7 +531,7 @@ begin
     step out at all (an old bevel95.exe left in place by Skip answers an argument it does not know
     with 2, a crash). }
   FinishHandledBar := False;
-  if Exec(ExpandConstant('{app}\bevel95.exe'), Params, ExpandConstant('{app}'), SW_SHOWNORMAL, ewWaitUntilTerminated, Code) then
+  if RunBevel(ExpandConstant('{app}\bevel95.exe'), Params, ExpandConstant('{app}'), SW_SHOWNORMAL, Code) then
   begin
     FinishRan := True;
     FinishHandledBar := (Code = 0) or (Code = FinishFailedCode);
@@ -491,7 +547,14 @@ begin
   begin
     FinishRan := True;
     FinishFailed := True;
-    SuppressibleMsgBox('Bevel95''s files were copied, but its last installation step could not be run (' + SysErrorMessage(Code) + ').' + #13#10#13#10 + 'Run this installer again to repair it. Your settings are kept.', mbError, MB_OK, IDOK);
+    { Windows refused to start the installed program (an antivirus, 2026-12-08): the files are in
+      place, so "Nothing was changed" would not be true. }
+    if Code = ErrorVirusInfected then
+      SuppressibleMsgBox('The new files are in place, but Bevel95 could not be started.' + #13#10#13#10 + VirusWords + #13#10#13#10 + 'You can allow it in your antivirus ' + ProtectionHistory + ', then run this installer again to finish. Your settings are kept.', mbError, MB_OK, IDOK)
+    else if MaybeRemoved(Code) then
+      SuppressibleMsgBox('The new files are in place, but Bevel95 could not be started: its program is missing or blocked just after it was copied. An antivirus program may have removed it: see your antivirus''s history ' + ProtectionHistory + ', then run this installer again to finish. Your settings are kept.', mbError, MB_OK, IDOK)
+    else
+      SuppressibleMsgBox('Bevel95''s files were copied, but its last installation step could not be run (' + SysErrorMessage(Code) + ').' + #13#10#13#10 + 'Run this installer again to repair it. Your settings are kept.', mbError, MB_OK, IDOK);
   end;
   { The bar the install closed comes back only when the finish step did not get as far as deciding
     about it, and only when the installed bar says its pictures fit it (the review of 2026-12-05,
@@ -667,9 +730,15 @@ begin
   Params := '--prepare-uninstall "' + ExpandConstant('{app}') + '" "' + AnswerFile + '"';
   if BevelSilent then
     Params := Params + ' --silent';
-  if not Exec(Bar, Params, ExpandConstant('{tmp}'), SW_SHOWNORMAL, ewWaitUntilTerminated, Code) then
+  if not RunBevel(Bar, Params, ExpandConstant('{tmp}'), SW_SHOWNORMAL, Code) then
   begin
-    ProgramNotRun('Bevel95''s own program could not be started (' + SysErrorMessage(Code) + ')');
+    { (Windows refused to start it: an antivirus, 2026-12-08, where the code says so.) }
+    if Code = ErrorVirusInfected then
+      ProgramNotRun('Windows blocked Bevel95''s own program as a possible virus (a false alarm from your antivirus program)')
+    else if MaybeRemoved(Code) then
+      ProgramNotRun('Bevel95''s own program could not be started: it is missing or blocked (an antivirus program may have removed it)')
+    else
+      ProgramNotRun('Bevel95''s own program could not be started (' + SysErrorMessage(Code) + ')');
     Exit;
   end;
   if FileExists(AnswerFile) then

@@ -4900,6 +4900,26 @@ mod tests {
         assert!(iss.contains("function GetCustomSetupExitCode: Integer;") && iss.contains("    if Code <> 0 then\n    begin\n      FinishFailed := True;"));
         assert!(iss.contains("HasParam('/VERYSILENT') or (HasParam('/SILENT') and HasParam('/SUPPRESSMSGBOXES'))"));
         assert!(iss.contains("#ifdef SetupIcon\n"));
+        // 2026-12-08 (a person's antivirus blocked every unpacked copy): when Windows refuses to start
+        // Bevel95's program, Exec's ResultCode is Windows' error. Every waited start of it goes through
+        // RunBevel (the prepare, finish and prepare-uninstall steps; --art-fits only logs), whose seam
+        // is dead outside Bevel95's test mode; the codes are Windows' own.
+        use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_VIRUS_INFECTED};
+        assert!(iss.contains(&format!("  ErrorFileNotFound = {ERROR_FILE_NOT_FOUND};")));
+        assert!(iss.contains(&format!("  ErrorAccessDenied = {ERROR_ACCESS_DENIED};")));
+        assert!(iss.contains(&format!("  ErrorVirusInfected = {ERROR_VIRUS_INFECTED};")));
+        assert_eq!(iss.matches("ewWaitUntilTerminated").count(), 2, "RunBevel and --art-fits only");
+        assert_eq!(iss.matches("RunBevel(").count(), 4, "the function and its three calls");
+        assert!(iss.contains("  if GetEnv('BEVEL95_SETUP_TEST') <> '' then\n    Fake := GetEnv('BEVEL95_TEST_START_FAILS');"));
+        assert_eq!(iss.matches("BEVEL95_TEST_START_FAILS").count(), 3, "read in one place only (and named in a comment and the log)");
+        assert_eq!(iss.matches("if Code = ErrorVirusInfected then").count(), 3, "each of the three places");
+        assert_eq!(iss.matches("else if MaybeRemoved(Code) then").count(), 3, "each of the three places");
+        // Before the files nothing was changed; after them that would not be true.
+        assert!(iss.contains("', or use the portable zip from the same download page instead.' + #13#10#13#10 + 'Nothing was changed.'"));
+        assert!(iss.contains("'Bevel95''s program could not be started: it is missing or blocked just after it was unpacked."));
+        assert!(iss.contains("SuppressibleMsgBox('The new files are in place, but Bevel95 could not be started.' + #13#10#13#10 + VirusWords"));
+        assert!(iss.contains("SuppressibleMsgBox('The new files are in place, but Bevel95 could not be started: its program is missing or blocked just after it was copied."));
+        assert_eq!(iss.matches("Nothing was changed.").count(), 6, "BUSY, and the prepare step's: cannot, refused, its general one and the two new cases");
     }
 
     /// W2: only another user than the signed-in shell's is refused; the same user, elevated or not
