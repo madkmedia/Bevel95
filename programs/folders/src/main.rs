@@ -6309,6 +6309,12 @@ fn open_arg(arg: &str) {
 /// The folders handed over and not asked for yet (their message still queued) are asked for now.
 fn open_pending() {
     let opens = PENDING_OPEN.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
+    // Without a window of its own (file jobs still running) the program hears no change of look
+    // (the bar tells windows only), so it reads the look again before a handed-over folder opens:
+    // the look as settings.txt says, or as the welcome previews it (2026-12-08).
+    if !opens.is_empty() && kit::windows::<FolderHost>().is_empty() {
+        <FolderHost as kit::Hosted>::look_changed();
+    }
     for arg in opens {
         open_arg(&arg);
     }

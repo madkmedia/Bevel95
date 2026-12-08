@@ -2,6 +2,7 @@
 //! colors (True Color, 256 Colors or 16 Colors) and the size from Bevel95's settings.txt, and that look's
 //! letters (stored in the program: `font::letters`). A program reads it when it
 //! starts and again when the bar says its look or size changed (`kit::Hosted::look_changed`).
+//! While the bar's welcome holds the settings, what it previews is read instead (`preview`).
 
 
 use bevel_core::config;
@@ -62,8 +63,14 @@ fn xp_frame(style: theme::BarStyle) -> bool {
 
 fn settings() -> config::Config {
     // Missing or unreadable: the defaults (only read here; the bar keeps the file).
-    let text = crate::state_file::read(&data_dir().join("settings.txt")).text().unwrap_or_default();
+    let text = settings_read().text().unwrap_or_default();
     with_icon_style(xp_as_2000(config::parse(&text).0))
+}
+
+/// settings.txt as the programs see it: while the bar's welcome holds the settings (nothing saved
+/// before its OK), the settings it previews, as if saved (`preview`); else the file.
+fn settings_read() -> crate::state_file::Read {
+    crate::preview::or_file(crate::preview::text(), || crate::state_file::read(&data_dir().join("settings.txt")))
 }
 
 /// Today's icons in the old style or not (`icon_style`, by hand only): the program follows the
@@ -91,7 +98,7 @@ pub type FolderTabs = (bevel_core::folder::tabs::Place, bevel_core::folder::tabs
 /// and a window keeps its tabs as they are; an unreadable file is never taken for "off". (The
 /// look itself still falls back to the defaults on such a file, as it always did.)
 pub fn load_with_tabs() -> (Era, Look, Option<FolderTabs>) {
-    let (settings, tabs) = settings_and_tabs(crate::state_file::read(&data_dir().join("settings.txt")));
+    let (settings, tabs) = settings_and_tabs(settings_read());
     let scale = settings.scale_at(main_screen().1);
     (settings.era, for_settings(&settings, scale), tabs)
 }

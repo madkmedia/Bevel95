@@ -51,6 +51,7 @@ pub mod on_top;
 pub mod panic;
 pub mod picture_file;
 pub mod pointer;
+pub mod preview;
 pub mod quiet;
 pub mod recycle;
 pub mod undo;

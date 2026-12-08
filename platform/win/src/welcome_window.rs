@@ -51,24 +51,29 @@ pub fn held() -> bool {
 
 /// The hold begins with `text`; the check for a new version waits meanwhile (W1).
 fn begin_hold(text: String) {
+    // Bevel95's other programs show what is held, as if it were saved (`preview`; nothing on disk).
+    bevel_winkit::preview::publish(&text);
     *held_text() = Some(text);
     crate::update_check::hold(true);
 }
 
 /// The hold ends (OK written, or the trial closed): the check for a new version counts its first
-/// delay from now.
+/// delay from now, and the other programs read settings.txt again (OK wrote what they were shown).
 fn end_hold() {
     held_text().take();
+    bevel_winkit::preview::withdraw();
     crate::update_check::hold(false);
 }
 
 /// A save of settings.txt (`bar::change_settings`): while held, `f` changes the held text and None
-/// is returned (nothing to write); else `f` comes back to be written as ever.
+/// is returned (nothing to write); else `f` comes back to be written as ever. A held change is
+/// shown to the other programs at once (`preview`), before the bar tells them the look changed.
 pub fn hold_change<F: FnOnce(&str) -> String>(f: F) -> Option<F> {
     let mut held = held_text();
     match held.as_mut() {
         Some(text) => {
             *text = f(text);
+            bevel_winkit::preview::publish(text);
             None
         }
         None => Some(f),
@@ -335,6 +340,8 @@ fn finish(ok: bool) {
         }
         end_hold();
         log("welcome: the owner's trial closed without OK; its choices put back");
+        // The other programs read settings.txt again, as it now is.
+        kit::tell_programs_look_changed();
         return;
     }
     match write_held(&path, &answers) {
@@ -414,9 +421,14 @@ mod tests {
         assert!(hold_change(|t: &str| config::with_setting(t, "scale", "3")).is_none());
         assert!(hold_change(|t: &str| config::with_setting(t, "desktop", "no")).is_none());
         assert!(!path.exists(), "nothing written while held");
+        // The other programs see what is held, as if saved (JOB 1 of 2026-12-08).
+        let shown = bevel_winkit::preview::text().expect("the held settings are shown to the programs");
+        assert_eq!(Some(shown.clone()), held_text().clone());
+        assert_eq!(config::parse(&shown).0.scale, Some(Scale::whole(3)));
         // The bar ends before OK.
         end_hold();
         assert!(!path.exists());
+        assert_eq!(bevel_winkit::preview::text(), None, "nothing left behind");
         assert!(!crate::update_check::held());
         assert!(hold_change(|t: &str| t.to_string()).is_some(), "saves go to the file again");
         // The next start is a first start again; OK's write fails (a folder where the file
@@ -430,9 +442,15 @@ mod tests {
         assert!(hold_change(|t: &str| config::with_setting(t, "colors", "16")).is_none(), "a later save is held too, never written as defaults");
         std::fs::remove_dir_all(&path).unwrap();
         // OK again: written.
+        let shown = bevel_winkit::preview::text().expect("still shown while the write failed");
+        assert!(shown.contains("colors = 16"));
         let written = write_held(&path, &answers).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
         assert!(!held() && !crate::update_check::held());
+        assert_eq!(bevel_winkit::preview::text(), None, "after OK the programs read the file");
+        // What the programs were shown is what OK saved: no second change at OK.
+        let (was, now) = (config::parse(&shown).0, config::parse(&written).0);
+        assert_eq!((was.era, was.bar_style, was.scale, was.colors), (now.era, now.bar_style, now.scale, now.colors));
         let settings = config::parse(&written).0;
         assert_eq!((settings.era, settings.scale), (Era::Win98, Some(Scale::whole(3))));
         assert!(written.contains("colors = 16"), "the save made while the write failed is in");
