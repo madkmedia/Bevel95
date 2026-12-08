@@ -19,6 +19,9 @@
 #      line that is exactly "Co-authored-by: <entry>" for an entry of `$CoAuthors` below (a person
 #      agreed to be credited, by their GitHub no-reply address) is taken out before those scans.
 #      The script checks the entries and itself (`Test-CoAuthorRule`) every time it starts.
+#      One more exception: an author or committer listed in `$AcceptedOutside` (the outside author
+#      of a pull request the owner decided to take) passes, but only on a commit that a merge commit
+#      of the public identity brings in; their messages and lines are scanned like any other.
 #   4. Every line those commits add, file by file, against the same list (a private word committed
 #      and then removed in a later commit would still go public in the history).
 #   5. Every file name those commits add or change, and the bytes of every binary file they add or
@@ -42,9 +45,20 @@ $CoAuthors = @(
     "mattisking <412168+mattisking${at}users.noreply.github.com>",
     "ThePfeiffenator <306883484+ThePfeiffenator${at}users.noreply.github.com>"
 )
+# The outside authors of pull requests the owner decided to take, each exactly as their commits
+# name them (author and committer). Allowed ONLY for commits that a merge commit made by the public
+# identity brings in (reachable from its second parent, not from its first); anywhere else such an
+# identity fails as before. An entry is added only on the owner's word, never an AI helper or a bot.
+# (The at sign again by `$at`.)
+$AcceptedOutside = @(
+    "mflr0 <mflr0${at}onionmail.org>"
+)
 $coAuthorShape = '^(?<login>[A-Za-z0-9-]{1,39}) <\d+\+\k<login>\x40users\.noreply\.github\.com>$'
 $aiName = '(?i)claude|anthropic|copilot|openai|gpt|gemini|\[bot\]'
 $aiNote = '(?im)^\s*co-authored-by:|generated with'
+foreach ($entry in $AcceptedOutside) {
+    if ($entry -match $aiName -or $entry -notmatch '^[^<>]+ <[^<>\s]+\x40[^<>\s]+>$') { throw "Stopped: '$entry' in `$AcceptedOutside is not a name with an address, or names an AI helper or a bot." }
+}
 
 # Whether an entry may stand in `$CoAuthors`: a GitHub login with its own no-reply address, and no
 # AI helper's or bot's name anywhere in it.
@@ -159,13 +173,32 @@ if ($LASTEXITCODE -ne 0) {
 } else {
     $range = @('HEAD', '--not', '--remotes')
     $count = [int](git -C $root rev-list --count @range)
-    $people = @(git -C $root log --format="%an <%ae>%n%cn <%ce>" @range | Sort-Object -Unique)
     Write-Host "Commits not yet pushed: $count. Their authors and committers:"
     $public = "$Name <$Email>"
-    foreach ($p in $people) {
-        if ($p -ceq $public) { Write-Host "  $p" }
-        else { Write-Host "  NOT THE PUBLIC IDENTITY: one author or committer (not shown here: see git log)" -ForegroundColor Red; $failed++ }
+    # The commits that merge commits of the public identity bring in (from the merge's second
+    # parent, not reachable from its first): only there may an accepted outside author stand.
+    $merged = @{}
+    foreach ($row in @(git -C $root log --merges --format="%H|%P|%an <%ae>|%cn <%ce>" @range)) {
+        $hash, $parents, $author, $committer = $row -split '\|', 4
+        $p = @($parents -split ' ')
+        if ($p.Count -ne 2 -or $author -cne $public -or $committer -cne $public) { continue }
+        foreach ($c in @(git -C $root rev-list $p[1] --not $p[0])) { $merged[$c] = $true }
     }
+    $seen = @{}
+    $outside = 0
+    foreach ($row in @(git -C $root log --format="%H|%an <%ae>|%cn <%ce>" @range)) {
+        $hash, $author, $committer = $row -split '\|', 3
+        foreach ($p in @($author, $committer)) {
+            if ($p -ceq $public) {
+                if (-not $seen.ContainsKey($p)) { Write-Host "  $p"; $seen[$p] = $true }
+            } elseif ($merged.ContainsKey($hash) -and @($AcceptedOutside | Where-Object { $_ -ceq $p }).Count -gt 0) {
+                $outside++
+            } else {
+                Write-Host "  NOT THE PUBLIC IDENTITY: one author or committer of $($hash.Substring(0, 7)) (not shown here: see git log)" -ForegroundColor Red; $failed++
+            }
+        }
+    }
+    if ($outside) { Write-Host "  ($outside author/committer entries are accepted outside authors of pull requests merged by the public identity: `$AcceptedOutside)" }
     $added = 0
     $binaries = 0
     foreach ($hash in @(git -C $root rev-list @range)) {
@@ -228,4 +261,4 @@ if ($failed) {
     Write-Host "Found $failed problem(s): DO NOT PUSH. Repair them first." -ForegroundColor Red
     exit 1
 }
-Write-Host "Clean: nothing private found, every unpushed commit is the public identity's. Nothing was pushed."
+Write-Host ("Clean: nothing private found, every unpushed commit is the public identity's{0}. Nothing was pushed." -f $(if ($outside) { " (or an accepted outside author's, in a pull request it merged)" } else { '' }))
