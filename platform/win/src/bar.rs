@@ -613,23 +613,43 @@ impl App {
     /// 200%; none at other sizes and styles (those keep the enlarging).
     pub fn seven_native(&self) -> Option<bevel_core::seven::Dpi> {
         use bevel_core::seven::Dpi;
-        (self.bar_style == bevel_core::theme::BarStyle::Seven)
-            .then(|| Dpi::from_quarters(self.scale.quarters()))
-            .flatten()
-            .filter(|&d| d != Dpi::P100)
+        self.seven_menu_dpi().filter(|&d| d != Dpi::P100)
     }
 
-    /// The scale Windows 7's Start menu is laid out and drawn for in the screen's own pixels
-    /// (brief 119): under the 7 style at every size, 100% included (its window is then not enlarged:
-    /// `popup::popup_scale`); none under the other styles.
+    /// The scale Windows 7's Start menu is laid out and drawn for (brief 119): under the 7 style at
+    /// every size, 100% included; none under the other styles. Above 2 it is the measured size whose
+    /// picture is enlarged (`seven::enlarged`, 2026-12-08); up to 2 the size itself, in the screen's
+    /// own pixels.
     pub fn seven_menu_dpi(&self) -> Option<bevel_core::seven::Dpi> {
-        (self.bar_style == bevel_core::theme::BarStyle::Seven).then(|| bevel_core::seven::Dpi::from_quarters(self.scale.quarters())).flatten()
+        (self.bar_style == bevel_core::theme::BarStyle::Seven).then(|| bevel_core::seven::enlarged(self.scale.quarters()).0)
+    }
+
+    /// Under the 7 style above 2 (2026-12-08): how much the measured size's picture is enlarged
+    /// (`seven::enlarged`); 1 everywhere else. Windows 7's Start menu, its popups, tooltips and box
+    /// of hidden icons are enlarged by it; the bar by `bar_scale`.
+    pub fn seven_factor(&self) -> Scale {
+        if self.bar_style == bevel_core::theme::BarStyle::Seven { bevel_core::seven::enlarged(self.scale.quarters()).1 } else { Scale::ONE }
     }
 
     /// The bar window's own scale: 1 while Windows 7's bar is drawn at the screen's pixels
-    /// (`seven_native`), else the size in force (popups and other windows always use `scale`).
+    /// (`seven_native`), the factor its measured picture is enlarged by under 7 above 2 (2026-12-08:
+    /// at 2.75 and 3.25 the 100% bar, so the factor is the whole size over 1), else the size in force
+    /// (popups and other windows always use `scale`).
     pub fn bar_scale(&self) -> Scale {
-        if self.seven_native().is_some() { Scale::ONE } else { self.scale }
+        if self.bar_style == bevel_core::theme::BarStyle::Seven && self.scale.quarters() > 8 {
+            self.seven_factor()
+        } else if self.seven_native().is_some() {
+            Scale::ONE
+        } else {
+            self.scale
+        }
+    }
+
+    /// The scale the bar's live program pictures are drawn at: the final size, except under 7 above
+    /// 2, where they are drawn at the measured size and enlarged with the bar (2026-12-08: the
+    /// whole picture one consistent enlargement), so 1.
+    pub fn final_scale(&self) -> Scale {
+        if self.seven_factor().quarters() > 4 { Scale::ONE } else { self.bar_scale() }
     }
 
     /// The bar's height in its own (`bar_scale`) pixels.
@@ -3906,11 +3926,21 @@ fn paint_bar(bar: HWND) {
             (paint::paint_bar(&mut fb, app.theme, &app.fonts(), &state), Vec::new())
         };
         app.task_row = layout.scroll.map_or(0, |s| s.row); // within the rows there are now
+        // Under 7 above 2 (2026-12-08) the live pictures are drawn at the measured size and
+        // enlarged with the bar: one consistent picture.
+        let final_scale = app.final_scale();
+        if final_scale != bar_scale {
+            for (r, icon) in &finals {
+                paint::draw_final_icon(&mut fb, final_scale, *r, icon);
+            }
+        }
         let mut screen = if upscaled { bevel_core::xp4::upscale(&fb, &ops, bar_scale) } else { bar_scale.enlarge(&fb) };
         // XP's and 7's live pictures at their final size over the enlarged bar (the owner,
         // 2026-11-25: a deliberate exception to "paint at 1x and enlarge").
-        for (r, icon) in &finals {
-            paint::draw_final_icon(&mut screen, bar_scale, *r, icon);
+        if final_scale == bar_scale {
+            for (r, icon) in &finals {
+                paint::draw_final_icon(&mut screen, bar_scale, *r, icon);
+            }
         }
         blit(hdc, &screen, width);
         // Where the icons and the well are on the screen: for programs that ask where their
@@ -3980,9 +4010,10 @@ pub fn ask_start_pictures_now() {
 }
 
 /// What the box of hidden icons needs to open (brief 125), under the 7 style with icons hidden:
-/// its scale, the hidden icons in their order, the column it is centred on (the arrow's picture's
-/// middle, on the screen), the bar's top row and the screen.
-pub fn tray_box_anchor() -> Option<(bevel_core::seven::Dpi, Vec<tray::Key>, i32, i32, Rect)> {
+/// its scale and the factor its picture is enlarged by (above 2, 2026-12-08; else 1), the hidden
+/// icons in their order, the column it is centred on (the arrow's picture's middle, on the
+/// screen), the bar's top row and the screen.
+pub fn tray_box_anchor() -> Option<(bevel_core::seven::Dpi, Scale, Vec<tray::Key>, i32, i32, Rect)> {
     with_app(|app| {
         let dpi = app.seven_menu_dpi()?;
         if app.bar_style != theme::BarStyle::Seven || app.tray_hidden.is_empty() {
@@ -3992,7 +4023,7 @@ pub fn tray_box_anchor() -> Option<(bevel_core::seven::Dpi, Vec<tray::Key>, i32,
         let s = app.bar_scale();
         let centre = app.placed.left + s.at(bevel_core::seven::overflow_centre(app.seven_native().unwrap_or_default(), arrow.x));
         let m = app.monitor;
-        Some((dpi, app.tray_hidden.clone(), centre, app.bar_top_on_screen(), Rect::new(m.left, m.top, rect_w(&m), rect_h(&m))))
+        Some((dpi, app.seven_factor(), app.tray_hidden.clone(), centre, app.bar_top_on_screen(), Rect::new(m.left, m.top, rect_w(&m), rect_h(&m))))
     })
     .flatten()
 }
@@ -4048,7 +4079,7 @@ fn final_pictures(app: &App, state: &mut Bar, width_1x: i32) -> Vec<(Rect, Icon)
     let mut wanted: Vec<(String, i32)> = Vec::new();
     let mut out = Vec::new();
     for (which, r) in boxes {
-        let side = app.bar_scale().rect(r).w;
+        let side = app.final_scale().rect(r).w;
         let window = |t: usize| app.groups.get(t).and_then(|g| app.group_big_icon(g)).filter(|i| i.width >= side);
         let mut file = |path: String| {
             let found = seven_store::picture_at(&path, side);

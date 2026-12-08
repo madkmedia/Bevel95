@@ -437,7 +437,8 @@ pub fn open_start(bar: HWND, by_keyboard: bool) {
     if let Some(dpi) = with_app(|app| app.seven_menu_dpi()).flatten() {
         // Windows 7's menu is laid out and drawn at the scale, in the screen's own pixels (brief
         // 119): its room is the screen's rows above the button.
-        let room = with_app(|app| button.y - app.monitor.top).unwrap_or(room);
+        // Above 2 (2026-12-08) in the measured size's rows: the menu is enlarged by the factor.
+        let room = with_app(|app| app.seven_factor().old_fit(button.y - app.monitor.top)).unwrap_or(room);
         let (kind, mut menu) = seven_start_menu(room, dpi);
         menu.show_keys = by_keyboard;
         open_root(bar, kind, menu, MenuStyle::SevenStart, At::StartButton(button));
@@ -535,8 +536,21 @@ fn start_menu_shown(era: Era, opts: bevel_core::config::StartOptions, small: boo
 /// The scale a menu's window is enlarged by: none for Windows 7's Start menu (brief 119: laid out
 /// and drawn at the scale in the screen's own pixels), the size in force for every other menu (its
 /// cascades, the bar's menus: their look is enlarged as before).
+/// Under 7 above 2 (2026-12-08) Windows 7's menus are laid out at the measured size and enlarged by
+/// its factor (`App::seven_factor`; 1 up to 2).
 fn popup_scale(app: &crate::bar::App, style: MenuStyle) -> Scale {
-    if matches!(style, MenuStyle::SevenStart | MenuStyle::SevenPopup | MenuStyle::SevenList) { Scale::ONE } else { app.scale }
+    if is_seven(style) { app.seven_factor() } else { app.scale }
+}
+
+fn is_seven(style: MenuStyle) -> bool {
+    matches!(style, MenuStyle::SevenStart | MenuStyle::SevenPopup | MenuStyle::SevenList)
+}
+
+/// The scale a menu's live program pictures are drawn at: its window's (`popup_scale`), except
+/// Windows 7's menus above 2, whose pictures are drawn at the measured size and enlarged with the
+/// menu (2026-12-08), so 1.
+fn finals_scale(app: &crate::bar::App, style: MenuStyle) -> Scale {
+    if is_seven(style) { Scale::ONE } else { popup_scale(app, style) }
 }
 
 /// Under the 7 style (brief 120): Windows' own popup menus in Windows 7's look, and a stack's list
@@ -667,7 +681,7 @@ fn show_root(bar: HWND, kind: Kind, menu: Menu, style: MenuStyle, layout: MenuLa
     };
     let start = matches!(kind, Kind::Start | Kind::XpStart(..) | Kind::SevenStart(..) | Kind::QuickList(_));
     let mut menu = menu;
-    let scale = with_app(|app| popup_scale(app, style)).unwrap_or_default();
+    let scale = with_app(|app| finals_scale(app, style)).unwrap_or_default();
     let finals = start_finals(&kind, &mut menu, &layout, scale);
     let popup = Popup { hwnd, kind, menu, style, layout, rect, parent_entry: None, previous, tracking: false, finals, layered, coverage: Vec::new(), pending: false };
     with_app(|app| app.menus.push(popup));
@@ -936,7 +950,7 @@ fn seven_open_all(level: usize, highlight_first: bool) {
 fn seven_back(level: usize) {
     seven_change(level, bevel_core::seven_start::close_list);
     with_app(|app| {
-        let scale = app.menus.get(level).map(|p| popup_scale(app, p.style))?;
+        let scale = app.menus.get(level).map(|p| finals_scale(app, p.style))?;
         let Popup { kind, menu, layout, finals, .. } = app.menus.get_mut(level)?;
         *finals = start_finals(kind, menu, layout, scale);
         Some(())
@@ -2058,6 +2072,7 @@ fn seven_scroll_press(hwnd: HWND, x: i32, y: i32) -> bool {
     let Some((level, s)) = seven_scroll_bar(hwnd) else {
         return false;
     };
+    let (x, y) = in_layout(hwnd, x, y);
     if !s.bar.contains(x, y) {
         return false;
     }
@@ -2087,10 +2102,23 @@ fn seven_drag(hwnd: HWND, y: i32) -> bool {
         return false;
     }
     if let Some((level, s)) = seven_scroll_bar(hwnd) {
+        let (_, y) = in_layout(hwnd, 0, y);
         let top = s.top_for(y - grab);
         seven_scroll_to(level, |_, _, _| top);
     }
     true
+}
+
+/// A point of the menu window `hwnd` (pixels from its corner) in its layout's pixels (Windows 7's
+/// menus above 2 are enlarged: 2026-12-08; else the same point). A point outside stays outside.
+fn in_layout(hwnd: HWND, x: i32, y: i32) -> (i32, i32) {
+    with_app(|app| {
+        let popup = app.menus.iter().find(|p| p.hwnd == hwnd)?;
+        let s = popup_scale(app, popup.style);
+        Some((s.old(x), s.old(y)))
+    })
+    .flatten()
+    .unwrap_or((x, y))
 }
 
 /// The thumb let go. True if it was held.
@@ -2122,10 +2150,20 @@ fn render(app: &crate::bar::App, popup: &Popup, back: u32) -> Framebuffer {
     // XP's Start menu above size 1 upscaled (brief 121): its parts with masters drawn again.
     let upscaled = popup.style == MenuStyle::XpStart && app.xp_upscaled && scale.quarters() > 4;
     let ((), ops) = bevel_core::xp4::record(|| paint::paint_menu(&mut fb, app.theme, &app.fonts(), &popup.menu, popup.style, &popup.layout));
+    // Windows 7's menus: the pictures at the measured size, enlarged with the menu (2026-12-08;
+    // up to 2 the factor is 1, so nothing changes there).
+    let finals_scale = finals_scale(app, popup.style);
+    if finals_scale != scale {
+        for (r, icon) in &popup.finals {
+            paint::draw_final_icon(&mut fb, finals_scale, *r, icon);
+        }
+    }
     let mut big = if upscaled { bevel_core::xp4::upscale_on(&fb, &under, &ops, scale) } else { scale.enlarge(&fb) };
     // XP's and 7's program pictures at their final size (the owner, 2026-11-25).
-    for (r, icon) in &popup.finals {
-        paint::draw_final_icon(&mut big, scale, *r, icon);
+    if finals_scale == scale {
+        for (r, icon) in &popup.finals {
+            paint::draw_final_icon(&mut big, scale, *r, icon);
+        }
     }
     big
 }

@@ -3601,6 +3601,18 @@ fn xp_scenes() -> Vec<Scene> {    use bevel_core::paint::PointerPart;
             caption: "7 bar style at 2x: the same pictures given at 64 and drawn at their final size over the enlarged bar (the owner, 2026-11-25: a deliberate exception to enlarging)",
             image: seven_soft_scene(2),
         },
+        Scene {
+            section: "Windows 7 (bar style)",
+            name: "win7-size-3-start-menu".into(),
+            caption: "7 bar style at size 3 (2026-12-08): the bar and the Start menu at 150%, enlarged 2x (sizes above 2 are a measured size's picture enlarged)",
+            image: seven_size_scene(12, false),
+        },
+        Scene {
+            section: "Windows 7 (bar style)",
+            name: "win7-size-4-start-menu".into(),
+            caption: "7 bar style at size 4 (2026-12-08): the bar and the Start menu at 200%, enlarged 2x",
+            image: seven_size_scene(16, false),
+        },
     ]
 }
 
@@ -3753,6 +3765,77 @@ fn seven_start_scene() -> Framebuffer {
     paint::paint_menu(&mut fb, theme, &fonts, &menu, MenuStyle::SevenStart, &layout);
     screen.blit(&fb, 0, 560 - layout.height);
     screen
+}
+
+/// The 7 bar with the Start menu open above it, drawn for Windows 7's scale `dpi` in the screen's
+/// own pixels (made-up names; the user "User"): the menu at the left over a made-up blue desktop,
+/// the bar under it, one and a half times as wide as the menu.
+fn seven_size_base(dpi: bevel_core::seven::Dpi) -> Framebuffer {
+    let theme = &bevel_core::theme::WIN7;
+    let (regular, bold) = (load_font(theme, false), load_font(theme, true));
+    let fonts = Fonts { regular: &regular, bold: &bold };
+    let programs: Vec<(String, Option<Icon>)> = [("Notes", &DOCUMENT), ("Mail", &MAIL), ("Calculator", &COMPUTER)].iter().map(|(n, a)| (n.to_string(), Some(icon(a, 2)))).collect();
+    let menu = bevel_core::seven_start::menu("User", &programs, 4000, dpi);
+    let layout = bevel_core::seven_start::layout(&menu);
+    let width = layout.width * 3 / 2;
+    let bar_rows = if dpi == bevel_core::seven::Dpi::P100 { theme.bar.height } else { dpi.height() };
+    let mut screen = Framebuffer::new(width, layout.height + bar_rows, rgb(0x3A6EA5));
+    let mut bar_fb = Framebuffer::new(width, bar_rows, 0);
+    let bar = Bar {
+        tasks: vec![task("Inbox - Mail", &MAIL, TaskState::Active), task("Notes", &DOCUMENT, TaskState::Normal)],
+        pinned: vec![paint::Pinned { icon: Some(icon(&COMPUTER, 2)), task: None }, paint::Pinned { icon: Some(icon(&MAIL, 2)), task: Some(0) }],
+        big_icons: vec![Some(icon(&MAIL, 2)), Some(icon(&DOCUMENT, 2))],
+        tray: vec![Some(icon(&COMPUTER, 1)), Some(icon(&FOLDER, 1))],
+        clock: "3:45 PM".into(),
+        clock_widest: WIDEST.into(),
+        date: "11/25/2026".into(),
+        start_pressed: true,
+        seven_dpi: dpi,
+        ..Bar::default()
+    };
+    paint::paint_bar(&mut bar_fb, theme, &fonts, &bar);
+    screen.blit(&bar_fb, 0, layout.height);
+    let mut fb = part_of(&screen, Rect::new(0, 0, layout.width, layout.height));
+    paint::paint_menu(&mut fb, theme, &fonts, &menu, MenuStyle::SevenStart, &layout);
+    screen.blit(&fb, 0, 0);
+    screen
+}
+
+/// The same at Bevel95's size `quarters` as the bar shows it since 2026-12-08: up to 2 Windows 7's
+/// own drawing at that size; above 2 a measured size's picture enlarged (`seven::enlarged`). With
+/// `carried_on`, the rule before: every size drawn by Windows 7's rule carried on past 200%.
+fn seven_size_scene(quarters: i32, carried_on: bool) -> Framebuffer {
+    if carried_on {
+        return seven_size_base(bevel_core::seven::Dpi::from_quarters(quarters).unwrap());
+    }
+    let (dpi, factor) = bevel_core::seven::enlarged(quarters);
+    factor.enlarge(&seven_size_base(dpi))
+}
+
+/// 2026-12-08: 7 at 4 is 7 at 2 enlarged 2x pixel for pixel, 3 is 1.5 enlarged 2x, 2.5 is 1.25
+/// enlarged 2x; 1 to 2 are Windows 7's own drawing, not enlarged.
+#[test]
+fn seven_above_two_is_a_measured_size_enlarged() {
+    use bevel_core::scale::upscale;
+    use bevel_core::seven::Dpi;
+    assert_eq!(seven_size_scene(16, false), upscale(&seven_size_base(Dpi::P200), 2));
+    assert_eq!(seven_size_scene(12, false), upscale(&seven_size_base(Dpi::P150), 2));
+    assert_eq!(seven_size_scene(10, false), upscale(&seven_size_base(Dpi::P125), 2));
+    for q in 4..=8 {
+        assert_eq!(seven_size_scene(q, false), seven_size_base(Dpi::from_quarters(q).unwrap()), "{q}");
+    }
+}
+
+/// The person's two pictures (not golden pictures: written into `private`): the 7 bar with the
+/// Start menu open at size 4, as before 2026-12-08 (Windows 7's rule carried on past 200%) and now
+/// (the 200% picture enlarged 2x).
+#[test]
+#[ignore = "writes the person's pictures into private/"]
+fn write_seven_size_four_pictures() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("private").join("probes").join("seven-big-20261208");
+    std::fs::create_dir_all(&dir).unwrap();
+    write_png(&dir.join("7-size-4-OLD.png"), &seven_size_scene(16, true));
+    write_png(&dir.join("7-size-4-NEW.png"), &seven_size_scene(16, false));
 }
 
 /// The XP Start menu open over the bar on an 800×600 screen, as Toasty Tech's default desktop

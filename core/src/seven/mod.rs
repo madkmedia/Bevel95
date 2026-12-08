@@ -108,6 +108,31 @@ impl Default for Dpi {
     }
 }
 
+/// Windows 7's own measured sizes in quarters (its 200, 175, 150, 125 and 100%), largest first.
+const MEASURED: [i32; 5] = [8, 7, 6, 5, 4];
+
+/// How the 7 style draws Bevel95's size `quarters` (2026-12-08, the person's decision: "a scaled
+/// version of the other ones" until 7's large sizes are measured): up to 2 Windows 7's own drawing
+/// at that size (`Dpi`, not enlarged: the factor is 1); above 2 the picture of a measured size,
+/// laid out and drawn there, enlarged as a whole, so every part, letter, picture and box keeps the
+/// proportions Windows 7 gave it. The size: the largest measured one that the size is a whole
+/// number of times (2.5 = 1.25 × 2, 3 = 1.5 × 2, 3.5 = 1.75 × 2, 3.75 = 1.25 × 3, 4 = 2 × 2,
+/// enlarged in clean blocks), else the largest that it is a quarter step of times, enlarged the
+/// even way (area average: 2.25 = 1.5 × 1.5, 2.75 = 1 × 2.75, 3.25 = 1 × 3.25). The window's
+/// layout, hit-testing and the strip it keeps all come from the measured size times the factor.
+pub fn enlarged(quarters: i32) -> (Dpi, crate::scale::Scale) {
+    use crate::scale::{Scale, Way};
+    let q = quarters.clamp(4, 32);
+    if q <= 8 {
+        return (Dpi { quarters: q }, Scale::ONE);
+    }
+    if let Some(&b) = MEASURED.iter().find(|&&b| q % b == 0) {
+        return (Dpi { quarters: b }, Scale::whole(q / b));
+    }
+    let b = MEASURED.iter().copied().find(|&b| (4 * q) % b == 0).unwrap_or(4);
+    (Dpi { quarters: b }, Scale::from_quarters(4 * q / b).with_way(Way::Even))
+}
+
 impl Dpi {
     pub const P100: Dpi = Dpi { quarters: 4 };
     pub const P125: Dpi = Dpi { quarters: 5 };
@@ -910,6 +935,40 @@ mod tests {
         assert_eq!(Dpi::from_quarters(12).map(|d| (d.height(), d.orb_side(), d.tray_x())), Some((104, 106, 100)));
         // At 100% every rule gives the measured 100% bar.
         assert_eq!(layout_at(Dpi::P100, 1024, 3, 2, 70), layout(1024, 3, 2, 70));
+    }
+
+    /// 2026-12-08: above 2 the 7 style is a measured size's picture enlarged; up to 2 Windows 7's
+    /// own drawing, not enlarged.
+    #[test]
+    fn above_two_a_measured_size_is_enlarged() {
+        use crate::scale::{Scale, Way};
+        for q in 4..=8 {
+            assert_eq!(enlarged(q), (Dpi::from_quarters(q).unwrap(), Scale::ONE), "{q}");
+        }
+        let table = [
+            (9, Dpi::P150, 6),   // 2.25 = 1.5 x 1.5, the even way
+            (10, Dpi::P125, 8),  // 2.5 = 1.25 x 2
+            (11, Dpi::P100, 11), // 2.75 = 1 x 2.75, the even way
+            (12, Dpi::P150, 8),  // 3 = 1.5 x 2
+            (13, Dpi::P100, 13), // 3.25 = 1 x 3.25, the even way
+            (14, Dpi::P175, 8),  // 3.5 = 1.75 x 2
+            (15, Dpi::P125, 12), // 3.75 = 1.25 x 3
+            (16, Dpi::P200, 8),  // 4 = 2 x 2
+            (24, Dpi::P200, 12), // 6 = 2 x 3
+            (32, Dpi::P200, 16), // 8 = 2 x 4
+        ];
+        for (q, base, factor) in table {
+            let (d, f) = enlarged(q);
+            assert_eq!((d, f.quarters()), (base, factor), "{q}");
+            assert_eq!(d.quarters() * f.quarters(), q * 4, "{q}: the measured size times the factor is the size");
+            if !f.is_whole() {
+                assert_eq!(f.way, Way::Even);
+            }
+        }
+        for q in 9..=32 {
+            let (d, f) = enlarged(q);
+            assert!(d.quarters() <= 8 && d.quarters() * f.quarters() == q * 4, "{q}");
+        }
     }
 
     #[test]

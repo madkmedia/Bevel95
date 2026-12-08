@@ -67,6 +67,16 @@ fn picture(app: &crate::bar::App, text: &str) -> (Framebuffer, Vec<u8>) {
         let shape: Vec<u8> = crate::layered::coverage_of(w, h, paint).into_iter().map(|c| if c == 0 { 0 } else { 255 }).collect();
         let mut fb = Framebuffer::new(w, h, 0xFFFF_FFFF);
         paint(&mut fb);
+        // Above 2 (2026-12-08): the measured size's tooltip enlarged, its shape with it.
+        let factor = app.seven_factor();
+        if factor.quarters() > 4 {
+            let big = factor.enlarge(&fb);
+            let big_shape = (0..big.height)
+                .flat_map(|y| (0..big.width).map(move |x| (x, y)))
+                .map(|(x, y)| shape[(factor.old_in(y, h) * w + factor.old_in(x, w)) as usize])
+                .collect();
+            return (big, big_shape);
+        }
         return (fb, shape);
     }
     let font = app.fonts().regular;

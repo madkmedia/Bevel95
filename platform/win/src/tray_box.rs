@@ -15,6 +15,7 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::Ordering;
 
 use bevel_core::fb::{Framebuffer, Icon, Rect};
+use bevel_core::scale::Scale;
 use bevel_core::seven::overflow::{self, BoxLayout};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
@@ -41,6 +42,9 @@ struct Open {
     keys: Vec<Key>,
     icons: Vec<Option<Icon>>,
     layout: BoxLayout,
+    /// How much the box's picture is enlarged (under 7 above 2, 2026-12-08; else 1): `layout` is in
+    /// the measured size's pixels, the window in the screen's.
+    factor: Scale,
     /// Where the box is, in screen pixels.
     rect: Rect,
     /// The window that had the focus before (it gets it back after Esc).
@@ -75,13 +79,12 @@ fn pictures(keys: &[Key]) -> Vec<Option<Icon>> {
 /// otherwise nothing opens).
 pub fn open(owner: HWND) {
     close(false);
-    let Some((dpi, keys, centre, bar_top, screen)) = crate::bar::tray_box_anchor() else {
+    let Some((dpi, factor, keys, centre, bar_top, screen)) = crate::bar::tray_box_anchor() else {
         return;
     };
     let icons = pictures(&keys);
     let layout = overflow::layout(dpi, keys.len());
-    let (x, y) = overflow::place(centre, bar_top, layout.width, layout.height, screen);
-    let rect = Rect::new(x, y, layout.width, layout.height);
+    let rect = placed(&layout, factor, centre, bar_top, screen);
     let class = wide(TRAY_BOX_CLASS);
     // SAFETY: a registered class; owned by the bar so it stays above it; the previous foreground
     // window is only remembered.
@@ -107,7 +110,7 @@ pub fn open(owner: HWND) {
         log_win32("CreateWindowExW(hidden icons)");
         return;
     }
-    OPEN.with(|cell| *cell.borrow_mut() = Some(Open { hwnd, keys, icons, layout, rect, previous, pressed: None, hover: None, tracking: false }));
+    OPEN.with(|cell| *cell.borrow_mut() = Some(Open { hwnd, keys, icons, layout, factor, rect, previous, pressed: None, hover: None, tracking: false }));
     // SAFETY: our own windows.
     unsafe {
         ShowWindow(hwnd, SW_SHOW);
@@ -117,6 +120,18 @@ pub fn open(owner: HWND) {
     }
     // Under the Monitor Lines at once (brief 102).
     crate::monitor_lines::raise();
+}
+
+/// The box's window on the screen: its layout enlarged by `factor`, over the arrow.
+fn placed(layout: &BoxLayout, factor: Scale, centre: i32, bar_top: i32, screen: Rect) -> Rect {
+    let (w, h) = (factor.len(layout.width), factor.len(layout.height));
+    let (x, y) = overflow::place(centre, bar_top, w, h, screen);
+    Rect::new(x, y, w, h)
+}
+
+/// A point of the box's window (pixels from its corner) in its layout's pixels.
+fn in_layout(o: &Open, x: i32, y: i32) -> (i32, i32) {
+    (o.factor.old_in(x, o.layout.width), o.factor.old_in(y, o.layout.height))
 }
 
 /// Closes the box (if open; returns whether it was). With `give_back_focus`, the window that had
@@ -153,7 +168,7 @@ pub fn follow() {
         return;
     }
     let icons = pictures(&keys);
-    let Some((dpi, _, centre, bar_top, screen)) = crate::bar::tray_box_anchor() else {
+    let Some((dpi, factor, _, centre, bar_top, screen)) = crate::bar::tray_box_anchor() else {
         return;
     };
     let moved = with_open(|o| {
@@ -165,8 +180,8 @@ pub fn follow() {
         o.icons = icons;
         if !same_count {
             o.layout = overflow::layout(dpi, o.keys.len());
-            let (x, y) = overflow::place(centre, bar_top, o.layout.width, o.layout.height, screen);
-            o.rect = Rect::new(x, y, o.layout.width, o.layout.height);
+            o.factor = factor;
+            o.rect = placed(&o.layout, factor, centre, bar_top, screen);
         }
         Some((o.hwnd, o.rect, !same_count))
     })
@@ -186,7 +201,7 @@ pub fn follow() {
 pub fn cell_on_screen(key: Key) -> Option<Rect> {
     with_open(|o| {
         let i = o.keys.iter().position(|k| *k == key)?;
-        let c = o.layout.cells.get(i)?;
+        let c = o.factor.rect(*o.layout.cells.get(i)?);
         Some(Rect::new(o.rect.x + c.x, o.rect.y + c.y, c.w, c.h))
     })
     .flatten()
@@ -194,7 +209,11 @@ pub fn cell_on_screen(key: Key) -> Option<Rect> {
 
 /// The icon under a point of the box (pixels from its corner).
 fn key_at(x: i32, y: i32) -> Option<Key> {
-    with_open(|o| overflow::icon_at(&o.layout, x, y).and_then(|i| o.keys.get(i).copied())).flatten()
+    with_open(|o| {
+        let (x, y) = in_layout(o, x, y);
+        overflow::icon_at(&o.layout, x, y).and_then(|i| o.keys.get(i).copied())
+    })
+    .flatten()
 }
 
 fn cursor() -> POINT {
@@ -227,7 +246,13 @@ pub fn forget_drag() {
 /// the box closes and Bevel95 Settings opens on its Taskbar page with the Notification Icons window
 /// over it (Windows 7's own control panel is not built: Bevel95's windows wear the 2000 frame).
 fn press(x: i32, y: i32, button: Button, at: POINT) {
-    if button == Button::Left && with_open(|o| o.layout.customize.contains(x, y)).unwrap_or(false) {
+    if button == Button::Left
+        && with_open(|o| {
+            let (x, y) = in_layout(o, x, y);
+            o.layout.customize.contains(x, y)
+        })
+        .unwrap_or(false)
+    {
         close(false);
         crate::properties_window::open_settings_on(bevel_core::properties::Page::OwnTaskbar);
         crate::notify_window::open::<true>();
@@ -279,7 +304,8 @@ fn paint(hwnd: HWND) {
     with_open(|o| {
         let mut fb = Framebuffer::new(o.layout.width, o.layout.height, 0);
         overflow::paint(&mut fb, &o.layout, &o.icons);
-        blit(hdc, &fb, fb.width);
+        let big = o.factor.enlarge(&fb);
+        blit(hdc, &big, big.width);
     });
     // SAFETY: see above.
     unsafe { EndPaint(hwnd, &ps) };
@@ -405,6 +431,7 @@ mod tests {
                 icons: vec![None, None],
                 rect: bevel_core::fb::Rect::new(825, 680, layout.width, layout.height),
                 layout,
+                factor: bevel_core::scale::Scale::ONE,
                 previous: null_mut(),
                 pressed: None,
                 hover: None,
