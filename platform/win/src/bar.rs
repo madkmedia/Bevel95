@@ -1052,9 +1052,10 @@ pub fn run() -> u32 {
 
     // The watcher (restore-taskbar.exe beside the bar, 2026-12-08): it brings Windows' taskbar back
     // should this process end without doing so itself. Started once, never again: a second start of
-    // the bar has met the place above and ended, so there is one watcher per bar.
+    // the bar has met the place above and ended, so there is one watcher per bar. "ok" only when the
+    // watcher signalled that it watches (the review of 2026-12-08, 3).
     // SAFETY: plain Win32 call.
-    if watcher::start(unsafe { GetCurrentProcessId() }, bar).is_some() {
+    if watcher::start(unsafe { GetCurrentProcessId() }, bar) {
         steps.ok("watcher");
     } else {
         steps.not_done("watcher");
@@ -1244,6 +1245,8 @@ pub fn run() -> u32 {
     }
     // A program of this copy that is missing (an antivirus may have taken it): named once.
     crate::copy_check::tell_once_shown();
+    // The watcher that is not there (it did not signal, or is another build's): said once.
+    crate::watcher::tell_once_shown();
     // The first-launch welcome, once the bar's loop runs.
     if crate::welcome_window::held() {
         // SAFETY: posting to our own window.
@@ -3476,7 +3479,11 @@ fn tick(bar: HWND) {
         log("monitor lines: a helper's pause ended by itself");
     }
     sync_lines();
-    // (A watcher that ended is never replaced: nothing restarts it, 2026-12-08.)
+    // (A watcher that ended is never replaced: nothing restarts it, 2026-12-08.) One that signals
+    // after the start's wait is noted once (`watcher::look_late`; it only looks).
+    if ticks.is_multiple_of(50) {
+        watcher::look_late();
+    }
     // While the session may be ending, the Windows taskbar stays as it was put back; so it does
     // after a panic, until the bar's window closes (`main::install_panic_hook`).
     if !ours || ending || bevel_winkit::panic::happened() {
@@ -4625,10 +4632,13 @@ fn restart(bar: HWND) {
     let pid = unsafe { GetCurrentProcessId() };
     if let Some((handle, _)) = watcher::spawn(&format!("--after {pid}")) {
         unsafe { CloseHandle(handle) };
+        log("menu: restart (the new bar was started; it waits for this one's place)");
+        // SAFETY: our own window; WM_DESTROY does the cleanup.
+        unsafe { DestroyWindow(bar) };
+    } else {
+        // The review of 2026-12-08, 7: without a new bar, this bar stays.
+        log("menu: restart: the new bar could not be started (the reason is in the line above); this bar stays");
     }
-    log("menu: restart (the new bar was started; it waits for this one's place)");
-    // SAFETY: our own window; WM_DESTROY does the cleanup.
-    unsafe { DestroyWindow(bar) };
 }
 
 fn on_destroy(bar: HWND) {

@@ -298,7 +298,7 @@ fn main() {
         }
         // The watcher's launcher (watcher.rs): a short-lived job of every bar's start. (`--watchdog`
         // and `--watchdog-launch` are gone since 2026-12-08: unknown arguments now.)
-        Some("--watcher-launch") => watcher::launch(number(1) as u32, number(2)),
+        Some("--watcher-launch") => watcher::launch(number(1) as u32, number(2), args.get(3).map_or("", String::as_str)),
         Some(other) => {
             log::log(&format!("unknown argument {}", if other.starts_with("--") && other.len() <= 24 { other } else { "(not an option of Bevel95's)" }));
             2

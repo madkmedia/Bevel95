@@ -26,24 +26,37 @@ fn the_program_as_built_holds_no_test_seam() {
     assert!(seam.contains("std::hint::black_box(TEST_BUILD_MARK)"), "and keeps it in the file");
 }
 
-/// The watch mode (2026-12-08) starts no process, shows no window and takes no lock while it waits:
-/// read in its own code (the functions after "The watch mode" up to `seen_after`), and
-/// the released program refuses it under the test switch as it refuses the other mode (the refusal
-/// comes before `taskbar_watch::parse`: the test below).
+/// The watch mode (2026-12-08) starts no process and shows no window, BY CONSTRUCTION (the review of
+/// 2026-12-08: a scan of a part of main.rs did not cover what the watch mode reaches): it lives in
+/// `watch.rs`, which uses only `restore.rs`, `decide.rs` and the trials' seam, and none of those
+/// files holds a call that starts a process, shows a message box or makes a window. The bar's process
+/// is opened with SYNCHRONIZE and the least query right, nothing more. The released program refuses
+/// the watch mode under the test switch as it refuses the other mode (the test below).
 #[test]
 fn the_watch_mode_starts_nothing_and_shows_nothing() {
+    let watch = include_str!("../src/watch.rs");
+    let restore = include_str!("../src/restore.rs");
+    let decide = include_str!("../src/decide.rs");
+    let seam = include_str!("../src/seam.rs");
+    for (name, code) in [("watch.rs", watch), ("restore.rs", restore), ("decide.rs", decide), ("seam.rs", seam)] {
+        for never in ["CreateProcess", "MessageBox", "ShellExecute", "WinExec", "CreateWindow", "DialogBox", "std::process::Command", "run_restore", "ask_bar_to_end"] {
+            assert!(!code.contains(never), "{never} in {name}");
+        }
+        for right in ["PROCESS_TERMINATE", "PROCESS_VM_", "PROCESS_ALL_ACCESS", "PROCESS_DUP_HANDLE", "PROCESS_CREATE"] {
+            assert!(!code.contains(right), "{right} in {name}");
+        }
+    }
+    // watch.rs reaches nothing of main.rs: only these modules of the crate.
+    for line in watch.lines().filter(|l| l.contains("crate::")) {
+        for part in line.split("crate::").skip(1) {
+            assert!(["decide", "restore", "seam"].iter().any(|m| part.starts_with(m)), "watch.rs uses crate::{part}");
+        }
+    }
+    assert!(watch.contains("OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, w.bar_pid)"));
+    // main.rs holds the person's mode only: the watch is one call.
     let main = include_str!("../src/main.rs");
-    let start = main.find("// ---- The watch mode").expect("the watch mode's part");
-    let end = main[start..].find("fn seen_after(").expect("the next function") + start;
-    let watch = &main[start..end];
-    for never in ["CreateProcess", "MessageBox", "run_restore", "one_at_a_time", "hold(", "ShellExecute", "WinExec", "CreateWindow"] {
-        assert!(!watch.contains(never), "{never} in the watch mode");
-    }
-    // The bar's process: SYNCHRONIZE and the least query right, nothing more.
-    assert!(watch.contains("OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)"));
-    for right in ["PROCESS_TERMINATE", "PROCESS_VM_", "PROCESS_ALL_ACCESS", "PROCESS_DUP_HANDLE", "PROCESS_CREATE"] {
-        assert!(!watch.contains(right), "{right}");
-    }
+    assert!(main.contains("Start::Watch(w) => std::process::exit(watch::run(mode, &w, dir.as_deref(), &local))"));
+    assert!(main.contains("Start::Unknown => std::process::exit(decide::UNKNOWN_ARGUMENTS)"));
 }
 
 #[test]
@@ -51,7 +64,7 @@ fn the_program_refuses_before_it_does_anything() {
     let main = include_str!("../src/main.rs");
     let body = &main[main.find("fn main()").expect("main")..];
     let refuse = body.find("std::process::exit(decide::REFUSED)").expect("the refusal");
-    for later in ["one_at_a_time()", "bar_window()", "run_restore", "restore_here(", "places_for(", "taskbar_watch::parse(", "watch(mode"] {
+    for later in ["one_at_a_time()", "bar_window()", "run_restore", "restore_here(", "places_for(", "taskbar_watch::parse(", "watch::run("] {
         let at = body.find(later).unwrap_or_else(|| panic!("{later} in main"));
         assert!(refuse < at, "{later} comes only after the refusal");
     }

@@ -49,9 +49,13 @@ fn real_local() -> Option<PathBuf> {
 /// The restore here against the stand-in taskbar (scratch records only).
 pub fn restore(places: &Places, known: Known) -> (record::Restored, Outcome) {
     let pretend = Pretend(Cell::new(AUTOHIDE));
-    let restored = crate::locked(|| record::restore_with(&pretend, places, &|_| {}));
-    (restored, crate::seen_after(restored, &PretendView(&pretend), known))
+    let restored = crate::restore::locked(|| record::restore_with(&pretend, places, &|_| {}));
+    (restored, crate::restore::seen_after(restored, &PretendView(&pretend), known))
 }
+
+/// The bar's window class in a trial build's watch mode: the trials' own (`dummybar.ps1` makes a
+/// window of it), never the real bar's, which `--restore` and the person's mode look for.
+pub const TRIAL_BAR_CLASS: &str = "Bevel95.TrialBar";
 
 /// The bar's place in a trial build's watch mode: a name of the trials' own, never the real bar's
 /// (`taskbar_record::PLACE_NAME`, which the person's running bar holds); `trial.ps1` holds it to stand
