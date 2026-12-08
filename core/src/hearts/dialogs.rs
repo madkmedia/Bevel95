@@ -208,7 +208,12 @@ impl Form for HeartsDialog {
                 }
             }
             Kind::PlayAgain => {
-                fb.draw_icon(&crate::icons::WARNING.icon(), 14, 33);
+                // XP's own under the XP style, as Solitaire's (XP's Hearts asks with the same box).
+                if theme.colors.luna {
+                    fb.draw_icon(&crate::luna_controls::message_icon(crate::luna_controls::MessageIcon::Warning), 14, 33);
+                } else {
+                    fb.draw_icon(&crate::icons::WARNING.icon(), 14, 33);
+                }
                 font.draw(fb, 62, 42, "Do you want to play again?", c.text);
             }
             Kind::About { memory } => shell_about::paint(

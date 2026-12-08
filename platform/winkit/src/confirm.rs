@@ -134,10 +134,25 @@ impl Place {
     }
 }
 
-/// Opens the question in the middle of the work area.
+/// Opens the question in the middle of the work area. Under the XP style a question that sends to
+/// the Recycle Bin shows it as it is, full or empty: read on a thread of its own first, as for
+/// Empty Recycle Bin (`ask_empty`).
 fn ask(place: Place, question: Question, pending: Pending, by_keyboard: bool) {
+    if !(place.look.theme.colors.luna && question.to_bin()) {
+        return open(place, question, pending, by_keyboard, false);
+    }
+    let started = crate::off_thread::run("recycle bin picture", file_ops::recycle_bin_count, move |n: i64| {
+        open(place, question, pending, by_keyboard, n > 0);
+    });
+    if !started {
+        log("a delete question: the Recycle Bin could not be read off the window's thread; no question");
+    }
+}
+
+fn open(place: Place, question: Question, pending: Pending, by_keyboard: bool, bin_full: bool) {
     take_over(pending, kit::close::<ConfirmHost>);
-    let form = ConfirmWindow::new(place.era, question, by_keyboard);
+    let mut form = ConfirmWindow::new(place.era, question, by_keyboard);
+    form.bin_full = bin_full;
     let work = place.work;
     let opened = kit::open_as(place.kind, ConfirmHost { form }, place.look, |w, h| {
         (work.left + (rect_w(&work) - w) / 2, work.top + (rect_h(&work) - h) / 2)

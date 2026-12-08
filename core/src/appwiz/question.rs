@@ -72,7 +72,12 @@ impl Form for RemoveQuestion {
     fn paint(&self, fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts) {
         let close = ButtonLook { button: TitleButton::Close, rect: window::title_button_rect(self.width, TitleButton::Close), pressed: false, enabled: false };
         window::paint_frame(fb, theme, fonts, &Frame { era: Era::Win2000, title: TITLE, active: self.active, icon: None, buttons: &[close] });
-        crate::colors16::draw_picture(fb, theme, &QUESTION.icon(), 14, 33);
+        // XP's own question picture under the XP style.
+        if theme.colors.luna {
+            fb.draw_icon(&crate::luna_controls::message_icon(crate::luna_controls::MessageIcon::Question), 14, 33);
+        } else {
+            crate::colors16::draw_picture(fb, theme, &QUESTION.icon(), 14, 33);
+        }
         let top = 33 + ((32 - LINE_H * self.lines.len() as i32) / 2).max(0);
         for (n, line) in self.lines.iter().enumerate() {
             fonts.regular.draw(fb, TEXT_X, top + LINE_H * n as i32, line, theme.colors.text);

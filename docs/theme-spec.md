@@ -1183,6 +1183,13 @@ Read off the Reference PCs at 800x600 True Color (`private/reference/refs/vm/<er
   - Pictures: a file, a folder, several sheets going into the Recycle Bin, and for emptying a
     folder with a red "!" (`art/assets/<era>-delete-icons.rgb`, cut from the captures over the
     face color).
+  - Under the XP style (XP SP3's own questions, 2026-12-08): what goes to the Recycle Bin (a
+    file, a folder, several) shows the Recycle Bin as it is at that moment, empty or full (XP's
+    32x32 desktop pictures; Bevel95 reads it on a thread of its own before the question opens);
+    what is deleted for good, shell32's 161 (its 8-bit picture, a folder with a red "!"), whose
+    light gray C0C0C0 XP shows as the dialog's face (`art/assets/xp/confirm-delete-for-good.rgba`,
+    that gray see-through). Not done: XP's own layout of these windows (its text and buttons sit
+    elsewhere); the classic layout above is kept.
 - Rename box (98 "Test text": label box 90..134 at 116; box 88..138 at 112..128): a 1-pixel black
   frame, white inside; left x = the label box's left - margin + 2, width = the text + 2 x margin
   + 2, margin 4 (MS Sans Serif) or 5 (Tahoma: "Test text" 85..140 around a 44-pixel text); top =

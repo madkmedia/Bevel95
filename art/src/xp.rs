@@ -198,6 +198,10 @@ pub(crate) const ENTRIES: &[Entry] = &[
     xp("xp/msgbox-warning", include_bytes!("../assets/xp/msgbox-warning.rgba")),
     xp("xp/msgbox-question", include_bytes!("../assets/xp/msgbox-question.rgba")),
     xp("xp/msgbox-information", include_bytes!("../assets/xp/msgbox-information.rgba")),
+    // 32x32: the picture of XP's question before a delete for good (shell32.dll 161 of XP SP3, its
+    // 8-bit image), its light gray (C0C0C0) see-through: XP loads it with that gray made the
+    // dialog's face (measured on XP SP3's Confirm File Delete, 2026-12-08).
+    xp("xp/confirm-delete-for-good", include_bytes!("../assets/xp/confirm-delete-for-good.rgba")),
     // The XP folder window's task pane (`core::folder::xp_tasks`; not luna's: XP SP3 draws it with
     // shellstyle.dll). 186x21: bitmap 112, a box's header (white to C6D3F7, the rounded top corners
     // see-through). 21x92: bitmaps 100 to 103, the round button, 4 states of 23 (collapse, its hot,
