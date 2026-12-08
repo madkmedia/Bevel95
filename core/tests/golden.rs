@@ -3319,6 +3319,26 @@ fn write_owners_tray_box_pictures() {
     write_png(&dir.join("22-tray-box-1.5x.png"), &seven_box_scene(bevel_core::seven::Dpi::P150));
 }
 
+/// A picture for the owner (not a golden picture: written into `private`): the XP bar's left part
+/// at size 2, drawn upscaled, the first task button under the pointer, from the hot task button
+/// master the build has (`BEVEL95_PICTURE_NAME` names the file, default `hot-200.png`).
+#[test]
+#[ignore = "writes the owner's picture into private/"]
+fn write_owners_xp_hover_picture() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("private").join("probes").join("xp-hover-20261207");
+    std::fs::create_dir_all(&dir).unwrap();
+    let theme = &bevel_core::theme::WINXP;
+    let (regular, bold) = (load_font(theme, false), load_font(theme, true));
+    let fonts = Fonts { regular: &regular, bold: &bold };
+    let mut fb = Framebuffer::new(800, theme.bar.height, 0);
+    let tasks = vec![task("My Computer", &COMPUTER, TaskState::Normal), task("Untitled - Notepad", &DOCUMENT, TaskState::Active)];
+    let bar = Bar { tasks, tray: vec![Some(icon(&COMPUTER, 1))], clock: "10:35 AM".into(), clock_widest: WIDEST.to_string(), pointer: Some(paint::PointerPart::Task(0)), ..Bar::default() };
+    let (_, ops) = bevel_core::xp4::record(|| paint::paint_bar(&mut fb, theme, &fonts, &bar));
+    let big = bevel_core::xp4::upscale(&fb, &ops, Scale::whole(2));
+    let name = std::env::var("BEVEL95_PICTURE_NAME").unwrap_or_else(|_| "hot-200.png".into());
+    write_png(&dir.join(name), &part_of(&big, Rect::new(0, 0, 840, big.height)));
+}
+
 /// The pictures for the owner (brief 125, not golden pictures: written into `private`): the
 /// menus' top left corner over the two colours at 2x, before (the corners filled: XP's band's
 /// middle column, 7's border colour) and after, side by side, at most 560 wide for a phone, and the
