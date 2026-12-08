@@ -404,7 +404,7 @@ fn run() {
         }
         let took = started.elapsed().as_millis();
         if took > 1000 {
-            // Counts only: the log names no file (CLAUDE.md, the log's rule).
+            // Counts only: the log names no file (the log's rule: CONTRIBUTING.md).
             log(&format!("Windows 7's slots: reading {arrived} of {} pictures took {took} ms", wanted.len()));
         }
         // The folder is watched only while something is wanted (nothing of 7 is awake under the

@@ -1,5 +1,5 @@
 //! A plain text log at %LOCALAPPDATA%\Bevel95\bevel95.log, for things that can fail
-//! silently (CLAUDE.md asks for this). Logging never panics and never stops the program.
+//! silently (CONTRIBUTING.md asks for this). Logging never panics and never stops the program.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;

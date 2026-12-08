@@ -310,7 +310,7 @@ band (98: 7 before the well and its line 4 before it; 2000: 6 before it). Six wi
 
 | Value | WIN95 | WIN2000 | Source |
 |---|---|---|---|
-| Font | MS Sans Serif (the bitmap font) | Tahoma | CLAUDE.md; RetroBar |
+| Font | MS Sans Serif (the bitmap font) | Tahoma | CONTRIBUTING.md; RetroBar |
 | Size | 11px per em (8pt at 96 DPI) | 11px | RetroBar; every screenshot's text matches GDI's glyphs exactly |
 | Cell height, baseline | 13, 11 | 13, 11 | GDI |
 | Bold | GDI's simulated bold of the bitmap font, exactly what Windows 95 did | Tahoma Bold | GDI; Screenshot |

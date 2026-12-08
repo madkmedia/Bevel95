@@ -61,6 +61,22 @@ for 95 and 98, Tahoma 8pt for 2000). No program asks Windows for a font to draw 
   file it was read from, in the code's comment and in `docs/theme-spec.md`. A guessed value is
   marked as provisional.
 
+## Rules for the code
+
+- Rust stable with MSVC, a statically linked C runtime (`.cargo/config.toml`), and
+  `windows_subsystem = "windows"` for every program.
+- A size between whole numbers (quarter steps) is the person's own choice, drawn the way they chose
+  (`scaling`), and is not pixel-exact. Every program is per-monitor-v2 DPI aware.
+- Do not add a call that asks Windows for a font to draw a window: a start must not be able to fail
+  there. `cargo regen-letters` makes the stored letters again, only for an intended change.
+- Log the Win32 calls that can fail silently (`%LOCALAPPDATA%\Bevel95\bevel95.log`), but never text
+  from outside Bevel95 (window titles, file names, tooltips): a test guards it.
+- Windows' taskbar must always come back: do not weaken the watcher (`restore-taskbar.exe`), the
+  panic hook or `--restore`.
+- Tracked files use LF line endings, except README.md (CRLF).
+- Live tests must not take the person's mouse or keyboard for repetitions, and must not close or
+  change the person's own windows and files: use test windows and scratch folders.
+
 ## Trying a change
 
 ```
