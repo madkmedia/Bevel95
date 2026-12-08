@@ -1,6 +1,7 @@
 //! End-to-end safety check of the real program: the Windows taskbar must come back, with its
 //! auto-hide setting as it was, however Bevel95 ends: switched off, restarted, killed the
-//! hard way (no chance to clean up: only the watchdog can), closed by `--restore`, or with
+//! hard way (no chance to clean up: only the watcher, restore-taskbar.exe beside the built bar,
+//! can), closed by `--restore`, or with
 //! the session (sign-out, restart, shut down).
 //!
 //! It really hides your Windows taskbar for a few seconds, so it only runs on request:
@@ -159,7 +160,7 @@ fn the_windows_taskbar_always_comes_back() {
     let _ = first.wait();
     wait_until("Restart brings up a new bar", || ours_is_showing() && find("Bevel95Bar") != bar);
 
-    // Killed the hard way (Task Manager's End task): only the watchdog can clean up.
+    // Killed the hard way (Task Manager's End task): only the watcher can clean up.
     let restarted_pid = {
         let mut pid = 0u32;
         // SAFETY: a valid window and out-pointer.
@@ -169,7 +170,7 @@ fn the_windows_taskbar_always_comes_back() {
     assert!(restarted_pid != 0);
     let killed = command("taskkill").args(["/F", "/PID", &restarted_pid.to_string()]).output().expect("taskkill");
     assert!(killed.status.success(), "taskkill failed: {}", String::from_utf8_lossy(&killed.stderr));
-    wait_until("the watchdog restores the Windows taskbar after a hard kill", windows_is_back(original));
+    wait_until("the watcher restores the Windows taskbar after a hard kill", windows_is_back(original));
 
     // `bevel95 --restore` closes a running bar and restores.
     let mut second = command(exe).env("BEVEL95_NO_SETUP", "1").env("BEVEL95_NO_UPDATE_CHECK", "1").spawn().expect("start bevel95");

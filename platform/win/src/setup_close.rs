@@ -146,6 +146,22 @@ pub(crate) fn open_programs(dir: &Path) -> Vec<Open> {
     found
 }
 
+/// The copy's open programs a person may be asked about (2026-12-08): `open_programs` without a
+/// restore-taskbar.exe that shows no window. Such a one is the bar's watcher (`restore-taskbar.exe
+/// --watch`, which never shows a window and ends by itself once the bar has ended) or a restore that
+/// is still working and ends by itself within seconds: neither is a program the person opened, and
+/// neither is named in "these programs are open". After the bar has been closed the installer and
+/// Remove wait a short, bounded time for it (`install::wait_for_restore_program`); one still there
+/// then is left open, as any program.
+pub(crate) fn programs_to_ask(dir: &Path) -> Vec<Open> {
+    open_programs(dir).into_iter().filter(|o| !quiet_restore(o.name, || !windows_of(o.pid).is_empty())).collect()
+}
+
+/// Whether an open program named `name` is a restore-taskbar.exe without a window (`shows_window`).
+fn quiet_restore(name: &str, shows_window: impl FnOnce() -> bool) -> bool {
+    name == RESTORE_NAME && !shows_window()
+}
+
 /// The plain names of `programs`, each once, in order.
 fn names_of<'a>(programs: impl IntoIterator<Item = &'a Open>) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
@@ -372,7 +388,8 @@ pub(crate) enum Outcome {
 /// asks again before ending what did not close. `GoOn`: Setup goes on (whatever is still open then
 /// is left as it is); `Cancelled`: the person chose Cancel, nothing was changed.
 pub(crate) fn close_programs(dir: &Path, job: Job, era: Era, look: impl FnOnce() -> bevel_winkit::kit::Look) -> Outcome {
-    let open = open_programs(dir);
+    // (The bar's watcher is never among them: `programs_to_ask`.)
+    let open = programs_to_ask(dir);
     if open.is_empty() {
         return Outcome::GoOn { closed: false };
     }
@@ -571,6 +588,12 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].name, found[0].pid), (RESTORE_NAME, ours.id()));
         drop(found);
+        // Without a window (as the watcher always is) it is never one to ask the person about
+        // (2026-12-08); a companion without a window still is.
+        assert!(programs_to_ask(&copy).is_empty(), "a windowless restore-taskbar.exe is not asked about");
+        assert!(quiet_restore(RESTORE_NAME, || false));
+        assert!(!quiet_restore(RESTORE_NAME, || true), "with its message box up it is asked about");
+        assert!(!quiet_restore("Calculator", || false));
         let _ = ours.kill();
         let _ = ours.wait();
         for d in &mut decoys {

@@ -33,6 +33,8 @@ use bevel_core::taskbar_record::{
 use bevel_core::taskbar_record::{RestorePlan, TRIES, USED_NOTE, restore_plan, same_folder, used_note};
 #[cfg(test)]
 use bevel_core::taskbar_report::Setting;
+// (`Kept`: for the tests here and in install.rs since the watchdog went, 2026-12-08.)
+#[cfg_attr(not(test), allow(unused_imports))]
 pub use bevel_core::taskbar_record::{Kept, Restored, STAND_IN_MARK, Taskbar};
 
 /// Where a record of the Windows taskbar's original auto-hide state can be (its existence means

@@ -12,8 +12,7 @@
 //! - `--prepare-install <folder> <answer file> [--silent]`  the installer: before it copies the files
 //! - `--finish-install first|update [--silent] [--bar-was-running]`  the installer: after
 //! - `--art-fits`            the installer: 0 when this bar's art file fits it (it starts nothing)
-//! - `--watchdog <pid> <w>`  internal: wait for the bar to end, then restore (see watchdog.rs)
-//! - `--watchdog-launch ...` internal: start the watchdog (see watchdog.rs)
+//! - `--watcher-launch <pid> <w>` internal: start the watcher, restore-taskbar.exe --watch (watcher.rs)
 //! - `--after <pid>`         internal: start a bar once process <pid> has ended (restart)
 //! - `--list-windows`        diagnosis: write the windows the bar would show to the log
 //! - `--list-programs`       diagnosis: write counts of the Start menu's programs to the log
@@ -71,7 +70,7 @@ mod tray_choice;
 mod update_check;
 mod volume_popup;
 mod wallpaper_browse;
-mod watchdog;
+mod watcher;
 mod welcome_window;
 mod window_list;
 mod zones;
@@ -105,7 +104,7 @@ fn main() {
     // once for the whole run (the fourth safety review of 2026-11-18, B1, B2, C2). A portable
     // bar's own starts carry `--portable-copy`; the bar's internal jobs without it are an
     // installed (or not-portable) bar's; only a start by the person reads the mark.
-    let internal = args.iter().find(|a| *a != log::PORTABLE_FLAG).is_some_and(|a| matches!(a.as_str(), "--after" | "--watchdog" | "--watchdog-launch"));
+    let internal = args.iter().find(|a| *a != log::PORTABLE_FLAG).is_some_and(|a| matches!(a.as_str(), "--after" | "--watcher-launch"));
     let unflagged = if internal { log::Told::Installed } else { log::Told::Ask };
     // `--restore` gives Windows' taskbar back whatever else is true (the fifth safety review of
     // 2026-11-18, A1: when the settings.txt beside a copy was held, it showed a message and only
@@ -184,7 +183,7 @@ fn main() {
             if !art_ready(art) {
                 return;
             }
-            watchdog::wait_for_place(number(1) as u32);
+            watcher::wait_for_place(number(1) as u32);
             install_panic_hook();
             let code = bar::run();
             // The screen is given back: the check for a new version stops (review of brief 126, 5).
@@ -294,8 +293,9 @@ fn main() {
             }
             0
         }
-        Some("--watchdog-launch") => watchdog::launch(number(1) as u32, number(2)),
-        Some("--watchdog") => watchdog::run(number(1) as u32, number(2)),
+        // The watcher's launcher (watcher.rs): a short-lived job of every bar's start. (`--watchdog`
+        // and `--watchdog-launch` are gone since 2026-12-08: unknown arguments now.)
+        Some("--watcher-launch") => watcher::launch(number(1) as u32, number(2)),
         Some(other) => {
             log::log(&format!("unknown argument {}", if other.starts_with("--") && other.len() <= 24 { other } else { "(not an option of Bevel95's)" }));
             2
@@ -449,7 +449,7 @@ fn install_panic_hook() {
                 explorer::restore();
             });
             if !given_back {
-                log::log("the panic hook: the taskbar's setting was not given back within 3 s (the bar's own thread may be stuck); the watchdog does it once the bar has ended");
+                log::log("the panic hook: the taskbar's setting was not given back within 3 s (the bar's own thread may be stuck); the watcher does it once the bar has ended");
             }
         }
         // Under a style other than the classic one, the next start is classic once (`failsafe`).
@@ -492,7 +492,7 @@ fn end_if_stuck(bar: usize) {
                     log::log("the bar is stuck after a panic on a worker thread while a copy or move of files runs: it ends when the job is done; the desktop shortcut \"Exit Bevel95 - Return to Windows ...\" gives Windows' taskbar back now, ending the bar and the job with it");
                 }
                 if bevel_winkit::jobs::running() == 0 {
-                    log::log("the bar's thread did not close its window within 10 s of a panic on a worker thread: the bar ends now, and its watchdog gives the screen back");
+                    log::log("the bar's thread did not close its window within 10 s of a panic on a worker thread: the bar ends now, and its watcher gives the screen back");
                     windows_sys::Win32::System::Threading::TerminateProcess(windows_sys::Win32::System::Threading::GetCurrentProcess(), 0);
                 }
                 std::thread::sleep(Duration::from_secs(1));
@@ -582,7 +582,7 @@ mod tests {
         for job in [None, Some("--setup"), Some("--after"), Some("--prepare-install"), Some("--finish-install"), Some("--list-windows"), Some("--list-programs"), Some("--list-status")] {
             assert_eq!(art_need(job), ArtNeed::Needed, "{job:?}");
         }
-        for job in ["--restore", "--uninstall", "--prepare-uninstall", "--watchdog", "--watchdog-launch", "--other"] {
+        for job in ["--restore", "--uninstall", "--prepare-uninstall", "--watcher-launch", "--watchdog", "--other"] {
             assert_eq!(art_need(Some(job)), ArtNeed::Never, "{job}");
         }
         // Without a need nothing stops the job; a missing file stops the bar with the message.

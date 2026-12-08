@@ -14,8 +14,17 @@
 //!    Windows' taskbar windows are shown and looked at.
 //!
 //! It writes nothing but the record's removal, keeps no log, takes no options (arguments are
-//! ignored) and shows no window unless Windows' taskbar could not be brought back: then one plain
-//! message box. A second start while one runs waits a few seconds for it, then does the work
+//! ignored, but for the watch mode below) and shows no window unless Windows' taskbar could not be
+//! brought back: then one plain message box.
+//!
+//! **The watch mode** (2026-12-08): `restore-taskbar.exe --watch <bar pid> <bar window>`, started by
+//! the bar at its start (through `bevel95.exe --watcher-launch`, so it is not the bar's child), is the
+//! watcher that until then lived in bevel95.exe as its watchdog. It waits for the bar's process to
+//! end; then, by the watchdog's rules (`decide`, "The watch mode"): nothing when the bar gave Windows'
+//! taskbar back itself (`taskbar_watch::GAVE_BACK`) or a bar holds the place again; otherwise the
+//! bar's strip given back and the restore here, waiting up to two minutes for an Explorer that is not
+//! there. It shows no window at all (also on failure), starts no process, takes no lock while it
+//! waits, and is started again by nothing. Its only purpose is Windows' taskbar. A second start while one runs waits a few seconds for it, then does the work
 //! itself. Every call that could wait on a hung window is bounded (`RESTORE_WAIT`).
 //!
 //! The released program has no test mode: with Bevel95's test switch (`BEVEL95_SETUP_TEST`) set it
@@ -43,7 +52,7 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, ReleaseMutex, STARTUPINFOW,
     WaitForSingleObject,
 };
-use windows_sys::Win32::UI::Shell::{ABM_GETSTATE, ABM_SETSTATE, APPBARDATA, SHAppBarMessage};
+use windows_sys::Win32::UI::Shell::{ABM_GETSTATE, ABM_REMOVE, ABM_SETSTATE, APPBARDATA, SHAppBarMessage};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, FindWindowW, GetPropW, GetWindowThreadProcessId, HWND_BROADCAST, HWND_TOPMOST, IsWindow, IsWindowVisible,
     MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MessageBoxW, PostMessageW, RegisterWindowMessageW, SW_SHOWNA, SWP_ASYNCWINDOWPOS,
@@ -95,6 +104,15 @@ fn main() {
     if mode == Mode::Refuse {
         std::process::exit(decide::REFUSED);
     }
+    // The watch mode (2026-12-08): started by the bar, never by the person; no window, no lock while
+    // it waits, never a process started.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(told) = bevel_core::taskbar_watch::parse(&args) {
+        std::process::exit(match told {
+            Some(w) => watch(mode, w, dir.as_deref(), &local),
+            None => decide::WATCH_BAD_ARGUMENTS,
+        });
+    }
     let _one = one_at_a_time();
     let program = dir.as_ref().map(|d| d.join(bevel_core::package::BAR));
     let real = mode == Mode::Real;
@@ -115,7 +133,7 @@ fn main() {
         return;
     }
     let known = Known { own_autohide: installed.join(record::SEEN_FILE).is_file() };
-    let outcome = restore_here(mode, places, known);
+    let outcome = restore_here(mode, places, known, None).map(|(_, outcome)| outcome);
     let tell = decide::tell_after(outcome);
     if tell && real {
         let (text, title) = (wide(decide::COULD_NOT), wide(bevel_core::about::NAME));
@@ -134,26 +152,130 @@ fn local_dir() -> PathBuf {
 }
 
 /// The minimal restore (`decide`, "restore here"), then what is seen; on a thread of its own, waited
-/// for at most `RESTORE_WAIT` (None: it did not finish: a window it sent to is hung).
-fn restore_here(mode: Mode, places: Places, known: Known) -> Option<Outcome> {
+/// for at most `RESTORE_WAIT` (None: it did not finish: a window it sent to is hung). `strip`: the
+/// watch mode's ended bar's window, whose strip of the screen is given back first (ABM_REMOVE).
+fn restore_here(mode: Mode, places: Places, known: Known, strip: Option<usize>) -> Option<(Restored, Outcome)> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let outcome = match mode {
+        let done = match mode {
             #[cfg(feature = "test-seam")]
             Mode::StandIn => seam::restore(&places, known),
             Mode::Real => {
+                if let Some(window) = strip {
+                    let mut abd = appbar_data(window as HWND);
+                    // SAFETY: a correctly sized APPBARDATA; harmless for a window Windows dropped.
+                    unsafe { SHAppBarMessage(ABM_REMOVE, &mut abd) };
+                }
                 let restored = locked(|| record::restore_with(&Windows, &places, &|_| {}));
                 show_trays();
                 broadcast_taskbar_created();
-                seen_after(restored, &Live, known)
+                (restored, seen_after(restored, &Live, known))
             }
             // (Refused before; a released program has no stand-in.)
             #[allow(unreachable_patterns)]
-            _ => Outcome::NothingToRestore,
+            _ => (Restored::Nothing, Outcome::NothingToRestore),
         };
-        let _ = tx.send(outcome);
+        let _ = tx.send(done);
     });
     rx.recv_timeout(RESTORE_WAIT).ok()
+}
+
+// ---- The watch mode (2026-12-08; `decide`, "The watch mode") ----
+
+/// `--watch <bar pid> <bar window>`: waits for the bar's process to end, then does what `decide`'s
+/// watch table says. No window, also on failure; no process started; while it waits it holds only
+/// the bar's process handle. The exit code tells (`decide::watch_exit`).
+fn watch(mode: Mode, w: bevel_core::taskbar_watch::Watch, dir: Option<&Path>, local: &Path) -> i32 {
+    let ended = wait_for_end(w.bar_pid);
+    let place = place_name(mode);
+    let watched = decide::after_end(ended, || place_held(place));
+    if watched != decide::Watched::Restore {
+        return decide::watch_exit(watched, false);
+    }
+    let installed = local.join("Bevel95");
+    let places = || record::places_for(dir, &installed, false);
+    let known = Known { own_autohide: installed.join(record::SEEN_FILE).is_file() };
+    let strip = (mode == Mode::Real && w.bar_window != 0).then_some(w.bar_window);
+    let first = restore_here(mode, places(), known, strip);
+    let mut last = first.map(|(_, outcome)| outcome);
+    if decide::needs_explorer(first.map(|(restored, _)| restored)) {
+        // Explorer down as the bar ended (it crashed or restarts): looked for again, as the watchdog did.
+        let waited = decide::wait_for_explorer(
+            decide::EXPLORER_WAIT,
+            || place_held(place),
+            || taskbar_there(mode),
+            || {
+                let again = restore_here(mode, places(), known, None);
+                last = again.map(|(_, outcome)| outcome);
+                again.map(|(restored, _)| restored)
+            },
+            || std::thread::sleep(decide::EXPLORER_LOOK),
+        );
+        match waited {
+            decide::Waited::NewBar => return decide::WATCH_NEW_BAR,
+            decide::Waited::NotBack => last = None,
+            decide::Waited::Back(_) => {}
+        }
+    }
+    decide::watch_exit(watched, !decide::tell_after(last))
+}
+
+/// Waits for the process `pid` to end: opened with SYNCHRONIZE (to wait) and
+/// PROCESS_QUERY_LIMITED_INFORMATION (for its exit code only: the one sign an ended bar leaves that it
+/// gave Windows' taskbar back itself), the least rights that do; no timeout (the bar may run for days).
+fn wait_for_end(pid: u32) -> decide::Ended {
+    use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, GetLastError};
+    use windows_sys::Win32::System::Threading::INFINITE;
+    // SAFETY: a process handle opened, waited on and closed here; a sized out-value.
+    unsafe {
+        let process = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            // No such process: it ended before this program could open it. Any other refusal: it may
+            // run, and cannot be watched.
+            return if GetLastError() == ERROR_INVALID_PARAMETER { decide::Ended::Gone } else { decide::Ended::CannotWatch };
+        }
+        let waited = WaitForSingleObject(process, INFINITE);
+        let mut code = 0;
+        let got = waited == WAIT_OBJECT_0 && GetExitCodeProcess(process, &mut code) != 0;
+        CloseHandle(process);
+        match (waited, got) {
+            (WAIT_OBJECT_0, true) => decide::Ended::Code(code),
+            (WAIT_OBJECT_0, false) => decide::Ended::Gone,
+            // The wait itself failed: the process is not known to have ended.
+            _ => decide::Ended::CannotWatch,
+        }
+    }
+}
+
+/// The bar's place the watcher looks at: the real one, or in a trial build's test mode the trials' own.
+fn place_name(mode: Mode) -> &'static str {
+    match mode {
+        #[cfg(feature = "test-seam")]
+        Mode::StandIn => seam::TRIAL_PLACE,
+        _ => record::PLACE_NAME,
+    }
+}
+
+/// Whether a bar (of any copy) holds the place `name` now: the named mutex exists (a bar started with
+/// higher rights makes it one this program may not open: held too, as the bar itself reads it).
+fn place_held(name: &str) -> bool {
+    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, GetLastError};
+    use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+    let name = wide(name);
+    // SAFETY: a null-terminated name; a handle opened is closed at once.
+    unsafe {
+        let held = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr());
+        if held.is_null() {
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        CloseHandle(held);
+        true
+    }
+}
+
+/// Whether Explorer's own taskbar is there (the stand-in taskbar of a trial build always is).
+fn taskbar_there(mode: Mode) -> bool {
+    mode != Mode::Real || !explorer_tray().is_null()
 }
 
 fn seen_after(restored: Restored, view: &dyn View, known: Known) -> Outcome {

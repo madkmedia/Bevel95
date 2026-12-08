@@ -26,12 +26,32 @@ fn the_program_as_built_holds_no_test_seam() {
     assert!(seam.contains("std::hint::black_box(TEST_BUILD_MARK)"), "and keeps it in the file");
 }
 
+/// The watch mode (2026-12-08) starts no process, shows no window and takes no lock while it waits:
+/// read in its own code (the functions after "The watch mode" up to `seen_after`), and
+/// the released program refuses it under the test switch as it refuses the other mode (the refusal
+/// comes before `taskbar_watch::parse`: the test below).
+#[test]
+fn the_watch_mode_starts_nothing_and_shows_nothing() {
+    let main = include_str!("../src/main.rs");
+    let start = main.find("// ---- The watch mode").expect("the watch mode's part");
+    let end = main[start..].find("fn seen_after(").expect("the next function") + start;
+    let watch = &main[start..end];
+    for never in ["CreateProcess", "MessageBox", "run_restore", "one_at_a_time", "hold(", "ShellExecute", "WinExec", "CreateWindow"] {
+        assert!(!watch.contains(never), "{never} in the watch mode");
+    }
+    // The bar's process: SYNCHRONIZE and the least query right, nothing more.
+    assert!(watch.contains("OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)"));
+    for right in ["PROCESS_TERMINATE", "PROCESS_VM_", "PROCESS_ALL_ACCESS", "PROCESS_DUP_HANDLE", "PROCESS_CREATE"] {
+        assert!(!watch.contains(right), "{right}");
+    }
+}
+
 #[test]
 fn the_program_refuses_before_it_does_anything() {
     let main = include_str!("../src/main.rs");
     let body = &main[main.find("fn main()").expect("main")..];
     let refuse = body.find("std::process::exit(decide::REFUSED)").expect("the refusal");
-    for later in ["one_at_a_time()", "bar_window()", "run_restore", "restore_here(", "places_for("] {
+    for later in ["one_at_a_time()", "bar_window()", "run_restore", "restore_here(", "places_for(", "taskbar_watch::parse(", "watch(mode"] {
         let at = body.find(later).unwrap_or_else(|| panic!("{later} in main"));
         assert!(refuse < at, "{later} comes only after the refusal");
     }

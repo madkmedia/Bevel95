@@ -65,7 +65,7 @@ use bevel_winkit::state_file;
 use crate::util::{Private, blit, point, rect_h, rect_w, wide};
 use crate::{
     about_window, appbar, apps, audio, autostart, datetime_window, desktop, dialogs, explorer, find_window, font, keys, kit, own_icon, popup,
-    properties_window, quick_launch, start_menu, status, tip, tray, volume_popup, watchdog, window_list, zones,
+    properties_window, quick_launch, start_menu, status, tip, tray, volume_popup, watcher, window_list, zones,
 };
 
 /// Bevel95's own notification icons, the network connection and the battery (Windows 11 hands
@@ -416,8 +416,6 @@ pub struct App {
     ours: bool,
     /// The fullscreen app the bar stepped behind, if any (`fullscreen.rs`).
     fullscreen: Fullscreen,
-    watchdog: Option<u32>,
-    exit_code: u32,
     rehides: u32,
     /// The look back at the screen's work area against the bar's strip (`check_place`).
     place_watch: bevel_core::bar_place::Watch,
@@ -831,7 +829,7 @@ pub fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 }
 
 /// The name of the bar's place: one bar at a time holds it (`take_place`).
-pub const PLACE_NAME: &str = "Local\\Bevel95.Bar";
+pub const PLACE_NAME: &str = bevel_core::taskbar_record::PLACE_NAME;
 
 /// The bar's place, held while this bar runs (a mutex handle; 0: not held).
 static PLACE: AtomicUsize = AtomicUsize::new(0);
@@ -891,22 +889,6 @@ fn give_up_place() {
 /// Whether this bar has given up its place (see `give_up_place`).
 pub fn gave_up_place() -> bool {
     GAVE_UP.load(Ordering::SeqCst)
-}
-
-/// The name of the mark a bar ending for a Restart puts up before its window goes: the watchdog,
-/// which sees the window gone while the process may still finish a file job, starts the new bar
-/// at once when it finds it (`watchdog::run`).
-pub fn restart_mark_name(pid: u32) -> String {
-    format!("Local\\Bevel95.Restart.{pid}")
-}
-
-/// Puts up this bar's restart mark (kept open until the process ends).
-fn mark_restart() {
-    let name = wide(&restart_mark_name(std::process::id()));
-    // SAFETY: a null-terminated name; the handle stays open on purpose until the process ends.
-    if unsafe { windows_sys::Win32::System::Threading::CreateEventW(null(), 1, 1, name.as_ptr()) }.is_null() {
-        log_win32("CreateEventW(the restart mark)");
-    }
 }
 
 /// Runs the bar until it exits; returns the process exit code.
@@ -1068,12 +1050,14 @@ pub fn run() -> u32 {
     steps.ok("window");
     BAR_HWND.store(bar as usize, Ordering::SeqCst);
 
+    // The watcher (restore-taskbar.exe beside the bar, 2026-12-08): it brings Windows' taskbar back
+    // should this process end without doing so itself. Started once, never again: a second start of
+    // the bar has met the place above and ended, so there is one watcher per bar.
     // SAFETY: plain Win32 call.
-    let watchdog = watchdog::start(unsafe { GetCurrentProcessId() }, bar);
-    if watchdog.is_some() {
-        steps.ok("watchdog");
+    if watcher::start(unsafe { GetCurrentProcessId() }, bar).is_some() {
+        steps.ok("watcher");
     } else {
-        steps.not_done("watchdog");
+        steps.not_done("watcher");
     }
     let created = wide("TaskbarCreated");
     // SAFETY: valid null-terminated string.
@@ -1101,8 +1085,6 @@ pub fn run() -> u32 {
             clock: clock_text(settings.clock_offset),
             ours: false,
             fullscreen: Fullscreen::default(),
-            watchdog,
-            exit_code: 0,
             rehides: 0,
             place_watch: bevel_core::bar_place::Watch::default(),
             ticks: 0,
@@ -3494,14 +3476,7 @@ fn tick(bar: HWND) {
         log("monitor lines: a helper's pause ended by itself");
     }
     sync_lines();
-    // A watchdog that is gone (ended alone) is replaced, a bounded number of times
-    // (`watchdog::keep`); not while the session ends or after a panic.
-    if !ending && !bevel_winkit::panic::happened() && ticks.is_multiple_of(watchdog::LOOK_TICKS) {
-        // SAFETY: plain Win32 call.
-        if let Some(pid) = watchdog::keep(unsafe { GetCurrentProcessId() }, bar) {
-            with_app(|app| app.watchdog = Some(pid));
-        }
-    }
+    // (A watcher that ended is never replaced: nothing restarts it, 2026-12-08.)
     // While the session may be ending, the Windows taskbar stays as it was put back; so it does
     // after a panic, until the bar's window closes (`main::install_panic_hook`).
     if !ours || ending || bevel_winkit::panic::happened() {
@@ -4643,21 +4618,15 @@ fn pause_monitor_lines(wparam: usize) -> LRESULT {
     LRESULT::from(showing || was_paused)
 }
 
-/// Ends this bar and starts a fresh one: through the watchdog if it is running (it restores
-/// the Windows taskbar, then starts the new bar), else directly.
+/// Ends this bar and starts a fresh one: the new bar (`--after`) is started first and waits until
+/// this one has given up its place. Since 2026-12-08 always so: the watcher never starts anything.
 fn restart(bar: HWND) {
-    let watchdog = with_app(|app| app.watchdog).flatten();
-    if watchdog.is_some_and(watchdog::is_running) {
-        with_app(|app| app.exit_code = watchdog::RESTART_EXIT_CODE);
-        log("menu: restart (the watchdog will start the new bar)");
-    } else {
-        // SAFETY: plain Win32 calls; the handle is closed right away.
-        let pid = unsafe { GetCurrentProcessId() };
-        if let Some((handle, _)) = watchdog::spawn(&format!("--after {pid}")) {
-            unsafe { CloseHandle(handle) };
-        }
-        log("menu: restart (no watchdog: started the new bar directly)");
+    // SAFETY: plain Win32 calls; the handle is closed right away.
+    let pid = unsafe { GetCurrentProcessId() };
+    if let Some((handle, _)) = watcher::spawn(&format!("--after {pid}")) {
+        unsafe { CloseHandle(handle) };
     }
+    log("menu: restart (the new bar was started; it waits for this one's place)");
     // SAFETY: our own window; WM_DESTROY does the cleanup.
     unsafe { DestroyWindow(bar) };
 }
@@ -4701,15 +4670,14 @@ fn on_destroy(bar: HWND) {
     tray::stop();
     appbar::remove(bar);
     // Put back, then looked at (a second at most): the exit line says what was found.
-    let taskbar = explorer::restore_checked();
+    let restored = explorer::restore();
+    let taskbar = explorer::look_now(restored);
     tray::broadcast_taskbar_created();
     BAR_HWND.store(0, Ordering::SeqCst);
-    let code = with_app(|app| app.exit_code).unwrap_or(0);
-    // Before the window goes (the watchdog takes a window gone for "the bar has given up its
-    // place"): a Restart's mark, then the place itself.
-    if code == watchdog::RESTART_EXIT_CODE {
-        mark_restart();
-    }
+    // The exit code tells the watcher whether this bar gave Windows' taskbar back itself
+    // (`taskbar_watch::GAVE_BACK`: it then does nothing); a record kept (Explorer not there, the
+    // setting not taken) leaves it the restore, as the watchdog did before.
+    let code = bevel_core::taskbar_watch::exit_code_after(restored);
     give_up_place();
     log(&format!(
         "bar closed (exit code {code}); its place is free for the next bar; Windows' taskbar: {}",

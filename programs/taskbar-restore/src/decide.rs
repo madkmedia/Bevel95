@@ -146,6 +146,145 @@ pub fn tell_person(outcome: Outcome) -> bool {
     matches!(outcome, Outcome::NotSeen(Why::ExplorerNotRunning | Why::WindowsNotVisible | Why::RecordKept(_)))
 }
 
+// ---- The watch mode (2026-12-08): `restore-taskbar.exe --watch <bar pid> <bar window>` ----
+//
+// Started by the bar at its start (through its launcher), it waits for the bar's process to end and
+// then decides, by the rules the watchdog inside bevel95.exe followed until then:
+//
+// | the bar's process ended with   | a bar holds the place now | then                                  |
+// |--------------------------------|---------------------------|---------------------------------------|
+// | `GAVE_BACK` (an ordinary end that gave the taskbar back) | - | nothing                       |
+// | anything else, or gone before it could be opened | yes     | nothing (the new bar's record is its own) |
+// | anything else, or gone before it could be opened | no      | restore here (below)                  |
+// | (it could not be opened while it runs: other rights) | -   | nothing (it cannot be watched)        |
+//
+// While the bar's process finishes a copy or move of files after its window went (the mark
+// `FinishingFileJobs.<pid>`), it has given the taskbar back and its place up already: the watcher
+// simply goes on waiting for the process, and decides when it ends (an ordinary end: nothing; ended
+// by force meanwhile: the table's other rows).
+//
+// "Restore here" in the watch mode: the bar's strip given back (ABM_REMOVE with its window, as the
+// watchdog did; harmless when Windows has dropped it already), then the same restore as the person's
+// start (the record put back and read back under the record's lock, Windows' taskbar windows shown,
+// "TaskbarCreated" broadcast, looked at), bounded by `RESTORE_WAIT`. When Explorer's taskbar is not
+// there or does not take the setting (`needs_explorer`), it looks again every half second for at most
+// two minutes, stops as soon as a bar holds the place, and restores once the taskbar is back
+// (`wait_for_explorer`, the watchdog's rule since the audit of 2026-12-02). No window ever, on failure
+// neither; no process is started; the exit code tells what came of it (`watch_exit`).
+
+use bevel_core::taskbar_record::{Kept, Restored};
+
+/// How the watched bar's process ended, as the watcher saw it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// It ended with this exit code.
+    Code(u32),
+    /// It had ended before the watcher could open it (no such process), or its exit code could not
+    /// be read.
+    Gone,
+    /// It could not be opened although it may run (Windows refused the right to wait on it).
+    CannotWatch,
+}
+
+/// What the watcher does once the bar's process has ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Watched {
+    /// Nothing: the bar gave Windows' taskbar back itself.
+    GaveBack,
+    /// Nothing: a bar holds the place again (a Restart's or update's new bar, or one the person
+    /// started): its record and Windows' taskbar are its own.
+    NewBar,
+    /// Nothing: it could not be watched.
+    CannotWatch,
+    /// Restore here.
+    Restore,
+}
+
+/// The table above. `new_bar` is asked only when the bar did not give the taskbar back.
+pub fn after_end(ended: Ended, new_bar: impl FnOnce() -> bool) -> Watched {
+    match ended {
+        Ended::CannotWatch => Watched::CannotWatch,
+        Ended::Code(bevel_core::taskbar_watch::GAVE_BACK) => Watched::GaveBack,
+        Ended::Code(_) | Ended::Gone => {
+            if new_bar() {
+                Watched::NewBar
+            } else {
+                Watched::Restore
+            }
+        }
+    }
+}
+
+/// Whether a restore found Explorer's taskbar missing or not taking the setting: then the watcher
+/// waits for it (`wait_for_explorer`).
+pub fn needs_explorer(restored: Option<Restored>) -> bool {
+    matches!(restored, None | Some(Restored::Kept { why: Kept::NoTaskbar | Kept::NotTaken, .. }))
+}
+
+/// How long the watcher keeps looking for Windows' taskbar (as the watchdog did): two minutes, a look
+/// every half second.
+pub const EXPLORER_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+pub const EXPLORER_LOOK: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// What came of the wait for Windows' taskbar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Waited {
+    /// A bar holds the place again: it takes the record over as it is.
+    NewBar,
+    /// The taskbar came back and the restore did this.
+    Back(Restored),
+    /// Not back within the limit, or back but never taking the setting: the record stays for the
+    /// next start or restore.
+    NotBack,
+}
+
+/// The wait for Windows' taskbar (the watchdog's `wait_for_explorer`, unchanged in its rule): every
+/// look, it stops when a bar holds the place, else restores once the taskbar is there (`restore`:
+/// `None` when it did not finish in time), tried again on the next look while the restore still
+/// finds it missing or not taking it; it stops after `limit` (in looks of `EXPLORER_LOOK`).
+pub fn wait_for_explorer(
+    limit: std::time::Duration,
+    mut bar_running: impl FnMut() -> bool,
+    mut taskbar_there: impl FnMut() -> bool,
+    mut restore: impl FnMut() -> Option<Restored>,
+    mut pause: impl FnMut(),
+) -> Waited {
+    let looks = (limit.as_millis() / EXPLORER_LOOK.as_millis()).max(1);
+    for _ in 0..looks {
+        if bar_running() {
+            return Waited::NewBar;
+        }
+        if taskbar_there() {
+            let restored = restore();
+            if !needs_explorer(restored) {
+                return restored.map_or(Waited::NotBack, Waited::Back);
+            }
+        }
+        pause();
+    }
+    Waited::NotBack
+}
+
+/// The watch mode's exit codes (nothing is shown; the trials read them).
+pub const WATCH_GAVE_BACK: i32 = 0;
+pub const WATCH_BAD_ARGUMENTS: i32 = 2;
+pub const WATCH_NEW_BAR: i32 = 4;
+pub const WATCH_CANNOT: i32 = 5;
+pub const WATCH_RESTORED: i32 = 6;
+pub const WATCH_NOT_BACK: i32 = 7;
+
+/// The exit code of a watch: what was decided, and for a restore whether Windows' taskbar was seen
+/// back (`back`: the restore's outcome would not have told the person, `tell_after` false).
+pub fn watch_exit(watched: Watched, back: bool) -> i32 {
+    match watched {
+        Watched::GaveBack => WATCH_GAVE_BACK,
+        Watched::NewBar => WATCH_NEW_BAR,
+        Watched::CannotWatch => WATCH_CANNOT,
+        Watched::Restore if back => WATCH_RESTORED,
+        Watched::Restore => WATCH_NOT_BACK,
+    }
+}
+
 /// The one message box's words. PROVISIONAL.
 pub const COULD_NOT: &str = "Windows' taskbar could not be brought back automatically. Restart Windows Explorer or sign \
                              out and in again; if the taskbar still hides itself, switch off 'Automatically hide the \
@@ -379,6 +518,108 @@ mod tests {
         let (restored, outcome) = here(&t, &installed, &copy, none);
         assert_eq!((restored, outcome), (Restored::PutBack, Outcome::NotSeen(Why::WindowsNotVisible)));
         assert!(tell_person(outcome));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    // ---- The watch mode ----
+
+    #[test]
+    fn the_watchers_decision_for_every_end() {
+        use bevel_core::taskbar_watch::GAVE_BACK;
+        let never = || -> bool { panic!("not asked") };
+        // An ordinary end that gave the taskbar back: nothing, and no other question.
+        assert_eq!(after_end(Ended::Code(GAVE_BACK), never), Watched::GaveBack);
+        // Cannot be watched (other rights): nothing.
+        assert_eq!(after_end(Ended::CannotWatch, never), Watched::CannotWatch);
+        // Killed (1), crashed, a stuck panic's 0, an ordinary end whose restore kept the record (0),
+        // gone before it could be opened: a new bar holding the place wins, else restore.
+        for ended in [Ended::Code(0), Ended::Code(1), Ended::Code(101), Ended::Code(0xC000_0409), Ended::Code(95), Ended::Gone] {
+            assert_eq!(after_end(ended, || true), Watched::NewBar, "{ended:?}");
+            assert_eq!(after_end(ended, || false), Watched::Restore, "{ended:?}");
+        }
+        // The exit codes tell each row apart; REFUSED (3) stays the test switch's.
+        assert_eq!(watch_exit(Watched::GaveBack, false), WATCH_GAVE_BACK);
+        assert_eq!(watch_exit(Watched::NewBar, true), WATCH_NEW_BAR);
+        assert_eq!(watch_exit(Watched::CannotWatch, true), WATCH_CANNOT);
+        assert_eq!(watch_exit(Watched::Restore, true), WATCH_RESTORED);
+        assert_eq!(watch_exit(Watched::Restore, false), WATCH_NOT_BACK);
+        let all = [WATCH_GAVE_BACK, WATCH_BAD_ARGUMENTS, REFUSED, WATCH_NEW_BAR, WATCH_CANNOT, WATCH_RESTORED, WATCH_NOT_BACK];
+        for (i, c) in all.iter().enumerate() {
+            assert!(!all[..i].contains(c), "{c} twice");
+        }
+    }
+
+    /// The watch mode's restore rows, through the seam (never the real taskbar): the record present
+    /// and auto-hide to put back, the record absent, Explorer absent (then back within the wait, or
+    /// never), a restore that fails (not taken), one that did not finish in time.
+    #[test]
+    fn the_watchers_restore_for_every_record_and_taskbar() {
+        let (base, installed, copy) = scratch("watch");
+        let record = installed.join(STATE_FILE);
+        let none = Known::default();
+        let looks = |limit: std::time::Duration| (limit.as_millis() / EXPLORER_LOOK.as_millis()) as usize;
+        // Record present, auto-hide left on by Bevel95: put back, the record gone, seen back.
+        fs::write(&record, "0\n").unwrap();
+        let t = Fake::new(AUTOHIDE);
+        let (restored, outcome) = here(&t, &installed, &copy, none);
+        assert_eq!(restored, Restored::PutBack);
+        assert!(!needs_explorer(Some(restored)));
+        assert_eq!(watch_exit(Watched::Restore, !tell_after(Some(outcome))), WATCH_RESTORED);
+        assert!(!record.exists() && t.state.get() == 0);
+        // Record absent (a bar that could not write it): nothing of the setting, the windows shown.
+        let t = Fake::new(0);
+        let (restored, outcome) = here(&t, &installed, &copy, none);
+        assert_eq!((restored, outcome), (Restored::Nothing, Outcome::NothingToRestore));
+        assert_eq!(watch_exit(Watched::Restore, !tell_after(Some(outcome))), WATCH_RESTORED);
+        // Explorer absent: the record kept, then the wait: back after four looks, restored.
+        fs::write(&record, "0\n").unwrap();
+        let down = Fake { present: false, shows: false, ..Fake::new(AUTOHIDE) };
+        let (restored, _) = here(&down, &installed, &copy, none);
+        assert!(needs_explorer(Some(restored)) && record.exists());
+        let up = Fake::new(AUTOHIDE);
+        let pauses = Cell::new(0);
+        let waited = wait_for_explorer(
+            EXPLORER_WAIT,
+            || false,
+            || pauses.get() >= 4,
+            || Some(restore_with(&up, &places_for(Some(&copy), &installed, false), &|_| {})),
+            || pauses.set(pauses.get() + 1),
+        );
+        assert_eq!(waited, Waited::Back(Restored::PutBack));
+        assert!(!record.exists() && up.state.get() == 0);
+        // Never back: two minutes of looks, then the record stays.
+        fs::write(&record, "0\n").unwrap();
+        let pauses = Cell::new(0);
+        let waited = wait_for_explorer(EXPLORER_WAIT, || false, || false, || panic!("never there"), || pauses.set(pauses.get() + 1));
+        assert_eq!((waited, pauses.get()), (Waited::NotBack, looks(EXPLORER_WAIT)));
+        assert_eq!(looks(EXPLORER_WAIT), 240);
+        assert!(record.exists());
+        // A new bar takes the place during the wait: stop at once, the record left to it.
+        let waited = wait_for_explorer(EXPLORER_WAIT, || true, || true, || panic!("not restored"), || {});
+        assert_eq!(waited, Waited::NewBar);
+        // The restore fails (the taskbar there but never taking the setting): tried on every look,
+        // then not back, the record kept.
+        let stubborn = Fake { takes: false, ..Fake::new(AUTOHIDE) };
+        let tries = Cell::new(0);
+        let waited = wait_for_explorer(
+            EXPLORER_WAIT,
+            || false,
+            || true,
+            || {
+                tries.set(tries.get() + 1);
+                Some(restore_with(&stubborn, &places_for(Some(&copy), &installed, false), &|_| {}))
+            },
+            || {},
+        );
+        assert_eq!((waited, tries.get()), (Waited::NotBack, 240));
+        assert!(record.exists());
+        // A restore that did not finish in time (a hung window): looked at again, then not back.
+        assert!(needs_explorer(None));
+        let waited = wait_for_explorer(std::time::Duration::from_secs(1), || false, || true, || None, || {});
+        assert_eq!(waited, Waited::NotBack);
+        assert_eq!(watch_exit(Watched::Restore, !tell_after(None)), WATCH_NOT_BACK);
+        // A stand-in in the way (a bar's notification area: its bar runs) is no case for the wait.
+        assert!(!needs_explorer(Some(Restored::Kept { why: Kept::StandIn, autohide: false })));
         fs::remove_dir_all(base).unwrap();
     }
 }

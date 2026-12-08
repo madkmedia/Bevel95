@@ -1004,17 +1004,28 @@ fn another_user_than_the_shells() -> bool {
 /// own work is bounded at about 45 s; it usually takes a second or two).
 const RESTORE_PROGRAM_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// Waits at most `limit` for the copy's running restore-taskbar.exe (if any) to end by itself.
-fn wait_for_restore_program(dir: &Path, limit: std::time::Duration) {
+/// How long the installer and Remove wait, once the bar has ended, for its watcher (restore-taskbar.exe
+/// --watch) to end: it ends within milliseconds of an ordinary end of its bar (2026-12-08). A watcher
+/// still restoring (its bar ended without giving Windows' taskbar back, Explorer not there: up to
+/// two minutes) is then left open.
+const WATCHER_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Waits at most `limit` for the copy's running restore-taskbar.exe (the bar's watcher, or one the
+/// person started) to end by itself. True when none runs any more.
+fn wait_for_restore_program(dir: &Path, limit: std::time::Duration) -> bool {
     let started = std::time::Instant::now();
     let restore = |o: &crate::setup_close::Open| o.name == crate::setup_close::RESTORE_NAME;
     while crate::setup_close::open_programs(dir).iter().any(restore) {
         if started.elapsed() >= limit {
             log("setup: restore-taskbar.exe is still open; its file is left as it is");
-            return;
+            return false;
         }
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
+    if started.elapsed() >= std::time::Duration::from_millis(100) {
+        log(&format!("setup: restore-taskbar.exe ended after {} ms", started.elapsed().as_millis()));
+    }
+    true
 }
 
 /// `prepare_install` for the folder the installer named (`target`), which must be the installed
@@ -1041,11 +1052,8 @@ fn prepare_in(target: &Path, dir: &Path, silent: bool, said: &mut PrepareAnswer)
     // a second question (`setup_close`). Cancel changes nothing. A silent install asks nothing and
     // leaves them open: their files are left as they are and they keep their old version.
     let closed = if silent {
-        // restore-taskbar.exe ends by itself within seconds unless its message box is open: given that
-        // long before it is counted as left open (its file then kept, as any open program's).
-        wait_for_restore_program(&dir, RESTORE_PROGRAM_WAIT);
-        // (Bevel95's own programs' plain names.)
-        let names: Vec<&'static str> = crate::setup_close::open_programs(&dir).iter().map(|o| o.name).collect();
+        // (Bevel95's own programs' plain names; never the bar's watcher: `programs_to_ask`.)
+        let names: Vec<&'static str> = crate::setup_close::programs_to_ask(&dir).iter().map(|o| o.name).collect();
         if !names.is_empty() {
             log(&format!("setup: a silent install leaves the copy's open programs as they are: {}", names.join(", ")));
         }
@@ -1076,6 +1084,11 @@ fn prepare_in(target: &Path, dir: &Path, silent: bool, said: &mut PrepareAnswer)
         said.say(&after_closing(words, closed));
         return PREPARE_CANNOT;
     }
+    // The bar's watcher (restore-taskbar.exe --watch) sees its bar end the ordinary way and ends at
+    // once; a restore-taskbar.exe the person started ends by itself within seconds unless its message
+    // box is open (silent: given 15 s, as before). One still there after the wait is left open below,
+    // its file kept, as any open program's: the installer never meets the file in use.
+    wait_for_restore_program(&dir, if silent { RESTORE_PROGRAM_WAIT } else { WATCHER_WAIT });
     // The art file the installer replaces, renamed aside (never copied: programs map it), so a
     // program left open keeps its pictures, and finds them again by its own fingerprint.
     if let Err(e) = OldArt::move_aside(&dir) {
@@ -1938,6 +1951,8 @@ fn update(bundle: &Bundle, dir: &Path) -> bool {
         message(&after_closing(said, closed), MB_OK | MB_ICONINFORMATION);
         return false;
     }
+    // The closed bar's watcher ends at once; one still there is left with its file (2026-12-08).
+    wait_for_restore_program(dir, WATCHER_WAIT);
     // The art file first, the bar right after, the companions last (decisions.md, "The shared art
     // file"): no bar runs now (it was closed and waited for), and a program that starts in the
     // milliseconds between finds a file that does not fit it and says so (or its own under the old
@@ -2351,7 +2366,8 @@ impl Removing for OnThisPc {
         close_open_programs(dir, bevel_core::setup_close::Job::Remove)
     }
     fn open_programs(&mut self, dir: &Path) -> Vec<&'static str> {
-        crate::setup_close::open_programs(dir).iter().map(|o| o.name).collect()
+        // (Never the bar's watcher: it ends with the bar, `copies_left`.)
+        crate::setup_close::programs_to_ask(dir).iter().map(|o| o.name).collect()
     }
     fn browser_open(&mut self, dir: &Path) -> bool {
         browser_open(dir)
@@ -2363,7 +2379,12 @@ impl Removing for OnThisPc {
         let started = std::time::Instant::now();
         let left = wait_for_copies(installed, std::process::id(), REMOVE_WAIT);
         if left.is_empty() {
-            log(&format!("setup: Remove waited {} ms for the bar and its watchdog to end", started.elapsed().as_millis()));
+            log(&format!("setup: Remove waited {} ms for the bar to end", started.elapsed().as_millis()));
+            // Its watcher (restore-taskbar.exe --watch) ends at once after it (2026-12-08); one still
+            // there keeps its file, which Remove then names as not removed.
+            if let Some(dir) = installed.parent() {
+                wait_for_restore_program(dir, WATCHER_WAIT);
+            }
         }
         left
     }
@@ -2496,10 +2517,10 @@ fn remove_with(w: &mut dyn Removing, dir: &Path, silent: bool, files: ProgramFil
     let has_mail = plain_dir(&mail_data);
     let take_mail = has_mail && !silent && w.ask(&mail_question(dir), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES;
     // The bar, closed the way the exit shortcut closes it (`--restore`: Windows' taskbar given back
-    // and looked at). Its watchdog (a second bevel95.exe) wakes when the bar ends and writes its last
-    // log line a few milliseconds later: deleting before it has ended left a new bevel95.log, and with
-    // it the folder (the real Remove of 2026-11-17). So every other copy of the installed program is
-    // waited for first.
+    // and looked at). Every other copy of the installed program is waited for first: a process of it
+    // that writes a last log line after the deletion left a new bevel95.log, and with it the folder
+    // (the real Remove of 2026-11-17, then the watchdog's line); then the bar's watcher
+    // (restore-taskbar.exe, which writes nothing), so its file is free.
     let installed = dir.join(package::BAR);
     let was_running = w.close_bar(&installed);
     let still_running = w.copies_left(&installed);
@@ -4709,7 +4730,7 @@ mod tests {
         let codes = [UNINSTALL_CANCELLED, UNINSTALL_STOPPED, UNINSTALL_REFUSED, UNINSTALL_NO_ARGUMENTS, UNINSTALL_NO_ANSWER_FILE, UNINSTALL_PREPARED_UNSAID];
         for (i, code) in codes.iter().enumerate() {
             assert!(!codes[..i].contains(code), "{code} twice");
-            let others = [0, 1, 2, 3, 4, 5, 9, 10, 101, crate::watchdog::RESTART_EXIT_CODE, PREPARED, PREPARED_BAR_CLOSED, PREPARE_CANCELLED, PREPARE_CANNOT, PREPARE_REFUSED, FINISH_FAILED, FINISH_NOT_DONE];
+            let others = [0, 1, 2, 3, 4, 5, 9, 10, 95, 101, bevel_core::taskbar_watch::GAVE_BACK, PREPARED, PREPARED_BAR_CLOSED, PREPARE_CANCELLED, PREPARE_CANNOT, PREPARE_REFUSED, FINISH_FAILED, FINISH_NOT_DONE];
             assert!(!others.contains(code), "{code} is another job's or an older program's");
         }
         assert_eq!(UNINSTALL_PREPARED, 0);

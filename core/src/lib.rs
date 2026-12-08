@@ -77,6 +77,7 @@ pub mod start_failure;
 pub mod state_text;
 pub mod taskbar_record;
 pub mod taskbar_report;
+pub mod taskbar_watch;
 pub mod seven_bar;
 pub mod seven_start;
 mod shell_about;

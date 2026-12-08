@@ -47,11 +47,16 @@ fn real_local() -> Option<PathBuf> {
 }
 
 /// The restore here against the stand-in taskbar (scratch records only).
-pub fn restore(places: &Places, known: Known) -> Outcome {
+pub fn restore(places: &Places, known: Known) -> (record::Restored, Outcome) {
     let pretend = Pretend(Cell::new(AUTOHIDE));
     let restored = crate::locked(|| record::restore_with(&pretend, places, &|_| {}));
-    crate::seen_after(restored, &PretendView(&pretend), known)
+    (restored, crate::seen_after(restored, &PretendView(&pretend), known))
 }
+
+/// The bar's place in a trial build's watch mode: a name of the trials' own, never the real bar's
+/// (`taskbar_record::PLACE_NAME`, which the person's running bar holds); `trial.ps1` holds it to stand
+/// for a new bar that has taken over.
+pub const TRIAL_PLACE: &str = "Local\\Bevel95.Trial.Place";
 
 /// The look at the stand-in taskbar.
 struct PretendView<'a>(&'a Pretend);

@@ -263,6 +263,14 @@ try {
             Start-Sleep -Milliseconds 500
         }
         if (Get-InstalledBar) { throw "The old Bevel95 is still finishing a file job after 30 minutes: bevel95.exe was not replaced. Run this script again once it has ended." }
+        # The bar's watcher (restore-taskbar.exe --watch, 2026-12-08) sees its bar end the ordinary way
+        # and ends at once: waited for at most 5 seconds, so its file is free. One still there (it is
+        # restoring after an end that did not give the taskbar back) is left; the copy below then
+        # replaces the file beside it as for any program in use.
+        $deadline = (Get-Date).AddSeconds(5)
+        while ((Get-Process restore-taskbar -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $restore }) -and ((Get-Date) -lt $deadline)) {
+            Start-Sleep -Milliseconds 100
+        }
     }
     # The art file just before the bar, once the old bar has ended (the review of 2026-12-03,
     # finding 4: it was installed first, so a bar that did not close was restarted old beside a

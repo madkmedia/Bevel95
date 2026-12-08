@@ -43,6 +43,10 @@ pub const RECORD_WAIT: Duration = Duration::from_secs(1);
 /// restore-taskbar.exe).
 pub const BAR_CLASS: &str = "Bevel95Bar";
 
+/// The bar's place: one bar of any copy at a time holds this named mutex while it runs (the bar's
+/// `take_place`); the watcher reads it to tell that a new bar has taken over.
+pub const PLACE_NAME: &str = "Local\\Bevel95.Bar";
+
 /// A window property on Bevel95's own hidden "Shell_TrayWnd" (the notification area's stand-in):
 /// every Bevel95 process uses it to tell that window from Windows' taskbar, which has the same class.
 pub const STAND_IN_MARK: &str = "Bevel95.StandIn";
