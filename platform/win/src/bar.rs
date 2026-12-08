@@ -1706,7 +1706,7 @@ fn run_desktop_command_now(code: usize, by_keyboard: bool, ticket: u32) {
         Some(ItemProperties) => {
             // The one way in (`file_props::route`): files and folders open the look's own window in
             // the folder windows' program; Shift, the XP and 7 styles and everything else Windows'.
-            let classic = with_app(|app| bevel_core::folder::bin::ours_under(app.bar_style)).unwrap_or(false);
+            let classic = with_app(|app| app.bar_style == bevel_core::theme::BarStyle::Classic).unwrap_or(false);
             bevel_winkit::file_props::route(&targets, classic, |mine| {
                 if !bevel_winkit::file_props::ask_folders_program(&mine, by_keyboard) {
                     crate::file_ops::properties(&mine);

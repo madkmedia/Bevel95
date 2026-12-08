@@ -643,6 +643,17 @@ fn goldens() -> Vec<(&'static str, Framebuffer)> {
         ("winxp-folder-files-details-behind", files(ViewMode::Details, false)),
         ("winxp-folder-tasks-mycomputer", window(520, 480, |w| with_pane(w, WebKind::MyComputer))),
         ("winxp-folder-tasks-folder", test_folder(520, 480, |_| {})),
+        // XP SP3's Recycle Bin holding one file (2026-12-07): Recycle Bin Tasks, its Other Places.
+        ("winxp-folder-tasks-recycle-bin", window(520, 480, |w| {
+            let bin = bevel_core::xp_icons::icon(bevel_core::xp_icons::XpIcon::RecycleFull, 16);
+            w.show_place("Recycle Bin", bin.clone(), false, "Recycle Bin", bin);
+            with_pane(w, WebKind::RecycleBin);
+            w.set_bin(true);
+            let mut gone = file(r"C:\$Recycle.Bin\$R4Q2W7X.txt", false);
+            (gone.name, gone.size) = ("New Text Document".into(), 0);
+            w.set_items(vec![gone]);
+            w.set_view_mode(ViewMode::Tiles);
+        })),
         ("winxp-folder-tasks-file", test_folder(520, 480, |w| {
             let mut notes = file("E:\\Test Folder\\Notes.txt", false);
             notes.modified = bevel_core::desktop_icons::local_filetime(2026, 11, 29, 19, 53);

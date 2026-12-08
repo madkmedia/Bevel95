@@ -1911,7 +1911,9 @@ fn xp_task(hwnd: HWND, task: bevel_core::folder::xp_tasks::Task, ids: Vec<String
         Task::SystemInformation => xp_links::open("ms-settings:about"),
         Task::AddRemove => xp_links::open("ms-settings:appsfeatures"),
         Task::ChangeSetting | Task::Go(Other::ControlPanel) => shell_open(shell::system_program("control.exe")),
-        Task::NewFolder | Task::Rename | Task::Delete | Task::Go(Other::Parent) => {}
+        Task::NewFolder | Task::Rename | Task::Delete | Task::EmptyBin | Task::Restore | Task::Go(Other::Parent) => {}
+        // Restore all items: as the 98 web view's Restore All, every item shown now.
+        Task::RestoreAll => web_link(hwnd, Link::RestoreAll),
         Task::Move | Task::Copy => {
             let moving = task == Task::Move;
             let Some(picked) = files() else { return log("folders: Move or Copy: not only files and folders selected: nothing done") };
@@ -1990,13 +1992,16 @@ fn xp_task(hwnd: HWND, task: bevel_core::folder::xp_tasks::Task, ids: Vec<String
 }
 
 /// The menus' own command a link of XP's task pane carries out, where the menus have one (Make a
-/// new folder, Rename, Delete: the same confirm windows, Undo and id rules as File's).
+/// new folder, Rename, Delete, the Recycle Bin's Empty and Restore: the same confirm windows, Undo
+/// and id rules as File's).
 fn task_command(task: bevel_core::folder::xp_tasks::Task) -> Option<Command> {
     use bevel_core::folder::xp_tasks::{Other, Task};
     match task {
         Task::NewFolder => Some(Command::Shared(D::NewFolder)),
         Task::Rename => Some(Command::Shared(D::Rename)),
         Task::Delete => Some(Command::Shared(D::Delete)),
+        Task::EmptyBin => Some(Command::Shared(D::EmptyRecycleBin)),
+        Task::Restore => Some(Command::Restore),
         Task::Go(Other::Parent) => Some(Command::Up),
         _ => None,
     }
@@ -3944,8 +3949,8 @@ impl SmallIcon for Small {
     }
 }
 
-/// Whether Bevel95's own Recycle Bin window shows the Recycle Bin now: only under the classic bar
-/// style (`folder::bin::ours_under`). The one rule every way into the Recycle Bin goes through: a
+/// Whether Bevel95's own Recycle Bin window shows the Recycle Bin now: under the classic and XP bar
+/// styles (`folder::bin::ours_under`). The one rule every way into the Recycle Bin goes through: a
 /// new window (start arguments, hand-overs, links, saved windows: `create_window`), a navigation
 /// (typed addresses, the tree, the address list, Back and Forward, the web view's links, a new
 /// tab: `navigate`), and a window open while the style changes (`look_changed`).
@@ -3953,7 +3958,7 @@ fn bin_ours() -> bool {
     the_look().is_some_and(|(_, look)| bevel_core::folder::bin::ours_under(look.theme.bar_style))
 }
 
-/// `shows` is the Recycle Bin while its rule gives it to Windows (the XP and 7 styles): Windows'
+/// `shows` is the Recycle Bin while its rule gives it to Windows (7's style): Windows'
 /// own Recycle Bin window opens instead, and true (the review of 2026-12-06, finding 2).
 fn windows_bin_instead(shows: &Shows) -> bool {
     if *shows != Shows::RecycleBin || bin_ours() {
@@ -4499,7 +4504,7 @@ fn confirm_place(hwnd: HWND) -> Option<ConfirmPlace> {
 /// `file_props::route`): files and folders open the look's own window in this program; Shift held,
 /// the XP and 7 styles, drives, shortcuts and the look's own places open Windows' own.
 fn properties_of(targets: Vec<Target>, by_keyboard: bool) {
-    let classic = the_look().is_some_and(|(_, look)| bevel_core::folder::bin::ours_under(look.theme.bar_style));
+    let classic = the_look().is_some_and(|(_, look)| look.theme.bar_style == bevel_core::theme::BarStyle::Classic);
     bevel_winkit::file_props::route(&targets, classic, |mine| props::open_targets(mine, by_keyboard));
 }
 
@@ -6985,6 +6990,8 @@ mod tests {
         assert_eq!(task_command(Task::NewFolder), Some(Command::Shared(D::NewFolder)));
         assert_eq!(task_command(Task::Rename), Some(Command::Shared(D::Rename)));
         assert_eq!(task_command(Task::Delete), Some(Command::Shared(D::Delete)));
+        assert_eq!(task_command(Task::EmptyBin), Some(Command::Shared(D::EmptyRecycleBin)));
+        assert_eq!(task_command(Task::Restore), Some(Command::Restore));
         assert_eq!(task_command(Task::Go(Other::Parent)), Some(Command::Up));
         for t in [Task::Move, Task::Copy, Task::Email, Task::Print, Task::Share, Task::Go(Other::MyComputer)] {
             assert_eq!(task_command(t), None, "{t:?}: its own documented way (xp_links)");

@@ -2414,6 +2414,13 @@ The window at the screen's top left, its own pixels (`win98-truecolor-hearts-*`;
   before them, a white face with the button edges (face color and white top-left, 808080 and 404040 bottom-right).
 - Flagged: 2000 wrote sizes as the room taken on the disk ("4 KB" for 13 bytes; Bevel95 the file's own size); 95
   listed a deleted folder's files one by one (Bevel95, as 98 and 2000, the folder as one row).
+- XP's style (measured 2026-12-07 on XP SP3 in VirtualBox): XP's folder window, opening in Tiles. Its task pane:
+  "Recycle Bin Tasks" only while the bin holds something, with "Empty the Recycle Bin" (shell32 32, the empty bin's
+  16) and "Restore all items" (nothing selected), "Restore this item" (one) or "Restore the selected items"
+  (several), these last with shell32 255; then Other Places (Desktop, My Documents, My Computer, My Network Places)
+  and Details folded ("Recycle Bin", "System Folder"). The words are shell32's own. Golden:
+  `winxp-folder-tasks-recycle-bin`. Not done: XP's own Details columns and File menu (the 2000 window's stay).
+  7's style still opens Windows' own Recycle Bin.
 
 ## Add/Remove Programs (95, 98)
 Measured on the Reference PCs' captures (`vm/win95-` and `win98-truecolor-appwiz-install`, `-selected`,
