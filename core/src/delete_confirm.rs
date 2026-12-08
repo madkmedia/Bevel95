@@ -95,6 +95,12 @@ impl Question {
         }
     }
 
+    /// Whether the question sends to the Recycle Bin (its picture under the XP style is the
+    /// Recycle Bin as it is: `ConfirmWindow::bin_full`).
+    pub fn to_bin(&self) -> bool {
+        matches!(self.picture(), Some(0..=2))
+    }
+
     /// Which of the four pictures (`icons.rgb`, left to right): to the Recycle Bin a file, a
     /// folder, several; deleted for good. None: the look's warning picture (`icons::WARNING`).
     fn picture(&self) -> Option<usize> {
@@ -159,6 +165,18 @@ const SEVERAL: Layout = Layout {
 const ICONS_95: &[u8] = art::bytes("confirm/delete-icons", Look::Win95);
 const ICONS_98: &[u8] = art::bytes("confirm/delete-icons", Look::Win98);
 const ICONS_2000: &[u8] = art::bytes("confirm/delete-icons", Look::Win2000);
+const XP_FOR_GOOD: art::Pic = art::pic_exactly::<{ 32 * 32 * 4 }>("xp/confirm-delete-for-good", Look::WinXp);
+
+/// XP's picture `k` (XP SP3's Confirm File Delete, Confirm Folder Delete and Confirm Multiple File
+/// Delete, 2026-12-08): what goes to the Recycle Bin shows the Recycle Bin as it is, full or empty;
+/// what is deleted for good shell32's 161.
+fn xp_picture(k: usize, bin_full: bool) -> Icon {
+    use crate::xp_icons::{XpIcon, icon};
+    match k {
+        3 => crate::luna::icon_of(XP_FOR_GOOD, 32),
+        _ => icon(if bin_full { XpIcon::RecycleFull } else { XpIcon::RecycleEmpty }, 32),
+    }
+}
 
 /// Picture `k` of the look's four (cut from the Reference PCs over the dialog's face color).
 fn picture(era: Era, k: usize) -> Icon {
@@ -189,6 +207,8 @@ pub enum Part {
 pub struct ConfirmWindow {
     pub era: Era,
     pub question: Question,
+    /// Whether the Recycle Bin holds anything, for XP's picture (`Question::to_bin`).
+    pub bin_full: bool,
     focus: Part,
     pressed: Option<Part>,
     active: bool,
@@ -202,6 +222,7 @@ impl ConfirmWindow {
         ConfirmWindow {
             era,
             question,
+            bin_full: false,
             focus: Part::Yes,
             pressed: None,
             active: true,
@@ -235,6 +256,7 @@ impl Form for ConfirmWindow {
             &Frame { era: self.era, title: self.title(), active: self.active, icon: None, buttons: &[close] },
         );
         match self.question.picture() {
+            Some(k) if theme.colors.luna => fb.draw_icon(&xp_picture(k, self.bin_full), ICON_AT.0, ICON_AT.1),
             Some(k) => crate::colors16::draw_picture(fb, theme, &picture(self.era, k), ICON_AT.0, ICON_AT.1),
             // XP's own warning under the XP style (luna_controls::draw_warning).
             None => crate::luna_controls::draw_warning(fb, theme, ICON_AT.0, ICON_AT.1),

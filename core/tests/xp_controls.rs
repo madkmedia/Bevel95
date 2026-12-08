@@ -125,6 +125,14 @@ fn question() -> Framebuffer {
     xp(&mut SaveQuestion::new(Era::Win2000, "The text in the Untitled file has changed.\n\nDo you want to save the changes?", false).titled("Notepad"), None)
 }
 
+/// XP's delete question `question` (XP SP3, 2026-12-08): to the Recycle Bin it shows the Recycle
+/// Bin as it is (`bin_full`); deleted for good, shell32's 161.
+fn delete(question: bevel_core::delete_confirm::Question, bin_full: bool) -> Framebuffer {
+    let mut w = bevel_core::delete_confirm::ConfirmWindow::new(Era::Win2000, question, false);
+    w.bin_full = bin_full;
+    xp(&mut w, None)
+}
+
 /// Bevel95 Settings' page `page` under the XP style.
 fn settings(page: usize) -> Framebuffer {
     sheet_page(bevel_core::properties::Sheet::Bevel95, page)
@@ -212,6 +220,12 @@ fn goldens() -> Vec<(String, Framebuffer)> {
         ("winxp-controls-question".into(), question()),
         ("winxp-controls-welcome".into(), welcome()),
     ];
+    {
+        use bevel_core::delete_confirm::Question;
+        v.push(("winxp-controls-delete-file".into(), delete(Question::File("New Text Document".into()), false)));
+        v.push(("winxp-controls-delete-folder-bin-full".into(), delete(Question::Folder("New Folder".into()), true)));
+        v.push(("winxp-controls-delete-for-good".into(), delete(Question::EmptyOne("New Text Document".into()), true)));
+    }
     for page in 0..6 {
         v.push((format!("winxp-controls-settings-{page}"), settings(page)));
     }
