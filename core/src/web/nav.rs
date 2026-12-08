@@ -156,9 +156,63 @@ pub fn page_link_allowed(link: &str, shown: &str) -> bool {
     }
 }
 
+/// Where a typed search goes, the ONE place that names the search service (Internet Explorer's
+/// AutoSearch went to Microsoft's own; DuckDuckGo, the person's choice of 2026-12-08): `{}` is
+/// where the words go, encoded as a query's value (`search_address`). Changing the service is
+/// changing this line.
+pub const SEARCH_ADDRESS: &str = "https://duckduckgo.com/?q={}";
+
+/// The address of a search for `words` (`SEARCH_ADDRESS` with them in): each byte of their UTF-8
+/// outside the unreserved characters (letters, digits, `-` `_` `.` `~`) as `%XX`, a space as `+`.
+pub fn search_address(words: &str) -> String {
+    let mut query = String::new();
+    for b in words.trim().bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => query.push(b as char),
+            b' ' => query.push('+'),
+            _ => query.push_str(&format!("%{b:02X}")),
+        }
+    }
+    SEARCH_ADDRESS.replacen("{}", &query, 1)
+}
+
+/// The words of typed text that is a search, by its form alone (no name is looked up: decisions.md,
+/// "Internet Explorer: a plain word is a search"): "? words" and "go words" (IE's search prefixes),
+/// text with a space that has no kind of address in front, and one bare word (no dot, colon, slash
+/// or backslash) that is not "localhost". An intranet name is reached as `http://name/` or `name/`.
+pub fn search_words(typed: &str) -> Option<&str> {
+    let t = typed.trim();
+    if let Some(rest) = t.strip_prefix('?') {
+        return Some(rest.trim());
+    }
+    if let (Some(head), Some(rest)) = (t.get(..3), t.get(3..))
+        && head.eq_ignore_ascii_case("go ")
+        && !rest.trim().is_empty()
+    {
+        return Some(rest.trim());
+    }
+    if t.is_empty() || scheme_of(t).is_some() {
+        return None;
+    }
+    if t.contains(char::is_whitespace) {
+        return Some(t);
+    }
+    let bare = !t.contains(['.', ':', '/', '\\']);
+    (bare && !t.eq_ignore_ascii_case("localhost")).then_some(t)
+}
+
+/// Ctrl+Enter in the address bar (Internet Explorer's): one bare word becomes "www.<word>.com";
+/// anything else stays as typed.
+pub fn with_www(typed: &str) -> String {
+    let t = typed.trim();
+    let bare = !t.is_empty() && !t.contains(['.', ':', '/', '\\', '?']) && !t.contains(char::is_whitespace);
+    if bare { format!("www.{t}.com") } else { typed.to_string() }
+}
+
 /// What a typed address asks for, read as Internet Explorer read it: a path on a drive or a
 /// network share as that file, an address of the kinds http, https, file, and "about:blank" as it
-/// is, anything without a kind as a web address ("www.example.com" is "http://www.example.com";
+/// is, a search as a web search (`search_words`: one bare word, words with spaces, "? words"), any
+/// other text without a kind as a web address ("www.example.com" is "http://www.example.com";
 /// IE added "http://"). Every other kind is refused: `javascript:` and `data:` (a script or a page
 /// made up in the address), `mailto:` and other programs' kinds (none is started in this pass).
 pub fn to_open(typed: &str) -> Open {
@@ -174,6 +228,9 @@ pub fn to_open(typed: &str) -> Open {
     }
     if let Some(share) = t.strip_prefix("\\\\") {
         return Open::Url(format!("file://{}", escape(&share.replace('\\', "/"))));
+    }
+    if let Some(words) = search_words(t) {
+        return Open::Url(search_address(words));
     }
     match scheme_of(t).as_deref() {
         None => Open::Url(format!("http://{t}")),
@@ -383,6 +440,51 @@ mod tests {
         for refused in ["javascript:alert(1)", "JavaScript://x", "data:text/html,<b>x</b>", "vbscript:x", "mailto:someone", "ms-settings:display", "search-ms:query=x", "about:flags"] {
             assert_eq!(to_open(refused), Open::Refused, "{refused}");
         }
+    }
+
+    /// Internet Explorer's AutoSearch: what cannot be a host by its form goes to a web search;
+    /// everything that already is an address stays one.
+    #[test]
+    fn a_plain_word_is_a_search() {
+        let search = |q: &str| Open::Url(SEARCH_ADDRESS.replace("{}", q));
+        let table: [(&str, Open); 24] = [
+            ("youtube", search("youtube")),
+            (" YouTube ", search("YouTube")),
+            ("two words", search("two+words")),
+            ("how to: tie a knot", search("how+to%3A+tie+a+knot")),
+            ("? weather", search("weather")),
+            ("?weather today", search("weather+today")),
+            ("go weather", search("weather")),
+            ("c++", search("c%2B%2B")),
+            ("café", search("caf%C3%A9")),
+            ("日本", search("%E6%97%A5%E6%9C%AC")),
+            ("a&b=c#d", search("a%26b%3Dc%23d")),
+            ("?", search("")),
+            ("youtube.com", Open::Url("http://youtube.com".into())),
+            ("localhost", Open::Url("http://localhost".into())),
+            ("LOCALHOST", Open::Url("http://LOCALHOST".into())),
+            ("intranet/", Open::Url("http://intranet/".into())),
+            ("192.168.1.1", Open::Url("http://192.168.1.1".into())),
+            ("[::1]:8080", Open::Url("http://[::1]:8080".into())),
+            ("www.example.com/a/b", Open::Url("http://www.example.com/a/b".into())),
+            ("C:\\pages\\a.htm", Open::Url("file:///C:/pages/a.htm".into())),
+            ("about:blank", Open::Url("about:blank".into())),
+            ("http://intranet", Open::Url("http://intranet".into())),
+            ("https://example.com/a b", Open::Url("https://example.com/a b".into())),
+            ("", Open::Home),
+        ];
+        for (typed, want) in table {
+            assert_eq!(to_open(typed), want, "{typed:?}");
+        }
+        assert_eq!(to_open("javascript:alert(1) now"), Open::Refused, "a kind of address stays refused, spaces or not");
+        assert_eq!(to_open("go"), search("go"), "the prefix alone is a word");
+        // Ctrl+Enter: www.<word>.com, only for one bare word.
+        assert_eq!(with_www("youtube"), "www.youtube.com");
+        assert_eq!(with_www(" youtube "), "www.youtube.com");
+        for kept in ["youtube.com", "two words", "", "http://x", "a/b", "?x"] {
+            assert_eq!(with_www(kept), kept);
+        }
+        assert_eq!(to_open(&with_www("youtube")), Open::Url("http://www.youtube.com".into()));
     }
 
     #[test]

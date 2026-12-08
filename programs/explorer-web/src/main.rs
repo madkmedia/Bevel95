@@ -25,6 +25,7 @@ use bevel_core::scale::Scale;
 use bevel_core::theme::{Era, Theme};
 use bevel_core::web::context::{self, Action};
 use bevel_core::web::menus::Command;
+use bevel_core::web::error;
 use bevel_core::web::nav::{Open, to_open};
 use bevel_core::web::remembered::{self, Remembered};
 use bevel_core::web::scroll::{self, PageScroll};
@@ -79,6 +80,8 @@ struct Browser {
     first: Option<NewWindowRequest>,
     /// The window was opened from a page (it closes without asking when its page asks).
     opened_by_page: bool,
+    /// The address whose failure was last said (`error::said_already`), until a page loads.
+    failed_at: Option<String>,
 }
 
 /// The web engine's environment: one for all of the program's windows.
@@ -98,6 +101,8 @@ enum Later {
     AskClose(HWND),
     /// A right-click in a window's page: Bevel95's own menu for it.
     Menu(HWND, MenuRequest),
+    /// A page could not be reached under 98's Internet Explorer: its message box (the text).
+    CannotOpen(HWND, String),
 }
 
 thread_local! {
@@ -296,12 +301,36 @@ impl Browser {
                         self.form.with_nav(|n| n.title_changed(&t));
                     }
                 }
-                Event::Completed => {
+                Event::Completed(failed) => {
                     let (b, f) = webview::history(&self.page);
                     let title = webview::title(&self.page);
                     // A page shown from text keeps the engine's first address (about:blank), for
                     // which it reports no change: the address is read again here.
                     let source = webview::source(&self.page);
+                    // A page that could not be reached: the look's own Internet Explorer says so
+                    // (the engine's modern error page is off). Bevel95's own words in the log.
+                    let tried = source.clone().unwrap_or_default();
+                    let failure = failed.and_then(|s| error::failure_of(s).map(|f| (s, f)));
+                    if failed.is_none() {
+                        self.failed_at = None;
+                    }
+                    if let Some((status, failure)) = failure
+                        && error::said_already(self.failed_at.as_deref(), &tried, failure)
+                    {
+                        log(&format!("explorer-web: the engine's own retry of a page that could not be reached ended (WebErrorStatus {status}); nothing more said"));
+                    } else if let Some((status, failure)) = failure {
+                        self.failed_at = Some(tried.clone());
+                        log(&format!("explorer-web: a page could not be reached (WebErrorStatus {status})"));
+                        if error::shown_as_page(self.form.era) {
+                            webview::execute_script(&self.page, &error::page_script(&error::page(failure)));
+                            // The written page is a new document: the classic scroll bars again.
+                            if self.form.classic {
+                                webview::execute_script(&self.page, &scroll::page_script(self.theme));
+                            }
+                        } else {
+                            later(Later::CannotOpen(self.hwnd, error::message(failure, &tried)));
+                        }
+                    }
                     self.form.with_nav(|n| {
                         if let Some(s) = source
                             && (s != n.source || n.home_pending())
@@ -616,7 +645,7 @@ fn open_window(first: Option<NewWindowRequest>) -> bool {
     let kind = Kind::ResizableProgram { small: Some(form.icon().clone()), big: None };
     let scale = look.scale;
     let opened_by_page = first.is_some();
-    let host = Browser { form, page: page.clone(), scale, theme: look.theme, hwnd: null_mut(), first, opened_by_page };
+    let host = Browser { form, page: page.clone(), scale, theme: look.theme, hwnd: null_mut(), first, opened_by_page, failed_at: None };
     let place = move |w: i32, h: i32| match r.place {
         Some((x, y)) if only && on_a_screen(x, y) => (x, y),
         _ => cascade(w, h),
@@ -663,6 +692,18 @@ fn ask_close(hwnd: HWND) {
     let place = bevel_winkit::confirm::Place { look, era, kind: Kind::Dialog { owner: hwnd }, work: look::main_screen().0 };
     let yes: Box<dyn FnOnce()> = Box::new(move || close_window(hwnd));
     bevel_winkit::confirm::ask_choice(place, bevel_core::delete_confirm::Question::CloseWindow, false, yes, Box::new(|| {}));
+}
+
+/// A page could not be reached under 98's Internet Explorer 4: its message box, in the look's own
+/// message window over the browser window (`web::error::message`).
+fn cannot_open(hwnd: HWND, text: &str) {
+    if !kit::windows::<Browser>().contains(&hwnd) {
+        return;
+    }
+    let Some(look) = kit::scope::<Browser, _>(hwnd, kit::look_of::<Browser>) else { return };
+    let era = kit::scope::<Browser, _>(hwnd, || kit::with::<Browser, _>(|b| b.form.era)).unwrap_or(Era::Win98);
+    let place = bevel_winkit::confirm::Place { look, era, kind: Kind::Dialog { owner: hwnd }, work: look::main_screen().0 };
+    bevel_winkit::confirm::show_message(place, error::MESSAGE_TITLE, text);
 }
 
 /// Closes the window `hwnd` if it is still one of the browser's (never another one of its kind).
@@ -745,6 +786,7 @@ fn main() {
                 Later::Close(hwnd) => close_window(hwnd),
                 Later::AskClose(hwnd) => ask_close(hwnd),
                 Later::Menu(hwnd, request) => context_menu(hwnd, request),
+                Later::CannotOpen(hwnd, text) => cannot_open(hwnd, &text),
             }
         }
     }

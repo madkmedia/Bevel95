@@ -153,6 +153,9 @@ mod slot {
     pub const SET8_PUT_REPUTATION_CHECKING: usize = 36;
     // ICoreWebView2NavigationStartingEventArgs
     pub const NAV_ARGS_GET_URI: usize = 3;
+    // ICoreWebView2NavigationCompletedEventArgs: get_IsSuccess, get_WebErrorStatus, get_NavigationId
+    pub const DONE_ARGS_GET_IS_SUCCESS: usize = 3;
+    pub const DONE_ARGS_GET_WEB_ERROR_STATUS: usize = 4;
     // ICoreWebView2NewWindowRequestedEventArgs
     pub const NEW_ARGS_GET_URI: usize = 3;
     pub const NEW_ARGS_PUT_NEW_WINDOW: usize = 4;
@@ -315,6 +318,24 @@ fn get_bool(object: Unknown, slot: usize) -> bool {
     // SAFETY: a live interface whose method `slot` is a BOOL getter.
     let hr = unsafe { method::<unsafe extern "system" fn(Unknown, *mut i32) -> HRESULT>(object, slot)(object, &mut b) };
     hr >= 0 && b != 0
+}
+
+/// A finished navigation's failure: None when it worked (`IsSuccess`), else its
+/// `COREWEBVIEW2_WEB_ERROR_STATUS` (`WebErrorStatus`; 0, unknown, when it cannot be read).
+fn failure_status(args: Unknown) -> Option<i32> {
+    if args.is_null() {
+        return None;
+    }
+    let mut ok = 1i32;
+    // SAFETY: live ICoreWebView2NavigationCompletedEventArgs: get_IsSuccess takes a BOOL out.
+    let hr = unsafe { method::<unsafe extern "system" fn(Unknown, *mut i32) -> HRESULT>(args, slot::DONE_ARGS_GET_IS_SUCCESS)(args, &mut ok) };
+    if hr < 0 || ok != 0 {
+        return None;
+    }
+    let mut status = 0i32;
+    // SAFETY: as above; get_WebErrorStatus takes the enumeration's value out.
+    let hr = unsafe { method::<unsafe extern "system" fn(Unknown, *mut i32) -> HRESULT>(args, slot::DONE_ARGS_GET_WEB_ERROR_STATUS)(args, &mut status) };
+    Some(if hr < 0 { 0 } else { status })
 }
 
 fn call0(object: Unknown, slot: usize) -> HRESULT {
@@ -702,7 +723,8 @@ pub enum Event {
     SourceChanged,
     HistoryChanged,
     TitleChanged,
-    Completed,
+    /// A navigation ended: None when it worked, else the engine's `WebErrorStatus`.
+    Completed(Option<i32>),
     StatusText,
     /// The person asked for a new window: a Bevel95 window takes it.
     NewWindow(NewWindowRequest),
@@ -823,7 +845,7 @@ fn subscribe_all(page: &Shared, webview: Unknown, webview12: Unknown) {
     subscribe(webview, slot::WV_ADD_CONTENT_LOADING, IID_CONTENT_LOADING, note(|_| Event::ContentLoading));
     subscribe(webview, slot::WV_ADD_SOURCE_CHANGED, IID_SOURCE_CHANGED, note(|_| Event::SourceChanged));
     subscribe(webview, slot::WV_ADD_HISTORY_CHANGED, IID_HISTORY_CHANGED, note(|_| Event::HistoryChanged));
-    subscribe(webview, slot::WV_ADD_NAVIGATION_COMPLETED, IID_NAVIGATION_COMPLETED, note(|_| Event::Completed));
+    subscribe(webview, slot::WV_ADD_NAVIGATION_COMPLETED, IID_NAVIGATION_COMPLETED, note(|args| Event::Completed(failure_status(args))));
     subscribe(webview, slot::WV_ADD_TITLE_CHANGED, IID_TITLE_CHANGED, note(|_| Event::TitleChanged));
     subscribe(webview, slot::WV_ADD_WINDOW_CLOSE_REQUESTED, IID_WINDOW_CLOSE_REQUESTED, note(|_| Event::CloseRequested));
     subscribe(webview, slot::WV_ADD_PROCESS_FAILED, IID_PROCESS_FAILED, note(|_| Event::Failed("the web engine stopped".into())));
@@ -903,7 +925,8 @@ fn subscribe_all(page: &Shared, webview: Unknown, webview12: Unknown) {
 /// developer tools off (F12, Ctrl+Shift+I, Inspect); the engine's context menus on (they must be,
 /// for its request for a menu to come; Bevel95's replaces each it can, the engine's stays for
 /// audio and video); host objects off (none is added); zoom control on (Ctrl+wheel, Ctrl+plus: the
-/// pages draw at the screen's DPI, enlarging stays the person's); the built-in error pages on;
+/// pages draw at the screen's DPI, enlarging stays the person's); the built-in error pages OFF
+/// (2026-12-08: the look's own Internet Explorer says a page cannot be reached, `web::error`);
 /// password saving off and general autofill off (no store of passwords or form entries);
 /// SmartScreen (reputation checking) on: it protects the person and sends the addresses visited to
 /// Microsoft for checking.
@@ -928,7 +951,7 @@ fn apply_settings(webview: Unknown, status_text: bool) {
         put(settings, slot::SET_PUT_CONTEXT_MENUS, true);
         put(settings, slot::SET_PUT_HOST_OBJECTS, false);
         put(settings, slot::SET_PUT_ZOOM, true);
-        put(settings, slot::SET_PUT_ERROR_PAGE, true);
+        put(settings, slot::SET_PUT_ERROR_PAGE, false);
         let qi = method::<unsafe extern "system" fn(Unknown, *const GUID, *mut Unknown) -> HRESULT>(settings, slot::QUERY_INTERFACE);
         let mut s4: Unknown = null_mut();
         qi(settings, &IID_SETTINGS_4, &mut s4);

@@ -19,6 +19,7 @@
 
 pub mod art;
 pub mod context;
+pub mod error;
 pub mod menus;
 pub mod nav;
 pub mod remembered;
@@ -735,6 +736,15 @@ impl Form for BrowserWindow {
         }
         if self.field.focused {
             return match key {
+                // Ctrl+Enter: Internet Explorer's "www." and ".com" around one bare word.
+                Key::Enter if mods.ctrl => {
+                    let typed = self.typed_address();
+                    let whole = nav::with_www(&typed);
+                    if whole != typed {
+                        self.field.edit.set(&whole);
+                    }
+                    Some(vec![Effect::Activate(Part::Go)])
+                }
                 Key::Enter => Some(vec![Effect::Activate(Part::Go)]),
                 Key::Escape => {
                     let place = self.field.place_text.clone();
@@ -1159,6 +1169,14 @@ mod tests {
             assert_eq!(w.typed_address(), "https://a.example/page", "Esc gives the address back");
             assert!(w.field.all_selected());
             assert_eq!(w.key(Key::Enter, Mods::default()), Some(vec![Effect::Activate(Part::Go)]));
+            // Ctrl+Enter: one bare word becomes www.<word>.com, then goes.
+            w.key(Key::Other(0x41), Mods { shift: false, ctrl: true });
+            for ch in "youtube".chars() {
+                w.typed(ch);
+            }
+            assert_eq!(w.key(Key::Enter, Mods { shift: false, ctrl: true }), Some(vec![Effect::Activate(Part::Go)]));
+            assert_eq!(w.typed_address(), "www.youtube.com", "{era:?}");
+            w.key(Key::Escape, Mods::default());
             // The right button: the field's own menu, Undo grey (nothing to undo), Select All grey
             // (everything selected), Paste as the clipboard says.
             assert!(!c.button(&mut w, Button::Right, true, at(4), y).contains(&Effect::FieldMenu));
