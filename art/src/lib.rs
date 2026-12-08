@@ -39,6 +39,7 @@ mod pointers;
 mod quick_launch;
 mod seven;
 mod start;
+mod system_pointers;
 mod taskbar;
 mod tray;
 mod web;
@@ -135,6 +136,7 @@ const GROUPS: &[&[Entry]] = &[
     file_icons::ENTRIES,
     controls::ENTRIES,
     pointers::ENTRIES,
+    system_pointers::ENTRIES,
     html_help::ENTRIES,
     icon_pack::ENTRIES,
     winhelp::ENTRIES,
