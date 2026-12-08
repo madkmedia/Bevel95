@@ -3366,6 +3366,70 @@ fn write_owners_xp_start_pictures() {
     }
 }
 
+/// Pictures for the owner (not golden pictures: written into `private`), the round of redrawn XP
+/// masters of 2026-12-08: the XP bar at size 2 drawn upscaled with a background button under the
+/// pointer, the in-front button, the in-front button under the pointer, a flashing button; the
+/// notification area with its round arrow closed, closed under the pointer, open; Quick Launch with
+/// an icon under the pointer, one held, the "»" under the pointer; and the Start menu's top band at
+/// 1.5, 2 and 3 over a light and a dark backdrop. `BEVEL95_PICTURE_PREFIX` begins the names (default
+/// `new`), so a run before the change and one after make pairs.
+#[test]
+#[ignore = "writes the owner's pictures into private/"]
+fn write_owners_xp_round_pictures() {
+    use bevel_core::quick_launch::{Band, BandLook, Builtin, Control};
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("private").join("probes").join("xp-round-20261208").join("pictures");
+    std::fs::create_dir_all(&dir).unwrap();
+    let theme = &bevel_core::theme::WINXP;
+    let (regular, bold) = (load_font(theme, false), load_font(theme, true));
+    let fonts = Fonts { regular: &regular, bold: &bold };
+    let prefix = std::env::var("BEVEL95_PICTURE_PREFIX").unwrap_or_else(|_| "new".into());
+    let two = Scale::whole(2);
+    let up = |bar: &Bar| {
+        let mut fb = Framebuffer::new(800, theme.bar.height, 0);
+        let (_, ops) = bevel_core::xp4::record(|| paint::paint_bar(&mut fb, theme, &fonts, bar));
+        bevel_core::xp4::upscale(&fb, &ops, two)
+    };
+    let tasks = || vec![task("My Computer", &COMPUTER, TaskState::Normal), task("Untitled - Notepad", &DOCUMENT, TaskState::Active), task("Inbox - Outlook Express", &MAIL, TaskState::Flashing)];
+    let bar = |pointer: Option<paint::PointerPart>, down: bool| Bar { tasks: tasks(), tray: vec![Some(icon(&COMPUTER, 1))], clock: "10:35 AM".into(), clock_widest: WIDEST.to_string(), pointer, pointer_down: down, ..Bar::default() };
+    let left = |big: &Framebuffer| part_of(big, Rect::new(0, 0, 2 * 590, big.height));
+    write_png(&dir.join(format!("{prefix}-task-background-hot-200.png")), &left(&up(&bar(Some(paint::PointerPart::Task(0)), false))));
+    write_png(&dir.join(format!("{prefix}-task-in-front-and-flashing-200.png")), &left(&up(&bar(None, false))));
+    write_png(&dir.join(format!("{prefix}-task-in-front-hot-200.png")), &left(&up(&bar(Some(paint::PointerPart::Task(1)), false))));
+    write_png(&dir.join(format!("{prefix}-task-background-held-200.png")), &left(&up(&bar(Some(paint::PointerPart::Task(0)), true))));
+    for (name, open, hot) in [("closed-normal", false, false), ("closed-hot", false, true), ("open-normal", true, false)] {
+        let tray = if open { vec![Some(icon(&COMPUTER, 1)), Some(icon(&MAIL, 1)), Some(icon(&DOCUMENT, 1))] } else { vec![Some(icon(&COMPUTER, 1))] };
+        let pointer = hot.then_some(paint::PointerPart::TrayArrow);
+        let b = Bar { tasks: vec![task("My Computer", &COMPUTER, TaskState::Active)], tray, clock: "10:35 AM".into(), clock_widest: WIDEST.to_string(), xp_arrow: Some(open), pointer, ..Bar::default() };
+        let big = up(&b);
+        write_png(&dir.join(format!("{prefix}-tray-arrow-{name}-200.png")), &part_of(&big, Rect::new(big.width - 2 * 200, 0, 2 * 200, big.height)));
+    }
+    for (name, hot, pressed, chevron, shortcuts) in [("hot", Some(0), None, false, 0), ("held", Some(1), Some(1), false, 0), ("overflow-hot", None, None, true, 40)] {
+        let mut icons: Vec<Option<Icon>> = [Builtin::InternetExplorer, Builtin::ShowDesktop, Builtin::WindowsExplorer].into_iter().map(|b| BandLook::Xp.picture(b)).collect();
+        let pictures = [&DOCUMENT, &FOLDER, &MAIL, &COMPUTER];
+        icons.extend((0..shortcuts).map(|i| Some(icon(pictures[i % pictures.len()], 1))));
+        let band = Band { icons, hot, pressed, hot_control: chevron.then_some(Control::Chevron), ..Band::default() };
+        let b = Bar { tasks: vec![task("My Computer", &COMPUTER, TaskState::Normal)], tray: vec![Some(icon(&COMPUTER, 1))], clock: "10:35 AM".into(), clock_widest: WIDEST.to_string(), quick_launch: Some(band), ..Bar::default() };
+        let big = up(&b);
+        let w = if chevron { 2 * 640 } else { 2 * 400 };
+        write_png(&dir.join(format!("{prefix}-quick-launch-{name}-200.png")), &part_of(&big, Rect::new(0, 0, w, big.height)));
+    }
+    // The Start menu's top band over a light and a dark backdrop (its rounded corners see-through).
+    let pinned = vec![("Web Browser".to_string(), Some(icon(&COMPUTER, 2))), ("Mail".to_string(), Some(icon(&MAIL, 2)))];
+    let often: Vec<(String, Option<Icon>)> = [("Notes", &DOCUMENT), ("Calculator", &COMPUTER)].iter().map(|(n, a)| (n.to_string(), Some(icon(a, 2)))).collect();
+    let menu = bevel_core::xp_start::menu("User", &pinned, &often);
+    let layout = bevel_core::xp_start::layout(&menu);
+    for (back_name, back) in [("light", rgb(0xF0F0F0)), ("dark", rgb(0x202020))] {
+        let under = Framebuffer::new(layout.width, layout.height, back);
+        let mut fb = under.clone();
+        let ((), ops) = bevel_core::xp4::record(|| paint::paint_menu(&mut fb, theme, &fonts, &menu, MenuStyle::XpStart, &layout));
+        for quarters in [6, 8, 12] {
+            let s = Scale::from_quarters(quarters);
+            let big = bevel_core::xp4::upscale_on(&fb, &under, &ops, s);
+            write_png(&dir.join(format!("{prefix}-menu-band-{back_name}-{}.png", quarters * 25)), &part_of(&big, Rect::new(0, 0, big.width, s.len(80))));
+        }
+    }
+}
+
 /// The pictures for the owner (brief 125, not golden pictures: written into `private`): the
 /// menus' top left corner over the two colours at 2x, before (the corners filled: XP's band's
 /// middle column, 7's border colour) and after, side by side, at most 560 wide for a phone, and the
