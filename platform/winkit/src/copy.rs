@@ -85,6 +85,12 @@ fn data_folder() -> PathBuf {
     }
 }
 
+/// This copy's bar: `bevel95.exe` in its data folder (the installed folder, or a portable copy's
+/// own, where the bar lies beside settings.txt).
+pub(crate) fn bar_of_this_copy() -> PathBuf {
+    data_folder().join("bevel95.exe")
+}
+
 /// `base` with this copy's fingerprint: `base.<16 hex digits>`.
 pub fn name(base: &str) -> String {
     format!("{base}.{}", fingerprint(&data_folder()))

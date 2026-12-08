@@ -404,6 +404,29 @@ pub fn look_changed() {
 mod tests {
     use super::*;
 
+    /// The preview goes at every end of the hold (`end_hold`) and of the bar's life as a bar (the
+    /// review of 2026-12-08, A1): the bar's window's end withdraws it before the place is given up,
+    /// and `main` withdraws it again before a file job may keep the process without windows.
+    #[test]
+    fn the_preview_goes_with_the_hold_and_with_the_bar() {
+        let me = include_str!("welcome_window.rs");
+        let end = &me[me.find("fn end_hold()").unwrap()..];
+        assert!(end[..end.find("\n}\n").unwrap()].contains("bevel_winkit::preview::withdraw()"));
+        let bar = include_str!("bar.rs");
+        let destroy = &bar[bar.find("fn on_destroy(").unwrap()..];
+        let destroy = &destroy[..destroy.find("\n}\n").unwrap()];
+        let (w, g) = (destroy.find("bevel_winkit::preview::withdraw()").expect("withdrawn in on_destroy"), destroy.find("give_up_place()").unwrap());
+        assert!(w < g, "before the place is given up");
+        let main = include_str!("main.rs");
+        let runs: Vec<_> = main.match_indices("let code = bar::run();").map(|(i, _)| i).collect();
+        assert_eq!(runs.len(), 2, "the bar's two starts (a start, a Restart's --after)");
+        for at in runs {
+            let rest = &main[at..];
+            let (w, f) = (rest.find("bevel_winkit::preview::withdraw();").unwrap(), rest.find("finish_file_jobs();").unwrap());
+            assert!(w < f, "withdrawn before a file job may keep the process");
+        }
+    }
+
     /// Nothing is written before OK: a first start holds every save and holds the check for a new
     /// version back (W1); the bar ending before OK (the hold dropped) leaves no settings.txt, so the
     /// next start is a first start again; a write that fails keeps the hold and the check held (W3);

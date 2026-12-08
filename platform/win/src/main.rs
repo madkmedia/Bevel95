@@ -172,8 +172,10 @@ fn main() {
             }
             install_panic_hook();
             let code = bar::run();
-            // The screen is given back: the check for a new version stops (review of brief 126, 5).
+            // The screen is given back: the check for a new version stops (review of brief 126, 5),
+            // and no look preview stays published while a file job keeps the process (A1).
             update_check::stop();
+            bevel_winkit::preview::withdraw();
             finish_file_jobs();
             // A box saying the bar could not start stays until it is closed.
             start_failure::wait();
@@ -188,6 +190,7 @@ fn main() {
             let code = bar::run();
             // The screen is given back: the check for a new version stops (review of brief 126, 5).
             update_check::stop();
+            bevel_winkit::preview::withdraw();
             finish_file_jobs();
             start_failure::wait();
             code

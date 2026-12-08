@@ -4678,6 +4678,10 @@ fn on_destroy(bar: HWND) {
     // (`taskbar_watch::GAVE_BACK`: it then does nothing); a record kept (Explorer not there, the
     // setting not taken) leaves it the restore, as the watchdog did before.
     let code = bevel_core::taskbar_watch::exit_code_after(restored);
+    // The look the welcome was previewing is no longer shown to the programs once this bar ends as
+    // a bar (Exit, Restart, `--restore`, an update, a panic's close): a process that stays for a
+    // file job must not keep it published (the review of 2026-12-08, A1).
+    bevel_winkit::preview::withdraw();
     give_up_place();
     log(&format!(
         "bar closed (exit code {code}); its place is free for the next bar; Windows' taskbar: {}",
