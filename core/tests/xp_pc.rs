@@ -710,6 +710,138 @@ fn probe_diff() {
     });
 }
 
+/// Where XP puts a task button's program picture and label in each state (2026-12-08, the
+/// artist's claim that a pushed-in button's content moves one pixel right and down, checked): in
+/// each capture, the pixels of the button that differ from the button painted with no picture and
+/// no label (the picture: left of 28 in; the label: its pure white pixels from 28 in; the
+/// pointer's columns of the `-edge` captures left out), as boxes relative to the button; for each
+/// state the shift (dx, dy in -2..2) under which most of the plain capture's picture pixels are
+/// found again with the same colour (the `-edge` captures show another window: their label's first
+/// white column and row instead). Wanted: the shift Bevel95's painter gives that state, (0, 0)
+/// plain and under the pointer, (1, 1) held, in front, in front under the pointer; and Bevel95's 1x
+/// picture and its final-size box at (10, 7) plus that shift.
+#[test]
+#[ignore = "reads the private Windows XP captures (BEVEL95_PRIVATE or private/)"]
+fn xp_task_content_moves_as_on_the_reference_pc() {
+    let n = TaskState::Normal;
+    let a = TaskState::Active;
+    // name, the scene's buttons, the button looked at, pointer on it, held, the shift wanted
+    type Scene = (&'static str, Vec<TaskState>, usize, bool, bool, i32);
+    let scenes: [Scene; 11] = [
+        ("task-one-plain", vec![n], 0, false, false, 0),
+        ("task-front", vec![a], 0, false, false, 1),
+        ("task-hot", vec![n], 0, true, false, 0),
+        ("task-hot-edge", vec![n], 0, true, false, 0),
+        ("task-held", vec![n], 0, true, true, 1),
+        ("task-held-edge", vec![n], 0, true, true, 1),
+        ("task-front-hot", vec![a], 0, true, false, 1),
+        ("task-front-hot-edge", vec![a], 0, true, false, 1),
+        ("task-3", vec![n, n, a], 0, false, false, 0),
+        ("task-3", vec![n, n, a], 1, false, false, 0),
+        ("task-3", vec![n, n, a], 2, false, false, 1),
+    ];
+    let mut wrong = Vec::new();
+    type Place = (Rect, (i32, i32, i32, i32), (i32, i32, i32, i32), Vec<(i32, i32, u32)>);
+    let place = |shot: &Framebuffer, tasks: &[TaskState], k: usize, hot: bool, down: bool, edge: bool| -> Place {
+        let pointer = hot.then_some(PointerPart::Task(k));
+        let bar = owners_bar(&tasks.iter().map(|&s| (s, false)).collect::<Vec<_>>(), pointer, down, false);
+        fonts_and(|fonts| {
+            let mut fb = Framebuffer::new(800, 30, 0xFF00_0000);
+            let l = bevel_core::paint::paint_bar(&mut fb, &bevel_core::theme::WINXP, fonts, &bar);
+            let r = l.tasks[k];
+            let mut icon = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+            let mut text = icon;
+            let mut px = Vec::new();
+            for y in 2..28 {
+                for x in r.x + 2..r.right() - 2 {
+                    if edge && x >= 250 {
+                        continue;
+                    }
+                    let s = rgb(shot.get(x, TOP + y));
+                    if s == rgb(fb.get(x, y)) {
+                        continue;
+                    }
+                    let (dx, dy) = (x - r.x, y);
+                    if dx < 28 {
+                        icon = (icon.0.min(dx), icon.1.min(dy), icon.2.max(dx), icon.3.max(dy));
+                        px.push((dx, dy, s));
+                    } else if s == 0xFF_FFFF {
+                        text = (text.0.min(dx), text.1.min(dy), text.2.max(dx), text.3.max(dy));
+                    }
+                }
+            }
+            (r, icon, text, px)
+        })
+    };
+    let plain = place(&capture("task-one-plain"), &[n], 0, false, false, false);
+    let edge_label = place(&capture("task-hot-edge"), &[n], 0, true, false, true).2;
+    for (name, tasks, k, hot, down, want) in &scenes {
+        let shot = capture(name);
+        let edge = name.ends_with("-edge");
+        let (r, icon, text, px) = place(&shot, tasks, *k, *hot, *down, edge);
+        // the shift that finds the plain capture's picture pixels again with the same colour
+        let mut best = (0, 0, 0);
+        for dy in -2..=2 {
+            for dx in -2..=2 {
+                let hits = plain.3.iter().filter(|&&(x, y, c)| rgb(shot.get(r.x + x + dx, TOP + y + dy)) == c).count();
+                if hits > best.0 {
+                    best = (hits, dx, dy);
+                }
+            }
+        }
+        println!(
+            "{name} button {k} (x {}, w {}): picture box x {}..{} y {}..{} ({} px); label's white x {}..{} y {}..{}; plain picture found again at shift ({}, {}): {} of {}",
+            r.x, r.w, icon.0, icon.2, icon.1, icon.3, px.len(), text.0, text.2, text.1, text.3, best.1, best.2, best.0, plain.3.len()
+        );
+        let found = if edge {
+            // the label's first white column and row against the edge capture under the pointer's
+            (text.0 - edge_label.0, text.1 - edge_label.1)
+        } else {
+            if best.0 < 130 {
+                wrong.push(format!("{name} button {k}: the picture found again in only {} pixels", best.0));
+            }
+            // and the label's first white column and row against the plain capture's
+            if (text.0 - plain.2.0, text.1 - plain.2.1) != (best.1, best.2) {
+                wrong.push(format!("{name} button {k}: the label moved ({}, {}), the picture ({}, {})", text.0 - plain.2.0, text.1 - plain.2.1, best.1, best.2));
+            }
+            (best.1, best.2)
+        };
+        if found != (*want, *want) {
+            wrong.push(format!("{name} button {k}: XP moves the content {found:?}, Bevel95 ({want}, {want})"));
+        }
+    }
+    // Bevel95's 1x painting: a made-up 16x16 picture (opaque, one colour) and a label, each state;
+    // the picture at (10, 7) plus the state's shift, its final-size box the same.
+    let pic = Icon { width: 16, height: 16, pixels: vec![0xFF12_3456; 256] };
+    for (what, state, hot, down, d) in [("plain", n, false, false, 0), ("front", a, false, false, 1), ("hot", n, true, false, 0), ("held", n, true, true, 1), ("front-hot", a, true, false, 1), ("front-held", a, true, true, 1)] {
+        let bar = Bar { tasks: vec![Task { title: "Iii".into(), icon: Some(pic.clone()), state }], pointer: hot.then_some(PointerPart::Task(0)), pointer_down: down, ..Bar::default() };
+        fonts_and(|fonts| {
+            let mut fb = Framebuffer::new(800, 30, 0xFF00_0000);
+            let l = bevel_core::paint::paint_bar(&mut fb, &bevel_core::theme::WINXP, fonts, &bar);
+            let r = l.tasks[0];
+            let (mut icon, mut text) = ((i32::MAX, i32::MAX, i32::MIN, i32::MIN), (i32::MAX, i32::MAX, i32::MIN, i32::MIN));
+            for y in 0..30 {
+                for x in r.x..r.right() {
+                    let p = rgb(fb.get(x, y));
+                    let (dx, dy) = (x - r.x, y);
+                    if p == 0x12_3456 {
+                        icon = (icon.0.min(dx), icon.1.min(dy), icon.2.max(dx), icon.3.max(dy));
+                    } else if p == 0xFF_FFFF && dx >= 28 {
+                        text = (text.0.min(dx), text.1.min(dy), text.2.max(dx), text.3.max(dy));
+                    }
+                }
+            }
+            let boxes = bevel_core::xp::live_icon_boxes(&bevel_core::theme::WINXP, fonts, 800, &bar);
+            let live = boxes.first().map(|b| (b.1.x - r.x, b.1.y));
+            println!("Bevel95 1x {what}: picture x {}..{} y {}..{}; label's white x {}..{} y {}..{}; the final-size picture's 1x box {live:?}", icon.0, icon.2, icon.1, icon.3, text.0, text.2, text.1, text.3);
+            if (icon.0, icon.1) != (10 + d, 7 + d) || live != Some((10 + d, 7 + d)) || (text.0, text.1) != (30 + d, 11 + d) {
+                wrong.push(format!("Bevel95 {what}: picture at {:?}, its final-size box at {live:?}, label at {:?}", (icon.0, icon.1), (text.0, text.1)));
+            }
+        });
+    }
+    assert!(wrong.is_empty(), "\n{}\n", wrong.join("\n"));
+}
+
 /// Which source rows of TaskbarTray (column 10) and of the flag match the capture.
 #[test]
 #[ignore = "a probe: the tray's rows and the flag's blend"]

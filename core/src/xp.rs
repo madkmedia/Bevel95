@@ -260,7 +260,8 @@ pub fn paint_bar(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, bar: &Bar) 
 }
 
 /// The 1x boxes of the task buttons' program pictures (16×16 at 10, 4 in each button shown with a
-/// picture; a dragged button where it is drawn).
+/// picture, one pixel right and down on a pushed-in button as `paint_task` draws it; a dragged
+/// button where it is drawn).
 pub fn live_icon_boxes(theme: &Theme, fonts: &Fonts, width: i32, bar: &Bar) -> Vec<(LiveIcon, Rect)> {
     let layout = bar_layout(theme, fonts, width, bar);
     let quick = match (&layout.quick, &bar.quick_launch) {
@@ -274,9 +275,12 @@ pub fn live_icon_boxes(theme: &Theme, fonts: &Fonts, width: i32, bar: &Bar) -> V
         .zip(&layout.tasks)
         .enumerate()
         .filter(|(_, (task, _))| task.icon.is_some())
-        .map(|(i, (_, &r))| {
+        .map(|(i, (task, &r))| {
             let x = bar.task_x.get(i).copied().unwrap_or(r.x);
-            (LiveIcon::Task(layout.first_task + i), Rect::new(x + TASK_ICON_X, r.y + TASK_ICON_Y, 16, 16))
+            let index = layout.first_task + i;
+            let hot = bar.pointer == Some(PointerPart::Task(index));
+            let d = content_shift(task_look(task, hot, hot && bar.pointer_down));
+            (LiveIcon::Task(index), Rect::new(x + TASK_ICON_X + d, r.y + TASK_ICON_Y + d, 16, 16))
         })
         .chain(quick)
         .collect()
@@ -294,6 +298,25 @@ pub fn task_state(front: bool, hot: bool, pressed: bool) -> i32 {
     }
 }
 
+/// What a task button shows: `None` the flashing picture (TaskBandFlashButton), else its
+/// TaskBandButton state (`task_state`).
+fn task_look(task: &crate::paint::Task, hot: bool, pressed: bool) -> Option<i32> {
+    if task.state == TaskState::Flashing && !hot && !pressed {
+        None
+    } else {
+        Some(task_state(task.state != TaskState::Normal, hot, pressed))
+    }
+}
+
+/// How far a task button's picture and label move right and down in its look (2026-12-08,
+/// measured on the XP Reference PC, `xp_task_content_moves_as_on_the_reference_pc`): one pixel
+/// in the pressed, in front and in front under the pointer states (2, 4, 5), as XP draws a pushed
+/// button's content; none in the normal and under the pointer states. On the flashing picture
+/// none (PROVISIONAL: XP's flashing was never captured).
+fn content_shift(look: Option<i32>) -> i32 {
+    i32::from(matches!(look, Some(2 | 4 | 5)))
+}
+
 /// A task button over the bar's whole height `h` (TaskBandButton, margins 17, 5, 15, 8: found
 /// exact on the owner's XP): plain, under the pointer, held, in front, in front under the pointer;
 /// a flashing one in the half of its flashing that shows, TaskBandFlashButton (margins 4:
@@ -301,28 +324,30 @@ pub fn task_state(front: bool, hot: bool, pressed: bool) -> i32 {
 #[allow(clippy::too_many_arguments)]
 fn paint_task(fb: &mut Framebuffer, fonts: &Fonts, r: Rect, task: &crate::paint::Task, icon_later: bool, hot: bool, pressed: bool, h: i32) {
     let whole = Rect::new(r.x, 0, r.w, h);
-    if task.state == TaskState::Flashing && !hot && !pressed {
-        crate::xp4::paint_part_as(crate::xp4::Master::TaskFlash, fb, &luna(FLASH_PIC, 26), 1, 0, (4, 4, 4, 4), whole, false);
-    } else {
-        let state = task_state(task.state != TaskState::Normal, hot, pressed);
-        crate::xp4::paint_part_as(crate::xp4::Master::TaskButton, fb, &luna(TASK_PIC, 26), 6, state, (17, 5, 15, 8), whole, false);
+    let look = task_look(task, hot, pressed);
+    match look {
+        None => crate::xp4::paint_part_as(crate::xp4::Master::TaskFlash, fb, &luna(FLASH_PIC, 26), 1, 0, (4, 4, 4, 4), whole, false),
+        Some(state) => crate::xp4::paint_part_as(crate::xp4::Master::TaskButton, fb, &luna(TASK_PIC, 26), 6, state, (17, 5, 15, 8), whole, false),
     }
+    // Pushed in (held, in front): the picture and the label one pixel right and down; the label's
+    // room moves with it (PROVISIONAL: no capture shows a cut label's end on a pushed button).
+    let d = content_shift(look);
     let x = match &task.icon {
         Some(icon) => {
             if !icon_later {
-                fb.draw_icon(icon, r.x + TASK_ICON_X, r.y + TASK_ICON_Y);
+                fb.draw_icon(icon, r.x + TASK_ICON_X + d, r.y + TASK_ICON_Y + d);
             }
-            r.x + TASK_LABEL_X
+            r.x + TASK_LABEL_X + d
         }
-        None => r.x + TASK_ICON_X,
+        None => r.x + TASK_ICON_X + d,
     };
     let font = fonts.regular;
-    let text = font.elide(&task.title, r.right() - TASK_LABEL_RIGHT - x);
-    label(fb, font, x, &text);
+    let text = font.elide(&task.title, r.right() - TASK_LABEL_RIGHT + d - x);
+    label(fb, font, x, d, &text);
 }
 
-fn label(fb: &mut Framebuffer, font: &Font, x: i32, text: &str) {
-    font.draw(fb, x, BASELINE - font.ascent, text, crate::theme::rgb(0xFFFFFF));
+fn label(fb: &mut Framebuffer, font: &Font, x: i32, dy: i32, text: &str) {
+    font.draw(fb, x, BASELINE + dy - font.ascent, text, crate::theme::rgb(0xFFFFFF));
 }
 
 /// The notification area: its picture (23 left, the stretched fill, 20 right), the icons, the
