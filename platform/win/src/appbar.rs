@@ -29,18 +29,35 @@ pub fn remove(hwnd: HWND) {
 
 /// Reserves a strip `height` pixels tall along the bottom of `monitor` and returns where the
 /// window should go. The shell may move the strip up (e.g. above another appbar) but only
-/// fixes its bottom edge, so the top is recomputed from it, as ManagedShell does.
+/// fixes its bottom edge, so the top is recomputed from it, as ManagedShell does. The strip is
+/// `bevel_core::bar_place::strip`'s, the one computation for the request and the window; whether
+/// Windows really took it is looked at afterwards (`bar::check_place`).
 pub fn place(hwnd: HWND, monitor: RECT, height: i32) -> RECT {
     let mut abd = data(hwnd);
     abd.uEdge = ABE_BOTTOM;
-    abd.rc = RECT { left: monitor.left, top: monitor.bottom - height, right: monitor.right, bottom: monitor.bottom };
+    let edges = bevel_core::start_failure::Edges { left: monitor.left, top: monitor.top, right: monitor.right, bottom: monitor.bottom };
+    let s = bevel_core::bar_place::strip(edges, height);
+    abd.rc = RECT { left: s.left, top: s.top, right: s.right, bottom: s.bottom };
     // SAFETY: a correctly sized APPBARDATA.
-    unsafe { SHAppBarMessage(ABM_QUERYPOS, &mut abd) };
+    let queried = unsafe { SHAppBarMessage(ABM_QUERYPOS, &mut abd) } != 0;
     abd.rc.top = abd.rc.bottom - height;
     // SAFETY: as above.
-    unsafe { SHAppBarMessage(ABM_SETPOS, &mut abd) };
+    let set = unsafe { SHAppBarMessage(ABM_SETPOS, &mut abd) } != 0;
+    // Windows always answers TRUE to both; 0 comes back only when the call never reached Explorer
+    // (Bevel95's stand-in passes it on with a time limit). Said once per run: the look at the work
+    // area puts it right.
+    if !(queried && set) && !SAID.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        crate::log::log(&format!(
+            "appbar: Windows did not answer the bar's reservation (query {}, set {}); the work area is looked at again soon",
+            u8::from(queried),
+            u8::from(set)
+        ));
+    }
     abd.rc
 }
+
+/// The unanswered reservation was logged in this run.
+static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Appbars tell the shell when they have moved (WM_WINDOWPOSCHANGED), per the docs.
 pub fn window_pos_changed(hwnd: HWND) {

@@ -11,6 +11,7 @@ pub mod banner;
 pub mod calculator;
 pub mod cleartype;
 pub mod bar_menu;
+pub mod bar_place;
 mod best_fit;
 pub mod bevel_icon;
 pub mod bitlocker;

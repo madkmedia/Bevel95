@@ -419,6 +419,8 @@ pub struct App {
     watchdog: Option<u32>,
     exit_code: u32,
     rehides: u32,
+    /// The look back at the screen's work area against the bar's strip (`check_place`).
+    place_watch: bevel_core::bar_place::Watch,
     ticks: u32,
     /// Open menus, root first.
     pub menus: Vec<popup::Popup>,
@@ -1082,6 +1084,7 @@ pub fn run() -> u32 {
             watchdog,
             exit_code: 0,
             rehides: 0,
+            place_watch: bevel_core::bar_place::Watch::default(),
             ticks: 0,
             menus: Vec::new(),
             windows: Vec::new(),
@@ -3067,8 +3070,14 @@ fn reposition(bar: HWND) {
         appbar::place(bar, monitor, height)
     };
     // Changing the auto-hide setting makes Windows send several "settings changed"
-    // messages, each of which re-fits the bar; only log real moves.
-    let moved = with_app(|app| !same_rect(&std::mem::replace(&mut app.placed, rc), &rc)).unwrap_or(true);
+    // messages, each of which re-fits the bar; only log real moves. Whatever moved, the work area
+    // is looked at again half a second from now (`check_place`): Windows' answer is never trusted
+    // blind (2026-12-08).
+    let moved = with_app(|app| {
+        app.place_watch.soon();
+        !same_rect(&std::mem::replace(&mut app.placed, rc), &rc)
+    })
+    .unwrap_or(true);
     if moved {
         log(&format!(
             "placed the bar at {},{} {}x{} (screen {}x{}, {dpi} DPI, scale {scale})",
@@ -3525,8 +3534,74 @@ fn tick(bar: HWND) {
     if options.auto_hide && !fullscreen {
         auto_hide_tick(bar);
     }
+    // The screen's work area against the bar's strip: half a second after every change of the
+    // bar's place, else every 3 s (`bevel_core::bar_place`).
+    if with_app(|app| app.place_watch.due()).unwrap_or(false) {
+        check_place(bar, fullscreen, options);
+    }
     // A window come above the Monitor Lines goes back under them (`monitor_lines::keep_on_top`).
     crate::monitor_lines::keep_on_top();
+}
+
+/// One look at the main screen's work area against the bar's window (2026-12-08: maximized
+/// windows ended above the bar, a few pixels after changes of look on one PC, about a whole bar on
+/// another). The rule, its pace and its bounds are `bevel_core::bar_place`'s; here only the facts
+/// are read (nothing is sent to any window) and its answer carried out: the bar's strip given back
+/// and reserved afresh, after asking Windows' own taskbar to hide itself again when it still
+/// reserves its strip (`explorer::hide`, whose record rules decide whether auto-hide may be
+/// switched on). Called by the tick, which runs only while the bar is Bevel95's and the session is
+/// not ending.
+fn check_place(bar: HWND, fullscreen: bool, options: TaskbarOptions) {
+    use bevel_core::bar_place::{Action, Facts};
+    use bevel_core::start_failure::Edges;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible};
+    let edges = |r: RECT| Edges { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+    let mut window = RECT::default();
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: plain queries with valid out-pointers; our own window and the main screen.
+    let (visible, read) = unsafe {
+        let got_window = GetWindowRect(bar, &mut window) != 0;
+        let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let got_monitor = GetMonitorInfoW(monitor, &mut info) != 0;
+        (IsWindowVisible(bar) != 0, got_window && got_monitor)
+    };
+    if !read {
+        return;
+    }
+    let tray = explorer::explorer_tray();
+    let windows_taskbar = (!tray.is_null())
+        .then(|| {
+            let mut r = RECT::default();
+            // SAFETY: a plain query of another process's window (nothing is sent to it).
+            (unsafe { GetWindowRect(tray, &mut r) } != 0).then(|| edges(r))
+        })
+        .flatten();
+    let facts = Facts {
+        reserving: visible && !options.auto_hide,
+        fullscreen,
+        monitor: edges(info.rcMonitor),
+        work: edges(info.rcWork),
+        bar: edges(window),
+        windows_taskbar,
+    };
+    let Some(step) = with_app(|app| app.place_watch.step(&facts)) else {
+        return;
+    };
+    if let Some(line) = &step.line {
+        log(line);
+    }
+    match step.action {
+        Action::Reassert | Action::Rehide => {
+            if step.action == Action::Rehide {
+                explorer::hide();
+            }
+            // Given back and asked for afresh: Windows works the work area out anew.
+            appbar::remove(bar);
+            appbar::register(bar, WM_APPBAR.id());
+            reposition(bar);
+        }
+        Action::Nothing | Action::Agree | Action::GiveUp => {}
+    }
 }
 
 /// Reads the connection (and every 2 s the battery) afresh; true if an icon's picture changed.
