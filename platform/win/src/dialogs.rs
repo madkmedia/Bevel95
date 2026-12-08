@@ -3,18 +3,19 @@
 //! (`DialogWindow`, a window of the control kit); this module carries out the choice.
 //!
 //! Shut Down first dims the whole screen with a checkerboard of black dots, as Windows 95,
-//! 98 and 2000 did; the dimming goes away if you cancel.
+//! 98 and 2000 did (XP's style: the screen fades to gray); the dimming goes away if you cancel.
 
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
+use std::time::{Duration, Instant};
 
 use bevel_core::dialog::{self, Dialog, DialogKind, DialogWindow, Part, ShutDownChoice};
 use bevel_core::fb::{Framebuffer, Rect};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, LUID, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
-    DeleteDC, DeleteObject, EndPaint, GdiFlush, GetDC, PAINTSTRUCT, ReleaseDC, SRCCOPY, SelectObject,
+    DeleteDC, DeleteObject, EndPaint, GdiFlush, GetDC, InvalidateRect, PAINTSTRUCT, ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows_sys::Win32::Security::{
     AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED, SE_SHUTDOWN_NAME,
@@ -28,8 +29,8 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OPENFILENAMEW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, SW_HIDE, SW_SHOWNA, ShowWindow, WM_ERASEBKGND, WM_PAINT,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, KillTimer, SW_HIDE, SW_SHOWNA, SetTimer, ShowWindow, WM_ERASEBKGND,
+    WM_PAINT, WM_TIMER, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::bar::with_app;
@@ -47,10 +48,21 @@ pub struct DialogHost {
     form: DialogWindow,
 }
 
+/// Shut Down's dimming: the window over the screen, the picture it shows and, under XP's style,
+/// when its fade began and how many steps it has made.
+type Dim = (HWND, Framebuffer, Option<(Instant, u32)>);
+
 thread_local! {
-    /// Shut Down's dimming: the window over the screen and the picture it shows.
-    static DIM: RefCell<Option<(HWND, Framebuffer)>> = const { RefCell::new(None) };
+    static DIM: RefCell<Option<Dim>> = const { RefCell::new(None) };
 }
+
+/// XP's fade behind Turn off computer and Log Off Windows, measured on XP SP3 (2026-12-07): the
+/// screen keeps its colors for 1.65 s after the box shows, then makes a step toward gray
+/// (`toward_gray`) every 250 ms, 16 times. The timer looks at the clock every motion tick.
+const FADE_DELAY: Duration = Duration::from_millis(1650);
+const FADE_STEP: Duration = Duration::from_millis(250);
+const FADE_STEPS: u32 = 16;
+const FADE_TIMER: usize = 1;
 
 impl Hosted for DialogHost {
     type F = DialogWindow;
@@ -64,7 +76,7 @@ impl Hosted for DialogHost {
         activate(part);
     }
     fn closed(&mut self) {
-        if let Some((dim, _)) = DIM.with(|d| d.borrow_mut().take()) {
+        if let Some((dim, ..)) = DIM.with(|d| d.borrow_mut().take()) {
             // SAFETY: our own window.
             unsafe { DestroyWindow(dim) };
         }
@@ -101,7 +113,7 @@ pub fn open(kind: DialogKind) {
         _ => (screen.x + (screen.w - w) / 2, screen.y + (screen.h - h) / 2),
     });
     if opened.is_none()
-        && let Some((dim, _)) = DIM.with(|d| d.borrow_mut().take())
+        && let Some((dim, ..)) = DIM.with(|d| d.borrow_mut().take())
     {
         // SAFETY: our own window.
         unsafe { DestroyWindow(dim) };
@@ -114,21 +126,19 @@ pub fn close() {
 }
 
 /// A copy of the screen with every other pixel (counted in 1× pixels) black, shown over
-/// everything, as Windows dimmed the screen behind Shut Down; under XP's style (`gray`) the copy in
-/// gray, as XP showed the screen behind Turn off computer and Log Off Windows (XP faded it to gray
-/// over a second or two; here at once: PROVISIONAL).
-fn dim_screen(screen: Rect, scale: bevel_core::scale::Scale, gray: bool) -> Option<(HWND, Framebuffer)> {
+/// everything, as Windows dimmed the screen behind Shut Down; under XP's style (`gray`) the copy
+/// fading from its colors to gray (`fade_step`), as XP showed the screen behind Turn off computer
+/// and Log Off Windows.
+fn dim_screen(screen: Rect, scale: bevel_core::scale::Scale, gray: bool) -> Option<Dim> {
     let mut shot = capture(screen)?;
     let s = scale;
-    for y in 0..shot.height {
-        for x in 0..shot.width {
-            let p = &mut shot.pixels[(y * shot.width + x) as usize];
-            if gray {
-                let (r, g, b) = ((*p >> 16) & 0xFF, (*p >> 8) & 0xFF, *p & 0xFF);
-                let l = (r * 299 + g * 587 + b * 114) / 1000;
-                *p = 0xFF00_0000 | (l << 16) | (l << 8) | l;
-            } else if (s.old(x) + s.old(y)) % 2 == 1 {
-                *p = 0xFF00_0000;
+    let fade = gray.then(|| (Instant::now(), 0));
+    if !gray {
+        for y in 0..shot.height {
+            for x in 0..shot.width {
+                if (s.old(x) + s.old(y)) % 2 == 1 {
+                    shot.pixels[(y * shot.width + x) as usize] = 0xFF00_0000;
+                }
             }
         }
     }
@@ -156,9 +166,52 @@ fn dim_screen(screen: Rect, scale: bevel_core::scale::Scale, gray: bool) -> Opti
     }
     // SAFETY: our own window.
     unsafe { ShowWindow(hwnd, SW_SHOWNA) };
+    // SAFETY: our own window; the timer goes with it.
+    if gray && unsafe { SetTimer(hwnd, FADE_TIMER, crate::bar::MOTION_MS, None) } == 0 {
+        log_win32("SetTimer(the gray fade)");
+    }
     // Under the Monitor Lines at once (brief 102).
     crate::monitor_lines::raise();
-    Some((hwnd, shot))
+    Some((hwnd, shot, fade))
+}
+
+/// The steps of XP's fade that are due on the dimming window `hwnd`; the timer stops after the last.
+fn fade_step(hwnd: HWND) {
+    let (moved, done) = DIM.with(|d| {
+        let mut d = d.borrow_mut();
+        let Some((_, shot, Some((began, made)))) = d.as_mut().filter(|(dim, ..)| *dim == hwnd) else {
+            return (false, true);
+        };
+        let due = began.elapsed().checked_sub(FADE_DELAY).map_or(0, |t| {
+            (t.as_millis() / FADE_STEP.as_millis()).min(FADE_STEPS as u128 - 1) as u32 + 1
+        });
+        for _ in *made..due {
+            shot.pixels.iter_mut().for_each(|p| *p = toward_gray(*p));
+        }
+        let moved = due > *made;
+        *made = due;
+        (moved, due == FADE_STEPS)
+    });
+    // SAFETY: our own window.
+    unsafe {
+        if moved {
+            InvalidateRect(hwnd, null(), 0);
+        }
+        if done {
+            KillTimer(hwnd, FADE_TIMER);
+        }
+    }
+}
+
+/// One step of XP's fade: each of `p`'s channels keeps 213/256 of itself and takes 43/256 of the
+/// pixel's gray (18, 182 and 54 256ths of red, green and blue), each part rounded down. Fitted to
+/// XP SP3's screen after its 16 steps (2026-12-07, wallpaper and Paint's colors): within 7 levels,
+/// 3 on average; XP's own reckoning is not known.
+fn toward_gray(p: u32) -> u32 {
+    let ch = |s: u32| (p >> s) & 0xFF;
+    let g = (18 * ch(16) + 182 * ch(8) + 54 * ch(0)) >> 8;
+    let mix = |s: u32| ((ch(s) * 213) >> 8) + ((g * 43) >> 8);
+    0xFF00_0000 | (mix(16) << 16) | (mix(8) << 8) | mix(0)
 }
 /// The screen's pixels, read through GDI.
 fn capture(r: Rect) -> Option<Framebuffer> {
@@ -456,7 +509,7 @@ pub unsafe extern "system" fn dim_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
             // SAFETY: paired BeginPaint/EndPaint on our own window.
             let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
             DIM.with(|d| {
-                if let Some((dim, shot)) = d.borrow().as_ref()
+                if let Some((dim, shot, _)) = d.borrow().as_ref()
                     && *dim == hwnd
                 {
                     blit(hdc, shot, shot.width);
@@ -464,6 +517,10 @@ pub unsafe extern "system" fn dim_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
             });
             // SAFETY: see above.
             unsafe { EndPaint(hwnd, &ps) };
+            0
+        }
+        WM_TIMER if wparam == FADE_TIMER => {
+            fade_step(hwnd);
             0
         }
         // SAFETY: default handling.
@@ -485,5 +542,20 @@ mod tests {
         for whole in ["D:\\Tools\\x.exe", "\\\\server\\share", "\\Windows", "C:x.txt", "https://example.com", "shell:startup", "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"] {
             assert_eq!(in_folder(home, whole), std::path::PathBuf::from(whole), "{whole}");
         }
+    }
+
+    /// XP's fade after its 16 steps: near what XP SP3 showed (white 239, pure red 21, 9, 9, pure
+    /// blue 39, 39, 53), black stays black.
+    #[test]
+    fn the_fade_ends_near_xps_grays() {
+        let end = |mut p: u32| {
+            (0..FADE_STEPS).for_each(|_| p = toward_gray(p));
+            [(p >> 16) & 0xFF, (p >> 8) & 0xFF, p & 0xFF]
+        };
+        let near = |p: u32, xp: [u32; 3]| end(p).iter().zip(xp).all(|(&a, b)| a.abs_diff(b) <= 7);
+        assert!(near(0xFFFF_FFFF, [239, 239, 239]), "{:?}", end(0xFFFF_FFFF));
+        assert!(near(0xFFFF_0000, [21, 9, 9]), "{:?}", end(0xFFFF_0000));
+        assert!(near(0xFF00_00FF, [39, 39, 53]), "{:?}", end(0xFF00_00FF));
+        assert_eq!(end(0xFF00_0000), [0, 0, 0]);
     }
 }

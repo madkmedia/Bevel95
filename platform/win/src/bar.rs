@@ -364,7 +364,7 @@ const TIP_HIDE: usize = 4;
 /// timer's pace, 15.6 ms unless a program asked for finer). The pointer's moves are painted
 /// as they come besides (`tasks::Motion`; "Task buttons: grouping and dragging" in decisions.md).
 const MOTION: usize = 5;
-const MOTION_MS: u32 = 15;
+pub(crate) const MOTION_MS: u32 = 15;
 /// What the pointer rests on, for tooltips.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Hover {
