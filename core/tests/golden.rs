@@ -3339,6 +3339,33 @@ fn write_owners_xp_hover_picture() {
     write_png(&dir.join(name), &part_of(&big, Rect::new(0, 0, 840, big.height)));
 }
 
+/// Pictures for the owner (not golden pictures: written into `private`): the XP bar's left end
+/// drawn upscaled with the Start button masters the build has, at size 2 normal, under the pointer
+/// and pressed, and at size 3 normal (`BEVEL95_PICTURE_PREFIX` begins the files' names, default
+/// `new`: `new-normal-200.png`, ...).
+#[test]
+#[ignore = "writes the owner's pictures into private/"]
+fn write_owners_xp_start_pictures() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("private").join("probes").join("xp-start-20261208");
+    std::fs::create_dir_all(&dir).unwrap();
+    let theme = &bevel_core::theme::WINXP;
+    let (regular, bold) = (load_font(theme, false), load_font(theme, true));
+    let fonts = Fonts { regular: &regular, bold: &bold };
+    let prefix = std::env::var("BEVEL95_PICTURE_PREFIX").unwrap_or_else(|_| "new".into());
+    let states = [("normal", None, false), ("hot", Some(paint::PointerPart::Start), false), ("pressed", Some(paint::PointerPart::Start), true)];
+    for (name, pointer, down) in states {
+        let mut fb = Framebuffer::new(800, theme.bar.height, 0);
+        let tasks = vec![task("My Computer", &COMPUTER, TaskState::Normal)];
+        let bar = Bar { tasks, tray: vec![Some(icon(&COMPUTER, 1))], clock: "10:35 AM".into(), clock_widest: WIDEST.to_string(), pointer, pointer_down: down, ..Bar::default() };
+        let (_, ops) = bevel_core::xp4::record(|| paint::paint_bar(&mut fb, theme, &fonts, &bar));
+        let sizes: &[i32] = if name == "normal" { &[2, 3] } else { &[2] };
+        for &k in sizes {
+            let big = bevel_core::xp4::upscale(&fb, &ops, Scale::whole(k));
+            write_png(&dir.join(format!("{prefix}-{name}-{k}00.png")), &part_of(&big, Rect::new(0, 0, 160 * k, big.height)));
+        }
+    }
+}
+
 /// The pictures for the owner (brief 125, not golden pictures: written into `private`): the
 /// menus' top left corner over the two colours at 2x, before (the corners filled: XP's band's
 /// middle column, 7's border colour) and after, side by side, at most 560 wide for a phone, and the
