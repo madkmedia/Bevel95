@@ -272,6 +272,19 @@ pub(crate) const ENTRIES: &[Entry] = &[
     xp("xp4/menu-more-arrow-normal", include_bytes!("../assets/xp4/menu-more-arrow-normal.rgba")),
     xp("xp4/menu-more-arrow-hot", include_bytes!("../assets/xp4/menu-more-arrow-hot.rgba")),
     xp("xp4/menu-logoff", include_bytes!("../assets/xp4/menu-logoff.rgba")),
+    // (2026-12-08) Quick Launch's button (TaskBar::Toolbar.Button, under the icons and the "»"): one
+    // strip of six 52x112 frames top to bottom in Luna's order (normal, under the pointer, pressed,
+    // disabled, checked, checked under the pointer; the normal one see-through), 4 times the 13x168
+    // of `xp/quick-button`.
+    xp("xp4/quick-button", include_bytes!("../assets/xp4/quick-button.rgba")),
+    // (2026-12-08) The notification area's round arrow, 76x80 each, 4 times a 19x20 frame of
+    // `xp/tray-chevron`: closed (pointing left) and open, normal, under the pointer, pressed.
+    xp("xp4/tray-chevron-closed-normal", include_bytes!("../assets/xp4/tray-chevron-closed-normal.rgba")),
+    xp("xp4/tray-chevron-closed-hot", include_bytes!("../assets/xp4/tray-chevron-closed-hot.rgba")),
+    xp("xp4/tray-chevron-closed-pressed", include_bytes!("../assets/xp4/tray-chevron-closed-pressed.rgba")),
+    xp("xp4/tray-chevron-open-normal", include_bytes!("../assets/xp4/tray-chevron-open-normal.rgba")),
+    xp("xp4/tray-chevron-open-hot", include_bytes!("../assets/xp4/tray-chevron-open-hot.rgba")),
+    xp("xp4/tray-chevron-open-pressed", include_bytes!("../assets/xp4/tray-chevron-open-pressed.rgba")),
     // Brief 122: the Start menu's icons from the owner's own XP files, every native size of each
     // (16, 24, 32, 48 square; the left column's and the All Programs menu's have no 24, the default
     // program no 48), with the icon's own alpha, as XP stores them: not 4x masters. Drawn by

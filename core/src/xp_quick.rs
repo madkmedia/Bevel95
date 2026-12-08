@@ -119,8 +119,8 @@ pub fn paint(fb: &mut Framebuffer, band: &Layout, q: &Band, later: impl Fn(usize
         };
         if let Some(state) = state {
             // (over the bar's whole height, as the task buttons: the picture's own see-through rows
-            // leave the visible button at rows 3..27)
-            crate::xp::paint_part(fb, &button, 6, state, BUTTON_MARGINS, Rect::new(r.x, 0, r.w, fb.height), false);
+            // leave the visible button at rows 3..27; above size 1 upscaled, from its master)
+            crate::xp4::paint_part_as(crate::xp4::Master::QuickButton, fb, &button, 6, state, BUTTON_MARGINS, Rect::new(r.x, 0, r.w, fb.height), false);
         }
         if later(i) {
             continue;
@@ -144,8 +144,9 @@ pub fn paint(fb: &mut Framebuffer, band: &Layout, q: &Band, later: impl Fn(usize
             None
         };
         if let Some(state) = state {
-            crate::xp::paint_part(fb, &button, 6, state, BUTTON_MARGINS, Rect::new(r.x, 0, r.w, fb.height), false);
+            crate::xp4::paint_part_as(crate::xp4::Master::QuickButton, fb, &button, 6, state, BUTTON_MARGINS, Rect::new(r.x, 0, r.w, fb.height), false);
         }
+        // (the glyph has no master: above size 1 it is the exact way's picture)
         let glyph = picture(CHEVRON_PIC, 8);
         // (VAlign Top of the part laid over the bar's height: the glyph's own see-through rows put
         // its "»" at rows 7..11; its states as the button's: 7BB6E8, white under the pointer,

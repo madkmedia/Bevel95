@@ -339,7 +339,8 @@ fn paint_tray(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, layout: &BarLa
     if let (Some(open), Some(r)) = (bar.xp_arrow, layout.tray_arrow) {
         let hot = bar.pointer == Some(PointerPart::TrayArrow);
         let state = if hot && bar.pointer_down { 2 } else { i32::from(hot) };
-        paint_part(fb, &luna(CHEVRON_PIC, CHEVRON_W), 6, if open { 3 + state } else { state }, (0, 0, 0, 0), r, false);
+        // (TrueSize: no margins; above size 1 upscaled, from its master for that state)
+        crate::xp4::paint_part_as(crate::xp4::Master::TrayChevron, fb, &luna(CHEVRON_PIC, CHEVRON_W), 6, if open { 3 + state } else { state }, (0, 0, 0, 0), r, false);
     }
     for (icon, r) in bar.tray.iter().zip(&layout.tray) {
         if let Some(icon) = icon {

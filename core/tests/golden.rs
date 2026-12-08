@@ -3048,6 +3048,12 @@ fn xp_bar(tasks: Vec<Task>, start_pressed: bool, clock: &str) -> Framebuffer {
 /// XP's round arrow (GitHub issue 13): one icon shown and two hidden (closed), or the area opened
 /// out with all three (open); `hot`: the pointer on the arrow.
 fn xp_bar_arrow(open: bool, hot: bool) -> Framebuffer {
+    xp_bar_arrow_at(open, hot, 4)
+}
+
+/// `xp_bar_arrow` at `quarters`, drawn the UPSCALED way above 4 (2026-12-08: the arrow from its
+/// masters); only the bar's right 200 columns (times the size) above 4.
+fn xp_bar_arrow_at(open: bool, hot: bool, quarters: i32) -> Framebuffer {
     let theme = &bevel_core::theme::WINXP;
     let (regular, bold) = (load_font(theme, false), load_font(theme, true));
     let fonts = Fonts { regular: &regular, bold: &bold };
@@ -3056,6 +3062,12 @@ fn xp_bar_arrow(open: bool, hot: bool) -> Framebuffer {
     let tasks = vec![task("My Computer", &COMPUTER, TaskState::Active)];
     let pointer = hot.then_some(bevel_core::paint::PointerPart::TrayArrow);
     let bar = Bar { tasks, tray, clock: "10:35 AM".into(), clock_widest: WIDEST.to_string(), xp_arrow: Some(open), pointer, ..Bar::default() };
+    if quarters > 4 {
+        let s = bevel_core::scale::Scale::from_quarters(quarters);
+        let (_, ops) = bevel_core::xp4::record(|| paint::paint_bar(&mut fb, theme, &fonts, &bar));
+        let big = bevel_core::xp4::upscale(&fb, &ops, s);
+        return part_of(&big, Rect::new(big.width - s.len(200), 0, s.len(200), big.height));
+    }
     paint::paint_bar(&mut fb, theme, &fonts, &bar);
     fb
 }
@@ -3533,7 +3545,11 @@ fn xp_scenes() -> Vec<Scene> {    use bevel_core::paint::PointerPart;
         Scene { section, name: "winxp-bar-quick-launch-hot".into(), caption: "XP bar style: a Quick Launch icon under the pointer (Luna's toolbar button, hot)", image: xp_bar_quick(2, Some(0), None, false, 4) },
         Scene { section, name: "winxp-bar-quick-launch-pressed".into(), caption: "XP bar style: a Quick Launch icon held down (pressed; its icon one column right)", image: xp_bar_quick(2, Some(1), Some(1), false, 4) },
         Scene { section, name: "winxp-bar-quick-launch-chevron".into(), caption: "XP bar style: more Quick Launch icons than the bar has room for: the \u{bb} under the pointer, the rest in its list", image: xp_bar_quick(40, None, None, true, 4) },
-        Scene { section, name: "winxp-bar-quick-launch-upscaled-200".into(), caption: "XP bar style at size 2 drawn upscaled: Quick Launch's parts have no 4x master, so they are the 1x pictures enlarged as the EXACT way (the icons drawn at their final size by the bar, not here)", image: xp_bar_quick(2, Some(0), None, false, 8) },
+        Scene { section, name: "winxp-bar-quick-launch-upscaled-200".into(), caption: "XP bar style at size 2 drawn upscaled: an icon under the pointer, its button from Quick Launch's 4x master (since 2026-12-08; the icons drawn at their final size by the bar, not here)", image: xp_bar_quick(2, Some(0), None, false, 8) },
+        Scene { section, name: "winxp-bar-quick-launch-upscaled-200-pressed".into(), caption: "XP bar style at size 2 drawn upscaled: a Quick Launch icon held down, its button from the master's pressed frame", image: xp_bar_quick(2, Some(1), Some(1), false, 8) },
+        Scene { section, name: "winxp-bar-quick-launch-upscaled-200-chevron".into(), caption: "XP bar style at size 2 drawn upscaled: the \u{bb} under the pointer, its button from the master (the glyph as the EXACT way enlarges it)", image: xp_bar_quick(40, None, None, true, 8) },
+        Scene { section, name: "winxp-bar-arrow-upscaled-200-hot".into(), caption: "XP bar style at size 2 drawn upscaled: the round arrow, closed, under the pointer, from its 4x master (2026-12-08)", image: xp_bar_arrow_at(false, true, 8) },
+        Scene { section, name: "winxp-bar-arrow-open-upscaled-200-hot".into(), caption: "XP bar style at size 2 drawn upscaled: the round arrow, open, under the pointer, from its 4x master", image: xp_bar_arrow_at(true, true, 8) },
         Scene { section, name: "winxp-bar-full".into(), caption: "XP bar style: four buttons sharing the room (147 each, as desktop-full)", image: xp_bar(full, false, "10:58 AM") },
         Scene { section, name: "winxp-bar-overfull".into(), caption: "XP bar style: more buttons than fit, the 2000 look's arrows (PROVISIONAL)", image: xp_bar(overfull(), true, "10:58 AM") },
         Scene { section, name: "winxp-bar-own-pictures".into(), caption: "XP bar style (2026-12-03): Notepad's and Windows Explorer's grouped buttons and My Documents in XP's own pictures; XP's cable and wireless (not connected) icons, the battery at half (2000's own, as XP), the speaker and muted", image: style_pictures_scene(false) },

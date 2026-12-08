@@ -12,9 +12,11 @@
 //! own pictures, the parts with no master, the menu's shadow) comes from the EXACT way's picture
 //! at that size. So the letters stay XP's unsmoothed Tahoma as the EXACT way enlarges it (an open
 //! point: a smooth enlargement of fitted letters is a possible later step), and so do the parts
-//! with no master: the hide-icons arrow, the grouped button's count, the scroll arrows, the
-//! separators of the Start menu (capture cuts) and the user picture. Shrunk masters are made once
-//! per size and kept.
+//! with no master: the grouped button's count, the scroll arrows, Quick Launch's "»" glyph, the
+//! separators of the Start menu (capture cuts) and the user picture. (The hide-icons arrow and
+//! Quick Launch's button have masters since 2026-12-08.) Shrunk masters are made once per size and
+//! kept. The masters are laid over what is beneath their parts enlarged, never over the 1x parts
+//! themselves enlarged (2026-12-08: a see-through corner shows what is behind it).
 //!
 //! Under the pointer (brief 123, the owner: "Can we fix under the pointer?"): the columns' flat
 //! fill is laid in its 1x box times the size (`MenuFill`) and the right column's icon is the same
@@ -50,6 +52,12 @@ pub enum Master {
     TaskButton,
     TaskFlash,
     Tray,
+    /// The notification area's round arrow (2026-12-08; the state as `xp::paint_tray` lays it: 0..2
+    /// closed normal, under the pointer, pressed; 3..5 open the same).
+    TrayChevron,
+    /// Quick Launch's button under an icon or the "»" (2026-12-08; TaskBar::Toolbar.Button's state:
+    /// 1 under the pointer, 2 pressed; the normal state is see-through and never laid).
+    QuickButton,
     MenuBand,
     /// The band's middle column (laid under its see-through corners until brief 125 made them
     /// truly see-through; no longer laid, kept for the kit's masters' test).
@@ -213,6 +221,16 @@ const TASK_FRONT: Pic = crate::art::pic_exactly::<{ 104 * 112 * 4 }>("xp4/task-b
 const TASK_FRONT_HOT: Pic = crate::art::pic_exactly::<{ 104 * 112 * 4 }>("xp4/task-button-in-front-hot", Look::WinXp);
 const TASK_FLASH: Pic = crate::art::pic_exactly::<{ 104 * 112 * 4 }>("xp4/task-button-flashing", Look::WinXp);
 const TRAY: Pic = crate::art::pic_exactly::<{ 440 * 112 * 4 }>("xp4/tray", Look::WinXp);
+const QUICK: Pic = crate::art::pic_exactly::<{ 52 * 672 * 4 }>("xp4/quick-button", Look::WinXp);
+/// The round arrow by `Master::TrayChevron`'s state.
+const CHEVRON: [Pic; 6] = [
+    crate::art::pic_exactly::<{ 76 * 80 * 4 }>("xp4/tray-chevron-closed-normal", Look::WinXp),
+    crate::art::pic_exactly::<{ 76 * 80 * 4 }>("xp4/tray-chevron-closed-hot", Look::WinXp),
+    crate::art::pic_exactly::<{ 76 * 80 * 4 }>("xp4/tray-chevron-closed-pressed", Look::WinXp),
+    crate::art::pic_exactly::<{ 76 * 80 * 4 }>("xp4/tray-chevron-open-normal", Look::WinXp),
+    crate::art::pic_exactly::<{ 76 * 80 * 4 }>("xp4/tray-chevron-open-hot", Look::WinXp),
+    crate::art::pic_exactly::<{ 76 * 80 * 4 }>("xp4/tray-chevron-open-pressed", Look::WinXp),
+];
 const MENU_BAND: Pic = crate::art::pic_exactly::<{ 480 * 252 * 4 }>("xp4/menu-band", Look::WinXp);
 const MENU_FRAME: Pic = crate::art::pic_exactly::<{ 220 * 220 * 4 }>("xp4/menu-user-frame", Look::WinXp);
 const MENU_LEFT: Pic = crate::art::pic_exactly::<{ 624 * 16 * 4 }>("xp4/menu-left", Look::WinXp);
@@ -315,6 +333,13 @@ fn master_pic(master: Master, state: i32) -> Icon {
         (Master::TaskButton, _) => (TASK_NORMAL, 104),
         (Master::TaskFlash, _) => (TASK_FLASH, 104),
         (Master::Tray, _) => (TRAY, 440),
+        (Master::TrayChevron, s) => (CHEVRON[s.clamp(0, 5) as usize], 76),
+        (Master::QuickButton, s) => {
+            // One 52x112 frame of the strip, chosen before it is shrunk.
+            let strip = rgba(&QUICK, 52);
+            let at = (s.clamp(0, 5) * 112 * 52) as usize;
+            return Icon { width: 52, height: 112, pixels: strip.pixels[at..at + 112 * 52].to_vec() };
+        }
         (Master::MenuBand | Master::MenuBandMiddle, _) => (MENU_BAND, 480),
         (Master::MenuFrame, _) => (MENU_FRAME, 220),
         (Master::MenuLeft, _) => (MENU_LEFT, 624),
@@ -550,9 +575,52 @@ mod tests {
         assert_eq!((one(Master::Taskbar, 0).width, one(Master::Taskbar, 0).height), (200, 112));
         assert_eq!((one(Master::TaskButton, 5).width, one(Master::TaskButton, 5).height), (104, 112));
         assert_eq!((one(Master::MenuBandMiddle, 0).width, one(Master::MenuBandMiddle, 0).height), (4, 252));
+        for s in 0..6 {
+            assert_eq!((one(Master::QuickButton, s).width, one(Master::QuickButton, s).height), (52, 112), "Quick Launch frame {s}");
+            assert_eq!((one(Master::TrayChevron, s).width, one(Master::TrayChevron, s).height), (76, 80), "arrow {s}");
+        }
         let small = resample(&one(Master::Taskbar, 0), 50, 28);
         assert_eq!((small.width, small.height), (50, 28));
         assert!(small.pixels.iter().all(|p| p >> 24 == 255), "the bar's band opaque");
+    }
+
+    /// 2026-12-08: the masters of Quick Launch's button (each frame of the strip) and of the round
+    /// arrow (each of its six pictures), shrunk to 1x by area, lie near XP's own 1x picture in the
+    /// same state: RMS of R, G, B where XP's is not see-through at most 10 levels, alpha off by more
+    /// than 8 in at most 30 pixels (measured: Quick Launch 2.9 to 4.3 and 12; the arrow 5.5 to 8.3
+    /// and 24). Quick Launch's normal frame is see-through, as XP's.
+    #[test]
+    fn the_new_masters_shrink_near_their_1x_pictures() {
+        const QL1: Pic = crate::art::pic_exactly::<{ 13 * 168 * 4 }>("xp/quick-button", Look::WinXp);
+        const ARROW1: Pic = crate::art::pic_exactly::<{ 19 * 120 * 4 }>("xp/tray-chevron", Look::WinXp);
+        let frame = |all: &Icon, h: i32, s: i32| Icon { width: all.width, height: h, pixels: all.pixels[(s * h * all.width) as usize..((s + 1) * h * all.width) as usize].to_vec() };
+        let near = |master: Master, one: &Icon, s: i32| {
+            let small = resample(&master_pic(master, s), one.width, one.height);
+            let (mut sum, mut n, mut alpha_off) = (0.0f64, 0, 0);
+            for (a, b) in small.pixels.iter().zip(&one.pixels) {
+                if (a >> 24).abs_diff(b >> 24) > 8 {
+                    alpha_off += 1;
+                }
+                if b >> 24 > 0 {
+                    for sh in [0, 8, 16] {
+                        let d = f64::from((a >> sh) & 255) - f64::from((b >> sh) & 255);
+                        sum += d * d;
+                        n += 1;
+                    }
+                }
+            }
+            let rms = if n > 0 { (sum / f64::from(n)).sqrt() } else { 0.0 };
+            assert!(rms <= 10.0 && alpha_off <= 30, "{master:?} {s}: RMS {rms:.2}, alpha off in {alpha_off}");
+        };
+        let ql = rgba(&QL1, 13);
+        assert!(master_pic(Master::QuickButton, 0).pixels.iter().all(|p| p >> 24 == 0), "the normal frame see-through");
+        for s in 1..6 {
+            near(Master::QuickButton, &frame(&ql, 28, s), s);
+        }
+        let arrow = rgba(&ARROW1, 19);
+        for s in 0..6 {
+            near(Master::TrayChevron, &frame(&arrow, 20, s), s);
+        }
     }
 
     /// Brief 122, the kit's rule: a native size untouched (the 24 at 1x, the 48 at 2x), between two

@@ -39,7 +39,14 @@ $parts = @(
     @('start-menu-all-programs-row-4x.png', 'menu-more', 4, 2),
     @('all-programs-arrow-normal-4x.png', 'menu-more-arrow-normal', 16, 24),
     @('all-programs-arrow-hot-4x.png', 'menu-more-arrow-hot', 16, 24),
-    @('start-menu-bottom-band-4x.png', 'menu-logoff', 97, 39)
+    @('start-menu-bottom-band-4x.png', 'menu-logoff', 97, 39),
+    @('quick-button-4x.png', 'quick-button', 13, 168),
+    @('tray-chevron-closed-normal-4x.png', 'tray-chevron-closed-normal', 19, 20),
+    @('tray-chevron-closed-hot-4x.png', 'tray-chevron-closed-hot', 19, 20),
+    @('tray-chevron-closed-pressed-4x.png', 'tray-chevron-closed-pressed', 19, 20),
+    @('tray-chevron-open-normal-4x.png', 'tray-chevron-open-normal', 19, 20),
+    @('tray-chevron-open-hot-4x.png', 'tray-chevron-open-hot', 19, 20),
+    @('tray-chevron-open-pressed-4x.png', 'tray-chevron-open-pressed', 19, 20)
 )
 foreach ($p in $parts) {
     $file = Join-Path $Kit $p[0]
