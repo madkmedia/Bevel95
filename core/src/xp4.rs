@@ -467,9 +467,14 @@ pub fn upscale(full: &Framebuffer, ops: &[Op], scale: Scale) -> Framebuffer {
 /// that where a part lets `under` through at 1x its master's soft edge lies over `under` enlarged.
 pub fn upscale_on(full: &Framebuffer, under: &Framebuffer, ops: &[Op], scale: Scale) -> Framebuffer {
     let exact = scale.enlarge(full);
-    let mut big = exact.clone();
     // The parts laid again at 1x: what they explain of the 1x picture.
     let mut bg = if (under.width, under.height) == (full.width, full.height) { under.clone() } else { Framebuffer::new(full.width, full.height, 0) };
+    // The masters are laid over what is truly beneath them at the size, `under` enlarged, never
+    // over the 1x picture of the parts themselves enlarged (2026-12-08: where a master's corner is
+    // partly see-through and the 1x part's pixel there was not, that gave a fringe of the 1x
+    // corner, the Start menu's top band's). Every pixel the parts do not explain still comes from
+    // the EXACT way's picture below.
+    let mut big = scale.enlarge(&bg);
     for op in ops {
         crate::xp::paint_part(&mut bg, &op.pic, op.states, op.state, op.margins, op.rect, op.tile);
     }
@@ -614,6 +619,36 @@ mod tests {
             let darker = big.pixels.iter().zip(&plain.pixels).filter(|(a, b)| *b >> 24 == 255 && sum(**a) < sum(**b)).count();
             assert!(lighter > 1000 && darker < 50, "{row}: {lighter} lighter, {darker} darker");
         }
+    }
+
+    /// 2026-12-08: the Start menu's top band (rounded corners, see-through at 1x by Luna's key
+    /// colour, soft in the master) laid over a backdrop is, at every size, exactly its master laid
+    /// over the backdrop enlarged: where the master's corner is partly see-through, what shows is the
+    /// backdrop, never the 1x band's own enlarged corner pixel (a fringe the upscaled way had until
+    /// then: it started from the 1x picture enlarged and laid the master over it).
+    #[test]
+    fn a_see_through_corner_lies_over_what_is_behind() {
+        const BAND1: Pic = crate::art::pic_exactly::<{ 120 * 63 * 4 }>("xp/menu-band", Look::WinXp);
+        let band = rgba(&BAND1, 120);
+        let at = Rect::new(0, 0, 380, 64);
+        let mut wrong = Vec::new();
+        for back in [0xFF00_0000u32, 0xFFFF_FFFF, 0xFFF0_F0F0, 0xFF20_2020] {
+            for quarters in [5, 6, 8, 12] {
+                let under = Framebuffer::new(380, 64, back);
+                let mut fb = under.clone();
+                let ((), ops) = record(|| paint_part_as(Master::MenuBand, &mut fb, &band, 1, 0, (59, 60, 62, 0), at, false));
+                let s = Scale::from_quarters(quarters);
+                let big = upscale_on(&fb, &under, &ops, s);
+                let mut want = s.enlarge(&under);
+                let p = shrunk(Master::MenuBand, 0, times(s, 120), times(s, 63));
+                crate::xp::paint_part(&mut want, &p, 1, 0, (times(s, 59), times(s, 60), times(s, 62), 0), s.rect(at), false);
+                let differ = big.pixels.iter().zip(&want.pixels).filter(|(a, b)| a != b).count();
+                if differ > 0 {
+                    wrong.push(format!("{back:08X} at {quarters} quarters: {differ} pixels differ"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
 
     /// Area shrinking keeps a flat colour flat and its see-through share; enlarging too.
