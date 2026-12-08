@@ -48,6 +48,8 @@ const REAPPLY_WINDOW: Duration = Duration::from_secs(60);
 /// How often the arrow is looked at while the look's pointers are on, and the least time between two
 /// re-applies.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
+/// How often the person's pointer settings are read while they keep Windows' own pointers.
+const READ_EVERY: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 struct State {
@@ -56,6 +58,7 @@ struct State {
     /// The person's pointer settings as last read (read at the start, on every notification and
     /// before every re-apply).
     facts: Option<Facts>,
+    facts_read: Option<Instant>,
     /// The decision last logged.
     logged: Option<(Decision, Option<(Set, i32)>)>,
     last_look: Option<Instant>,
@@ -127,9 +130,21 @@ pub fn sync(look: Option<(Set, i32)>) {
         return;
     };
     let reload = STATE.with(|s| std::mem::take(&mut s.borrow_mut().reload));
-    if reload || STATE.with(|s| s.borrow().facts.is_none()) {
+    // While the person's settings keep Windows' own pointers (accessibility pointers, a scheme of
+    // their own), they are read again every `READ_EVERY`: no message says when they change back.
+    let stale = STATE.with(|s| {
+        let s = s.borrow();
+        let keeping =
+            s.facts.is_some_and(|f| matches!(sp::decide(setting(), f), Decision::Accessibility | Decision::OwnScheme));
+        s.facts.is_none() || (keeping && s.facts_read.is_none_or(|t| now.duration_since(t) >= READ_EVERY))
+    });
+    if reload || stale {
         let f = facts();
-        STATE.with(|s| s.borrow_mut().facts = Some(f));
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            s.facts = Some(f);
+            s.facts_read = Some(now);
+        });
     }
     let decision = decision();
     let changed = STATE.with(|s| {
