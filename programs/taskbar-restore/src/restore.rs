@@ -21,7 +21,8 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::Shell::{ABM_GETSTATE, ABM_REMOVE, ABM_SETSTATE, APPBARDATA, SHAppBarMessage};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetPropW, GetWindowThreadProcessId, HWND_BROADCAST, HWND_TOPMOST, IsWindowVisible, RegisterWindowMessageW,
-    SW_SHOWNA, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendNotifyMessageW, SetWindowPos, ShowWindowAsync,
+    SPI_SETCURSORS, SW_SHOWNA, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SendNotifyMessageW, SetWindowPos,
+    ShowWindowAsync, SystemParametersInfoW,
 };
 
 /// How long the restore here (the record put back, Windows' taskbar windows shown and looked at) may
@@ -56,6 +57,7 @@ pub fn restore_here(mode: Mode, places: Places, known: Known, strip: Option<usiz
                 let restored = locked(|| record::restore_with(&Windows, &places, &|_| {}));
                 show_trays();
                 broadcast_taskbar_created();
+                give_back_pointers();
                 (restored, seen_after(restored, &Live, known))
             }
             // (Refused before; a released program has no stand-in.)
@@ -236,6 +238,14 @@ fn broadcast_taskbar_created() {
             SendNotifyMessageW(HWND_BROADCAST, message, 0, 0);
         }
     }
+}
+
+/// Puts the person's own mouse pointers back (decisions.md, "The look's mouse pointers"): Windows
+/// reloads them from the person's settings (`SPI_SETCURSORS`, nothing written, no message sent).
+/// Harmless when Bevel95's pointers were never on: the same pointers come back.
+pub fn give_back_pointers() {
+    // SAFETY: a plain request with no buffer.
+    unsafe { SystemParametersInfoW(SPI_SETCURSORS, 0, null_mut(), 0) };
 }
 
 /// The file of the program that owns window `hwnd`.

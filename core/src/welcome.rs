@@ -45,6 +45,9 @@ pub struct Answers {
     pub start_with_windows: bool,
     /// "Check for a new version" (`update_check` in settings.txt; brief 125).
     pub update_check: bool,
+    /// "Classic mouse pointers" (`pointers` in settings.txt; 2026-12-08): the setting as the person
+    /// left it (`None`: untouched, no line written) and Windows' pointer settings, read only.
+    pub pointers: properties::PointerChoice,
 }
 
 /// The look the bar starts in under the welcome (the owner, 2026-12-04: "the 98 look, classic bar
@@ -62,6 +65,7 @@ impl Default for Answers {
             windows_key: defaults.windows_key,
             start_with_windows: false,
             update_check: defaults.update_check,
+            pointers: properties::PointerChoice { setting: defaults.pointers, facts: Default::default() },
         }
     }
 }
@@ -79,6 +83,11 @@ impl Answers {
         };
         let text = config::with_setting(&text, "desktop", if self.desktop { "yes" } else { "no" });
         let text = config::with_setting(&text, "update_check", if self.update_check { "yes" } else { "no" });
+        // Only a box the person changed writes its line (untouched, the default decides).
+        let text = match self.pointers.setting {
+            Some(on) => config::with_setting(&text, "pointers", if on { "yes" } else { "no" }),
+            None => text,
+        };
         config::with_setting(&text, "windows_key", self.windows_key.setting())
     }
 
@@ -158,7 +167,7 @@ pub fn settings_text(answers: &Answers, held: &str) -> String {
 
 /// The settings the welcome shows or changes (the look, the bar style, each style's size, the desktop
 /// and its own boxes' lines).
-pub const ITS_KEYS: [&str; 8] = ["era", "bar_style", "scale", "scale_xp", "scale_7", "desktop", "windows_key", "update_check"];
+pub const ITS_KEYS: [&str; 9] = ["era", "bar_style", "scale", "scale_xp", "scale_7", "desktop", "windows_key", "update_check", "pointers"];
 
 /// The key of a settings line (`None`: a comment or blank line).
 fn key_of(line: &str) -> Option<String> {
@@ -217,6 +226,8 @@ pub const EXIT_NOTE: &str = concat!(
 const START_LABEL: &str = concat!("&Start ", crate::product_name!(), " when Windows starts");
 const DESKTOP_LABEL: &str = "Show the classic &desktop";
 const UPDATE_LABEL: &str = "Check for a &new version";
+/// Ours, PROVISIONAL (as Bevel95 Settings' box).
+const POINTERS_LABEL: &str = "Classic mouse &pointers";
 const LOOK_GROUP: &str = "Look";
 const SIZE_GROUP: &str = "Size";
 const KEY_GROUP: &str = "The Windows key opens";
@@ -261,6 +272,8 @@ pub enum Part {
     WindowsKey(usize),
     StartWithWindows,
     UpdateCheck,
+    /// The look's mouse pointers, previewed at once (the bar puts them on or off; saved at OK).
+    Pointers,
     Ok,
     /// Only the owner's trial (`Welcome::trial`): the title's X and Esc put everything back. No
     /// button of its own.
@@ -377,6 +390,8 @@ impl Welcome {
             // Windows 7 shows no desktop of Bevel95's (`BarCommand::shows_nothing_under`): the
             // box is grayed with its tick kept (XP has its own desktop).
             Part::Desktop => self.answers.style != BarStyle::Seven,
+            // Windows' accessibility pointers are never touched (`system_pointers::decide`).
+            Part::Pointers => !self.answers.pointers.facts.accessibility,
             _ => true,
         }
     }
@@ -458,6 +473,8 @@ pub fn layout_with(font: &Font, listed: usize, exit_shortcut: bool) -> WelcomeLa
     parts.push((Part::StartWithWindows, check_rect(font, CHECK_X, y, START_LABEL)));
     y += ROW;
     parts.push((Part::UpdateCheck, check_rect(font, CHECK_X, y, UPDATE_LABEL)));
+    y += ROW;
+    parts.push((Part::Pointers, check_rect(font, CHECK_X, y, POINTERS_LABEL)));
     y += ROW + 4;
     let mut note = dialog::wrap(font, NOTE, WIDTH - 2 * TEXT_X);
     if exit_shortcut {
@@ -543,6 +560,9 @@ pub fn paint(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, w: &Welcome, l:
                 paint_check_in(fb, theme, font, r, START_LABEL, w.answers.start_with_windows, held(part), focused, keys, true);
             }
             Part::UpdateCheck => paint_check_in(fb, theme, font, r, UPDATE_LABEL, w.answers.update_check, held(part), focused, keys, true),
+            Part::Pointers => {
+                paint_check_in(fb, theme, font, r, POINTERS_LABEL, w.answers.pointers.on(), held(part), focused, keys, w.enabled(part));
+            }
             Part::Ok => dialog::push_button(fb, theme, font, r, "OK", true, held(part), focused && keys, true, keys),
             Part::TitleClose | Part::Cancel => {}
         }
@@ -605,6 +625,11 @@ impl WelcomeWindow {
             }
             Part::StartWithWindows => a.start_with_windows = !a.start_with_windows,
             Part::UpdateCheck => a.update_check = !a.update_check,
+            // Previewed at once (the bar puts the look's pointers on or off); saved at OK.
+            Part::Pointers if enabled => {
+                a.pointers.setting = Some(!a.pointers.on());
+                return vec![Effect::Activate(Part::Pointers)];
+            }
             _ => {}
         }
         Vec::new()
@@ -655,6 +680,7 @@ impl kit::Form for WelcomeWindow {
             Part::WindowsKey(self.welcome.key_index()),
             Part::StartWithWindows,
             Part::UpdateCheck,
+            Part::Pointers,
             Part::Ok,
         ]
         .into_iter()
@@ -701,7 +727,12 @@ impl kit::Form for WelcomeWindow {
             self.choose_key(i);
             return Vec::new();
         }
-        for (label, part) in [(DESKTOP_LABEL, Part::Desktop), (START_LABEL, Part::StartWithWindows), (UPDATE_LABEL, Part::UpdateCheck)] {
+        for (label, part) in [
+            (DESKTOP_LABEL, Part::Desktop),
+            (START_LABEL, Part::StartWithWindows),
+            (UPDATE_LABEL, Part::UpdateCheck),
+            (POINTERS_LABEL, Part::Pointers),
+        ] {
             if has_key(label, ch) {
                 if !self.welcome.enabled(part) {
                     return Vec::new();
@@ -714,7 +745,7 @@ impl kit::Form for WelcomeWindow {
     }
     fn space(&mut self) -> Vec<Effect<Part>> {
         match self.welcome.focus {
-            f @ (Part::Desktop | Part::StartWithWindows | Part::UpdateCheck) => self.toggle(f),
+            f @ (Part::Desktop | Part::StartWithWindows | Part::UpdateCheck | Part::Pointers) => self.toggle(f),
             Part::Ok => vec![Effect::Activate(Part::Ok)],
             _ => Vec::new(),
         }
@@ -733,7 +764,8 @@ impl kit::Form for WelcomeWindow {
             }
             // Grayed out (the desktop under 7): a press does nothing.
             Some(Part::Desktop) if !self.welcome.enabled(Part::Desktop) => Press::Nothing,
-            Some(p @ (Part::Desktop | Part::StartWithWindows | Part::UpdateCheck | Part::Ok)) => {
+            Some(Part::Pointers) if !self.welcome.enabled(Part::Pointers) => Press::Nothing,
+            Some(p @ (Part::Desktop | Part::StartWithWindows | Part::UpdateCheck | Part::Pointers | Part::Ok)) => {
                 self.welcome.focus = p;
                 Press::Hold(p)
             }
@@ -743,7 +775,7 @@ impl kit::Form for WelcomeWindow {
     }
     fn release(&mut self, part: Part) -> Vec<Effect<Part>> {
         match part {
-            Part::Desktop | Part::StartWithWindows | Part::UpdateCheck => self.toggle(part),
+            Part::Desktop | Part::StartWithWindows | Part::UpdateCheck | Part::Pointers => self.toggle(part),
             // The title's X: as OK (or, in the owner's trial, as Cancel).
             Part::TitleClose => vec![Effect::Activate(self.closing())],
             _ => vec![Effect::Activate(part)],
@@ -1008,8 +1040,42 @@ mod tests {
         }
         let ok = l.rect(Part::Ok).unwrap();
         assert!(l.note_y + l.note.len() as i32 * font().height < ok.y);
-        assert_eq!(w.tab_stops(), [Part::Look(1), Part::Size(1), Part::Desktop, Part::WindowsKey(0), Part::StartWithWindows, Part::UpdateCheck, Part::Ok]);
+        assert_eq!(
+            w.tab_stops(),
+            [Part::Look(1), Part::Size(1), Part::Desktop, Part::WindowsKey(0), Part::StartWithWindows, Part::UpdateCheck, Part::Pointers, Part::Ok]
+        );
         assert!(NOTE.contains("Ctrl+Win+T") && NOTE.contains("Bevel95 Settings"));
+    }
+
+    /// The look's mouse pointers (2026-12-08): ticked by default, a click, Space and its key each
+    /// flip it and ask the bar to preview it; only a changed box writes its line; Windows'
+    /// accessibility pointers grey it out; a scheme of the person's own leaves it unticked.
+    #[test]
+    fn the_pointer_box_previews_and_writes_only_when_changed() {
+        use crate::system_pointers::Facts;
+        let f = font();
+        let mut w = window();
+        assert!(w.welcome.answers.pointers.on());
+        assert!(!Answers::default().settings(config::DEFAULT_FILE).contains("\npointers ="), "untouched: no line");
+        let mut c = kit::Controller::default();
+        let r = w.layout.rect(Part::Pointers).unwrap();
+        let (x, y) = (r.x + 4, r.y + r.h / 2);
+        c.mouse_down(&mut w, x, y);
+        assert!(c.mouse_up(&mut w, x, y).contains(&Effect::Activate(Part::Pointers)));
+        assert_eq!(w.welcome.answers.pointers.setting, Some(false));
+        assert!(w.welcome.answers.settings(config::DEFAULT_FILE).contains("pointers = no"));
+        w.welcome.focus = Part::Pointers;
+        assert_eq!(c.key(&mut w, Key::Space, Mods::default()), vec![Effect::Activate(Part::Pointers)]);
+        assert_eq!(w.welcome.answers.pointers.setting, Some(true));
+        assert_eq!(c.access(&mut w, 'p'), vec![Effect::Activate(Part::Pointers)]);
+        assert_eq!(w.welcome.answers.pointers.setting, Some(false));
+        let access = Answers { pointers: properties::PointerChoice { setting: None, facts: Facts { accessibility: true, own_scheme: false } }, ..Answers::default() };
+        let mut w = WelcomeWindow::new(Welcome::new(access, Scale::whole(1)), &f);
+        assert!(!w.welcome.enabled(Part::Pointers) && !w.tab_stops().contains(&Part::Pointers));
+        assert!(c.access(&mut w, 'p').is_empty() && w.welcome.answers.pointers.setting.is_none());
+        let own = properties::PointerChoice { setting: None, facts: Facts { accessibility: false, own_scheme: true } };
+        assert!(!own.on());
+        assert!(ITS_KEYS.contains(&"pointers"), "the trial's X puts its line back");
     }
 
     /// The line about the desktop's exit shortcut (2026-12-06): a paragraph of its own under the

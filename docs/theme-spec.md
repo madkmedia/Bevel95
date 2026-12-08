@@ -2523,3 +2523,31 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
 - Compared (`core/tests/file_props_pc.rs`, dates and this PC's paths left out): 0 pixels differ in all 75 cases (60
   drawn from the PCs' test files' facts, 15 photographs of the live windows); 98's Location reads "C:\Test" in the
   captures taken after its window was refreshed, "C:\TEST" before.
+
+## The look's mouse pointers (read 2026-12-08 from each Windows' own files; `art/src/system_pointers.rs`)
+Each Windows' default pointers, cut to their visible pixels: width x height and the hot spot (x, y) inside that cut,
+at 1x. Sources: 95's and 98's USER.EXE and 2000's and XP's user32.dll (CURSOR resources, 32 x 32, one bit; group
+numbers below), Windows 7's default scheme "Windows Aero" (`Cursors\aero_*`, 32 and 48 pixels with alpha) and 7's
+user32.dll for the I-beam and the cross (which that scheme leaves empty). "= 95" means identical in pixels, mask and
+hot spot to Windows 95's; such pointers are stored once. Above size 1 each is enlarged by the size's nearest whole
+number (halfway up), the hot spot in the middle of its block; 7's 48-pixel pictures are not used.
+
+| Role (OCR_) | 95 (USER.EXE) | 98 | 2000 (user32) | XP | 7 (32-pixel picture) |
+|---|---|---|---|---|---|
+| Arrow (NORMAL) | 11x19, (0, 0), group 100 | = 95 | 12x21, (0, 0), group 100 | = 2000 | aero_arrow.cur 12x19, (0, 0) |
+| I-beam (IBEAM) | 7x16, (3, 8), group 101 | = 95 | = 95 | = 95 | user32 101: 7x16, (1, 7) |
+| Hourglass (WAIT) | 13x22, (6, 10), group 102 | = 95 | = 95 | = 95 | aero_busy.ani 23x22, (11, 11), 18 frames, 3/60 s each |
+| Cross (CROSS) | 17x17, (8, 8), group 103 | = 95 | = 95 | = 95 | user32 103: 24x24, (12, 12) |
+| Up arrow (UP) | 9x19, (4, 0), group 104 | = 95 | = 95 | = 95 | aero_up.cur 9x19, (3, 0) |
+| NW-SE (SIZENWSE) | 15x15, (7, 7), group 105 | = 95 | = 95 | = 95 | aero_nwse.cur 17x17, (8, 8) |
+| NE-SW (SIZENESW) | 15x15, (7, 7), group 106 | = 95 | = 95 | = 95 | aero_nesw.cur 17x17, (8, 8) |
+| W-E (SIZEWE) | 21x9, (10, 4), group 107 | = 95 | = 95 | = 95 | aero_ew.cur 23x9, (11, 4) |
+| N-S (SIZENS) | 9x20, (4, 9), group 108 | = 95 | 9x21, (4, 10), group 108 | = 2000 | aero_ns.cur 9x23, (4, 11) |
+| Four-headed (SIZEALL) | 21x21, (10, 10), group 109 | = 95 | 21x21, (10, 10), group 109 (other pixels) | = 2000 | aero_move.cur 23x23, (11, 11) |
+| No (NO) | 20x20, (9, 9), group 110 | = 95 | = 95 | = 95 | aero_unavail.cur 16x16, (8, 8) |
+| Hand (HAND) | none: the arrow shows | 17x22, (5, 0), group 114 | 17x22, (5, 1), group 114 | = 2000 | aero_link.cur 17x22, (4, 0) |
+| Arrow + hourglass (APPSTARTING) | 22x19, (0, 0), group 111 | = 95 | 22x21, (0, 0), group 111 | = 2000 | aero_working.ani 24x27, (0, 8), 18 frames, 2/60 s each |
+| Arrow + ? (HELP) | 22x19, (0, 0), group 112 | = 95 | = 95 | = 95 | aero_helpsel.cur 21x23, (0, 0) |
+
+The 95 to XP pointers are black, white, see-through and inverted (the I-beam and the cross invert the screen); 7's
+I-beam and cross too; 7's others have alpha. The pictures side by side: `core/tests/golden/pointers-*.png`.

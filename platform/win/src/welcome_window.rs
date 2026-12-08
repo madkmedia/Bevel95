@@ -121,6 +121,8 @@ struct TrialStart {
     saved_style: BarStyle,
     /// settings.txt as it was.
     text: String,
+    /// The look's mouse pointers' setting as it was (previewed meanwhile, put back by X).
+    pointers: Option<bool>,
 }
 
 /// The window, while it is open.
@@ -144,6 +146,13 @@ impl Hosted for WelcomeHost {
             Part::Cancel => finish(false),
             // (The title's X comes as OK or Cancel: `WelcomeWindow::release`.)
             Part::TitleClose => {}
+            // The look's mouse pointers previewed at once, as the look is (saved only at OK).
+            Part::Pointers => {
+                if let Some(setting) = kit::with::<WelcomeHost, _>(|h| h.form.welcome.answers.pointers.setting) {
+                    crate::pointers::set_setting(setting);
+                    crate::bar::sync_pointers();
+                }
+            }
             part => {
                 let change = kit::with::<WelcomeHost, _>(|h| h.form.welcome.change_of(part)).flatten();
                 if let Some(change) = change {
@@ -241,9 +250,11 @@ pub fn open(trial: bool) {
             windows_key: with_app(|app| app.windows_key).unwrap_or(settings.windows_key),
             start_with_windows: crate::autostart::is_on(),
             update_check: crate::update_check::enabled(),
+            pointers: bevel_core::properties::PointerChoice { setting: crate::pointers::setting(), facts: crate::pointers::facts() },
         };
+        let pointers = crate::pointers::setting();
         // A size the row does not list shows none chosen and is kept unless another is clicked.
-        (Welcome::trial(answers, scale).with_sizes(listed), Some(TrialStart { era, style, scale, desktop, saved_style, text }))
+        (Welcome::trial(answers, scale).with_sizes(listed), Some(TrialStart { era, style, scale, desktop, saved_style, text, pointers }))
     } else {
         if !held() {
             return;
@@ -260,7 +271,9 @@ pub fn open(trial: bool) {
             unsafe { PostMessageW(bar, crate::bar::WM_BAR_WELCOME.id(), 0, 0) };
             return;
         }
-        let answers = Answers { era: if style.is_later() { welcome::START_ERA } else { era }, style, desktop, ..Answers::default() };
+        let mut answers = Answers { era: if style.is_later() { welcome::START_ERA } else { era }, style, desktop, ..Answers::default() };
+        // The pointers box shows what holds on this PC (Windows' pointer settings, read only).
+        answers.pointers.facts = crate::pointers::facts();
         (Welcome::new(answers, scale).with_sizes(listed), None)
     };
     // The line about the desktop's exit shortcut (2026-12-06): only when this copy's exit shortcut
@@ -327,6 +340,8 @@ fn finish(ok: bool) {
         kit::close::<WelcomeHost>();
         if let Some(t) = before {
             crate::bar::put_back_look(t.era, t.style, t.scale, t.desktop, t.saved_style);
+            crate::pointers::set_setting(t.pointers);
+            crate::bar::sync_pointers();
             // The welcome's own lines as they were; what the bar's menus changed meanwhile stays,
             // so the file agrees with the bar (W4, W5). The failsafe mark is left as it was.
             let held = held_text().clone().unwrap_or_else(|| t.text.clone());

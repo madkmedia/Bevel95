@@ -86,6 +86,35 @@ pub struct Values {
     /// A portable copy's own desktop shortcuts are there (brief 128): made or taken away on OK or
     /// Apply, never a line in settings.txt (the copy's record of what it made says it).
     pub desktop_shortcuts: bool,
+    /// The look's mouse pointers (General page; `pointers` in settings.txt): the setting, and what
+    /// Windows' own pointer settings are (not a setting: what the box shows and whether it can be
+    /// used follow from it, `system_pointers::decide`).
+    pub pointers: PointerChoice,
+}
+
+/// The look's mouse pointers as the General page shows them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PointerChoice {
+    /// settings.txt's `pointers`: none (the default), yes, no.
+    pub setting: Option<bool>,
+    /// Windows' pointer settings as read when the window opened.
+    pub facts: crate::system_pointers::Facts,
+}
+
+impl PointerChoice {
+    /// Whether the look's pointers show with this choice (the box's tick).
+    pub fn on(self) -> bool {
+        crate::system_pointers::decide(self.setting, self.facts).is_on()
+    }
+
+    /// The plain line under the box (ours, PROVISIONAL): why it is as it is.
+    pub fn note(self) -> &'static str {
+        match crate::system_pointers::decide(self.setting, self.facts) {
+            crate::system_pointers::Decision::Accessibility => "Windows' larger or colored pointers are kept.",
+            crate::system_pointers::Decision::OwnScheme => "Your own pointer scheme is kept unless ticked.",
+            _ => "Windows' own pointers return when Bevel95 ends.",
+        }
+    }
 }
 
 /// The check boxes.
@@ -124,6 +153,9 @@ pub enum Check {
     /// Taskbar Properties under the XP style: Windows XP's "Hide inactive icons" (GitHub issue 13),
     /// in the place of 2000's grayed Personalized Menus.
     HideInactive,
+    /// Bevel95 Settings, General page: the look's mouse pointers over the whole screen
+    /// (`Values::pointers`: three states, not a plain flag).
+    Pointers,
 }
 
 /// The entries of Windows 2000's Start Menu Settings list (Advanced page).
@@ -387,6 +419,8 @@ fn check_label(check: Check) -> &'static str {
         Check::ThickLines => "T&hicker lines at larger sizes (not in Windows 7)",
         // Ours (brief 128), under the group's title "Desktop shortcuts", in a portable copy only.
         Check::DesktopShortcuts => "Put shortcuts on the &desktop",
+        // Ours (PROVISIONAL), under the group's title "Mouse pointers".
+        Check::Pointers => "Classic mouse &pointers",
     }
 }
 
@@ -863,6 +897,8 @@ impl Properties {
             Part::Check(Check::ThickLines) => self.seven(),
             // Shown only in a portable copy (brief 128).
             Part::Check(Check::DesktopShortcuts) => self.values.portable,
+            // Windows' accessibility pointers are never touched: the box is grey and says why.
+            Part::Check(Check::Pointers) => !self.values.pointers.facts.accessibility,
             // Where the X goes matters only while there are tabs (brief 110).
             Part::TabsCloseList => self.values.folder_tabs != crate::folder::tabs::Place::Off,
             // Under Windows XP everything is True Color (the review of brief 112, finding 4).
@@ -942,6 +978,12 @@ impl Properties {
         }
         let v = &mut self.values;
         match part {
+            // Ticked or unticked by the person: from then on their word (`Some`), whatever their
+            // scheme (`system_pointers::decide`).
+            Part::Check(Check::Pointers) => {
+                let on = v.pointers.on();
+                v.pointers.setting = Some(!on);
+            }
             Part::Check(c) => {
                 let b = check_value(v, c);
                 *b = !*b;
@@ -1018,6 +1060,9 @@ impl Properties {
     pub fn is_checked(&self, c: Check) -> bool {
         if c == Check::QuarterSizes {
             return self.quarters;
+        }
+        if c == Check::Pointers {
+            return self.values.pointers.on();
         }
         let mut v = self.values;
         *check_value(&mut v, c)
@@ -1164,7 +1209,8 @@ fn check_value(v: &mut Values, c: Check) -> &mut bool {
         Check::ShowClock => &mut v.options.show_clock,
         // Never changes (always grayed out), or is the page's own (`Properties::quarters`, read
         // and flipped before this): this just gives it somewhere to point.
-        Check::PersonalizedMenus | Check::QuarterSizes => &mut v.start_with_windows,
+        // (Pointers likewise: three states, read and flipped before this.)
+        Check::PersonalizedMenus | Check::QuarterSizes | Check::Pointers => &mut v.start_with_windows,
         Check::StartWithWindows => &mut v.start_with_windows,
         Check::Desktop => &mut v.desktop,
         Check::Group => &mut v.group,
@@ -1218,6 +1264,7 @@ fn controls(era: Era, xp: bool, page: Page) -> Vec<Part> {
             Part::Check(Check::StartWithWindows),
             Part::UsePcTime,
             Part::Check(Check::UpdateCheck),
+            Part::Check(Check::Pointers),
             Part::Check(Check::DesktopShortcuts),
         ],
         Page::Theme => look_parts()
@@ -1395,8 +1442,15 @@ const UPDATES_GROUP: Rect = Rect::new(24, 186, 296, 47);
 const UPDATES_CHECK: (i32, i32) = (36, 203);
 /// 8 below it, in a portable copy only, the Desktop shortcuts group (brief 128), as high as
 /// Startup, its check box as Startup's.
-const SHORTCUTS_GROUP: Rect = Rect::new(24, 241, 296, 47);
-const SHORTCUTS_CHECK: (i32, i32) = (36, 258);
+const SHORTCUTS_GROUP: Rect = Rect::new(24, 311, 296, 47);
+const SHORTCUTS_CHECK: (i32, i32) = (36, 328);
+/// The look's mouse pointers (2026-12-08; ours, PROVISIONAL): under New versions in every look, the
+/// box and one plain line saying why it is as it is (`PointerChoice::note`), 18 below the box (the
+/// page has no room for the Desktop page's 22: the portable copy's Desktop shortcuts come under it).
+/// On the General page, not the Theme page: under the XP style that page is full to its bottom.
+const POINTERS_GROUP: Rect = Rect::new(24, 241, 296, 62);
+const POINTERS_CHECK: (i32, i32) = (36, 258);
+const POINTERS_NOTE_Y: i32 = 276;
 
 /// The Theme page (brief 123, the owner: "In general I think we need a new 'Theme' tab in
 /// settings so we have more space"; ours, PROVISIONAL): the Look group and, beside it, the Colors
@@ -1649,6 +1703,7 @@ pub fn layout(p: &Properties, fonts: &Fonts) -> PropertiesLayout {
             parts.push(check(Part::Check(Check::StartWithWindows), STARTUP_CHECK.0, STARTUP_CHECK.1));
             parts.push((Part::UsePcTime, clock_button(font, p)));
             parts.push(check(Part::Check(Check::UpdateCheck), UPDATES_CHECK.0, UPDATES_CHECK.1));
+            parts.push(check(Part::Check(Check::Pointers), POINTERS_CHECK.0, POINTERS_CHECK.1));
             if p.values.portable {
                 parts.push(check(Part::Check(Check::DesktopShortcuts), SHORTCUTS_CHECK.0, SHORTCUTS_CHECK.1));
             }
@@ -2107,6 +2162,9 @@ pub fn paint(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, p: &Properties,
             button(fb, Part::UsePcTime);
             group_box(fb, c, font, UPDATES_GROUP, "New versions", false);
             check(fb, Part::Check(Check::UpdateCheck), UPDATES_CHECK.0, UPDATES_CHECK.1);
+            group_box(fb, c, font, POINTERS_GROUP, "Mouse pointers", false);
+            check(fb, Part::Check(Check::Pointers), POINTERS_CHECK.0, POINTERS_CHECK.1);
+            lines(fb, 36, POINTERS_NOTE_Y, &[p.values.pointers.note()]);
             if p.values.portable {
                 group_box(fb, c, font, SHORTCUTS_GROUP, "Desktop shortcuts", false);
                 check(fb, Part::Check(Check::DesktopShortcuts), SHORTCUTS_CHECK.0, SHORTCUTS_CHECK.1);
@@ -2740,6 +2798,7 @@ mod tests {
             xp_upscaled: false,
             portable: false,
             desktop_shortcuts: false,
+            pointers: PointerChoice::default(),
             quick_launch: false,
             monitor_lines: Strength::Off,
             folder_tabs: crate::folder::tabs::Place::Off,
@@ -2826,7 +2885,11 @@ mod tests {
         assert_eq!(stops[5..], [Part::Ok, Part::Cancel], "Apply is skipped while grayed out");
         let mut p = Properties::new(Sheet::Bevel95, Era::Win95, values());
         let stops = p.tab_stops();
-        assert_eq!(stops[..], [Part::Tab(0), Part::Check(Check::StartWithWindows), Part::Check(Check::UpdateCheck), Part::Ok, Part::Cancel], "General");
+        assert_eq!(
+            stops[..],
+            [Part::Tab(0), Part::Check(Check::StartWithWindows), Part::Check(Check::UpdateCheck), Part::Check(Check::Pointers), Part::Ok, Part::Cancel],
+            "General"
+        );
         p.show_page(THEME);
         let stops = p.tab_stops();
         assert_eq!(stops[0], Part::Tab(THEME));
@@ -3409,6 +3472,42 @@ mod tests {
             Part::Shown(s) => v.programs == s,
             _ => unreachable!("{part:?}"),
         }
+    }
+
+    /// The look's mouse pointers on the General page (2026-12-08): ticked by default; a person's own
+    /// scheme unticks it until they tick it (then `Some(true)`, theirs); Windows' accessibility
+    /// pointers grey it out whatever the setting; each line fits its group in both looks' letters.
+    #[test]
+    fn the_pointer_box_has_three_states() {
+        use crate::system_pointers::Facts;
+        let own = Facts { own_scheme: true, accessibility: false };
+        let access = Facts { own_scheme: false, accessibility: true };
+        let with = |setting, facts| Properties::new(Sheet::Bevel95, Era::Win98, Values { pointers: PointerChoice { setting, facts }, ..values() });
+        let p = with(None, Facts::default());
+        assert!(p.is_checked(Check::Pointers) && p.enabled(Part::Check(Check::Pointers)));
+        let mut p = with(None, own);
+        assert!(!p.is_checked(Check::Pointers), "the person's own scheme: left alone by default");
+        assert!(p.choose(Part::Check(Check::Pointers)));
+        assert_eq!(p.values.pointers.setting, Some(true), "ticked by the person");
+        assert!(p.is_checked(Check::Pointers) && p.enabled(Part::Apply));
+        assert!(p.choose(Part::Check(Check::Pointers)));
+        assert_eq!(p.values.pointers.setting, Some(false));
+        for setting in [None, Some(true), Some(false)] {
+            let mut p = with(setting, access);
+            assert!(!p.is_checked(Check::Pointers) && !p.enabled(Part::Check(Check::Pointers)));
+            assert!(!p.choose(Part::Check(Check::Pointers)), "grey: nothing changes");
+        }
+        assert_eq!(with(None, Facts::default()).access_key('p'), Some(Part::Check(Check::Pointers)));
+        let sans = Font::parse(include_str!("../tests/fixtures/ms-sans-serif-11px.font")).unwrap();
+        let tahoma = Font::parse(include_str!("../tests/fixtures/tahoma-11px.font")).unwrap();
+        for font in [&sans, &tahoma] {
+            for facts in [Facts::default(), own, access] {
+                let line = PointerChoice { setting: None, facts }.note();
+                assert!(36 + font.measure(line) <= POINTERS_GROUP.right() - 8, "{line}");
+            }
+        }
+        assert!(SHORTCUTS_GROUP.bottom() <= PAGE.bottom(), "the portable copy's group still fits under it");
+        assert!(POINTERS_GROUP.bottom() + 8 == SHORTCUTS_GROUP.y);
     }
 
     /// Every check box, option button, Start Menu Settings row and drop-down list on every page of

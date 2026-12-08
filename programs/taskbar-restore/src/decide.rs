@@ -163,8 +163,9 @@ pub fn tell_person(outcome: Outcome) -> bool {
 //
 // "Restore here" in the watch mode: the bar's strip given back (ABM_REMOVE with its window, checked
 // at the start to be the bar's), then the same restore as the person's start (the record put back and
-// read back under the record's lock, Windows' taskbar windows shown, "TaskbarCreated" broadcast,
-// looked at), at most one attempt at a time, each bounded by `RESTORE_WAIT`. When Explorer's taskbar
+// read back under the record's lock, Windows' taskbar windows shown, "TaskbarCreated" broadcast, the
+// person's own mouse pointers reloaded by Windows (`SPI_SETCURSORS`, since 2026-12-08: the look's
+// pointers), looked at), at most one attempt at a time, each bounded by `RESTORE_WAIT`. When Explorer's taskbar
 // is not there or does not take the setting (`needs_explorer`), it looks again every half second until
 // `EXPLORER_WAIT` has passed by the clock, stops as soon as a bar holds the place, and restores once
 // the taskbar is back (`wait_for_explorer`). No window ever, on failure neither; no process is

@@ -1222,6 +1222,9 @@ pub fn run() -> u32 {
     quick_launch::start(bar);
     // The check for a new version (brief 125): its thread asks a little later, never now.
     crate::update_check::start(settings.update_check);
+    // The look's mouse pointers, now that the bar shows (and from then on at every tick: `sync_pointers`).
+    crate::pointers::set_setting(settings.pointers);
+    sync_pointers();
     // A portable copy whose folder moved puts its own desktop shortcuts right (brief 128), quietly.
     crate::portable_links::follow_at_start();
     // The installed copy's exit shortcut never left dead when restore-taskbar.exe is gone (and back).
@@ -2996,8 +2999,9 @@ fn show_windows_taskbar(bar: HWND) {
         app.ours = false;
         app.stand_in = None;
     });
-    // The Monitor Lines go with the bar.
+    // The Monitor Lines go with the bar, and the look's mouse pointers (back with the bar: `tick`).
     crate::monitor_lines::set(None);
+    crate::pointers::give_back("switched to Windows' taskbar");
     // Windows' own desktop comes back with its taskbar.
     desktop::hide();
     keys::set_active(false);
@@ -3345,6 +3349,13 @@ pub fn apply_properties(values: bevel_core::properties::Values) {
         // SAFETY: our own window.
         unsafe { InvalidateRect(bar, null(), 0) };
     }
+    // The look's mouse pointers (written only when the person changed the box): on or off at once.
+    let pointers = values.pointers.setting;
+    if pointers.is_some() && pointers != crate::pointers::setting() {
+        save_setting("pointers", if pointers == Some(true) { "yes" } else { "no" });
+        crate::pointers::set_setting(pointers);
+        sync_pointers();
+    }
     let thick = values.seven_thick;
     if with_app(|app| std::mem::replace(&mut app.seven_thick_lines, thick) != thick).unwrap_or(false) {
         save_setting("seven_thick_lines", if thick { "yes" } else { "no" });
@@ -3479,6 +3490,7 @@ fn tick(bar: HWND) {
         log("monitor lines: a helper's pause ended by itself");
     }
     sync_lines();
+    sync_pointers();
     // (A watcher that ended is never replaced: nothing restarts it, 2026-12-08.) One that signals
     // after the start's wait is noted once (`watcher::look_late`; it only looks).
     if ticks.is_multiple_of(50) {
@@ -4508,6 +4520,36 @@ fn set_colors(bar: HWND, depth: Depth) {
 /// ending, no panic), at a whole size from 2 up, with a strength other than Off (a live test's,
 /// while it lasts, else the setting's). Called wherever one of these may change and on every tick;
 /// it changes nothing when nothing changed. A busy state changes nothing either.
+/// Whether WM_SETTINGCHANGE's `lparam` (none, or the name of what changed) is `name`.
+fn setting_name_is(lparam: LPARAM, name: &str) -> bool {
+    if lparam == 0 {
+        return false;
+    }
+    // SAFETY: WM_SETTINGCHANGE's lParam is null or a null-terminated string; at most 64 read.
+    unsafe {
+        let p = lparam as *const u16;
+        let mut n = 0;
+        while n < 64 && *p.add(n) != 0 {
+            n += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(p, n)) == name
+    }
+}
+
+/// The look's mouse pointers follow what decides them (`pointers.rs`): on while the bar is the
+/// person's taskbar (not switched to Windows', the session not ending, no panic), in the look and
+/// style in use at the size's whole factor; Windows' own otherwise. Cheap when nothing changed.
+pub fn sync_pointers() {
+    use bevel_core::system_pointers as sp;
+    let Some(look) = with_app(|app| {
+        (app.ours && !app.ending && !bevel_winkit::panic::happened())
+            .then(|| (sp::set_for(app.era, app.bar_style), sp::factor(app.scale.quarters())))
+    }) else {
+        return;
+    };
+    crate::pointers::sync(look);
+}
+
 pub fn sync_lines() {
     use bevel_core::monitor_lines::{self as lines, Strength};
     let Some(wanted) = with_app(|app| {
@@ -4645,8 +4687,9 @@ fn on_destroy(bar: HWND) {
     // The buttons' order (as dragged) for the bar that starts next (a restart, an update).
     save_task_order();
     // The Monitor Lines go first, for good: nothing of them outlives the bar's window (a file job
-    // may keep the process a while).
+    // may keep the process a while). So do the look's mouse pointers.
     crate::monitor_lines::end();
+    crate::pointers::give_back("the bar ends");
     popup::close(false);
     volume_popup::close(false);
     dialogs::close();
@@ -5367,6 +5410,18 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             return 0;
         }
         WM_WINDOWPOSCHANGED => appbar::window_pos_changed(bar),
+        // Windows loaded its own mouse pointers again (the person's Mouse settings, a theme): the
+        // look's come back at the next tick unless the person's settings now keep Windows' own.
+        WM_SETTINGCHANGE
+            if matches!(wparam as u32, windows_sys::Win32::UI::WindowsAndMessaging::SPI_SETCURSORS)
+                || (wparam == 0 && setting_name_is(lparam, "Cursors")) =>
+        {
+            crate::pointers::windows_reloaded(&format!("WM_SETTINGCHANGE {wparam:#x}"));
+            if ours() {
+                reposition(bar);
+            }
+        }
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_THEMECHANGED => crate::pointers::windows_reloaded("WM_THEMECHANGED"),
         // The time format may have changed: the clock's widest time is worked out again.
         WM_SETTINGCHANGE if ours() => {
             with_app(|app| {
@@ -5375,10 +5430,26 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             });
             reposition(bar);
         }
-        WM_DISPLAYCHANGE | WM_DPICHANGED if ours() => reposition_anew(bar),
+        WM_DISPLAYCHANGE | WM_DPICHANGED if ours() => {
+            crate::pointers::windows_reloaded(if msg == WM_DISPLAYCHANGE { "WM_DISPLAYCHANGE" } else { "WM_DPICHANGED" });
+            reposition_anew(bar);
+        }
         // The screen went off or on, the session was locked or unlocked: the tick rests meanwhile.
+        // A session coming back (unlocked, connected) may have Windows' own pointers loaded again.
         windows_sys::Win32::UI::WindowsAndMessaging::WM_POWERBROADCAST | windows_sys::Win32::UI::WindowsAndMessaging::WM_WTSSESSION_CHANGE
-            if idle::heard(bar, msg, wparam, lparam) =>
+            if {
+                if msg == windows_sys::Win32::UI::WindowsAndMessaging::WM_WTSSESSION_CHANGE
+                    && matches!(
+                        wparam as u32,
+                        windows_sys::Win32::UI::WindowsAndMessaging::WTS_SESSION_UNLOCK
+                            | windows_sys::Win32::UI::WindowsAndMessaging::WTS_CONSOLE_CONNECT
+                            | windows_sys::Win32::UI::WindowsAndMessaging::WTS_REMOTE_CONNECT
+                    )
+                {
+                    crate::pointers::windows_reloaded(&format!("WM_WTSSESSION_CHANGE {wparam}"));
+                }
+                idle::heard(bar, msg, wparam, lparam)
+            } =>
         {
             return 1;
         }
@@ -5393,8 +5464,10 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             log("the session may end: restoring the Windows taskbar");
             with_app(|app| app.ending = true);
             explorer::restore();
-            // The Monitor Lines go with the bar (they come back if the session goes on).
+            // The Monitor Lines go with the bar (they come back if the session goes on), and the
+            // look's mouse pointers.
             sync_lines();
+            crate::pointers::give_back("the session may end");
             return 1;
         }
         WM_ENDSESSION => {
