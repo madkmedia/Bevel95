@@ -122,6 +122,9 @@ pub enum Open {
     /// A kind of address the address bar does not open (`javascript:`, `data:`, another
     /// program's kind).
     Refused,
+    /// Nothing to do: a search prefix with no words after it ("?" or "go" alone), or a search
+    /// longer than `SEARCH_MOST` (the box keeps the text; nothing is sent).
+    Nothing,
 }
 
 /// The kind of an address ("https" of "https://..."), lowercased, if it starts with one: letters,
@@ -176,37 +179,55 @@ pub fn search_address(words: &str) -> String {
     SEARCH_ADDRESS.replacen("{}", &query, 1)
 }
 
-/// The words of typed text that is a search, by its form alone (no name is looked up: decisions.md,
-/// "Internet Explorer: a plain word is a search"): "? words" and "go words" (IE's search prefixes),
-/// text with a space that has no kind of address in front, and one bare word (no dot, colon, slash
-/// or backslash) that is not "localhost". An intranet name is reached as `http://name/` or `name/`.
+/// The longest search sent (in characters, after trimming): longer typed text is not sent anywhere;
+/// nothing happens and the box keeps it (the review of 2026-12-08, B2).
+pub const SEARCH_MOST: usize = 2000;
+
+/// The words of typed text that is a search, by its form alone and NARROWLY (no name is looked up:
+/// decisions.md, "Internet Explorer: a plain word is a search"; the review of 2026-12-08, B2):
+/// - "? words" and "go words" (IE's search prefixes); "?" or "go" alone give no words (`to_open`:
+///   nothing happens);
+/// - one bare word: none of `.` `:` `/` `\`, and not "localhost";
+/// - several words, none of which looks like an address or a path: no word holds `/`, `\` or `:`,
+///   none starts with a drive's form (`X:` or `X;`). A dot inside a word is fine ("what is node.js");
+///   a first word with a dot and a path sign is already out by the slash.
+///
+/// Anything else is an address, as before searches existed (spaces and all).
 pub fn search_words(typed: &str) -> Option<&str> {
     let t = typed.trim();
     if let Some(rest) = t.strip_prefix('?') {
         return Some(rest.trim());
     }
+    if t.eq_ignore_ascii_case("go") {
+        return Some("");
+    }
     if let (Some(head), Some(rest)) = (t.get(..3), t.get(3..))
         && head.eq_ignore_ascii_case("go ")
-        && !rest.trim().is_empty()
     {
         return Some(rest.trim());
     }
     if t.is_empty() || scheme_of(t).is_some() {
         return None;
     }
-    if t.contains(char::is_whitespace) {
-        return Some(t);
+    let words: Vec<&str> = t.split_whitespace().collect();
+    if let [word] = words[..] {
+        let bare = !word.contains(['.', ':', '/', '\\']);
+        return (bare && !word.eq_ignore_ascii_case("localhost")).then_some(t);
     }
-    let bare = !t.contains(['.', ':', '/', '\\']);
-    (bare && !t.eq_ignore_ascii_case("localhost")).then_some(t)
+    let addressy = |w: &str| {
+        let b = w.as_bytes();
+        w.contains(['/', '\\', ':']) || (b.len() >= 2 && b[0].is_ascii_alphabetic() && matches!(b[1], b':' | b';'))
+    };
+    (!words.iter().any(|w| addressy(w))).then_some(t)
 }
 
-/// Ctrl+Enter in the address bar (Internet Explorer's): one bare word becomes "www.<word>.com";
-/// anything else stays as typed.
+/// Ctrl+Enter in the address bar (Internet Explorer's): one word of a host name's characters
+/// (letters, international ones too, as `to_open` lets them through; digits; a hyphen, not at either
+/// end) becomes "www.<word>.com"; anything else stays as typed (the review of 2026-12-08, B3).
 pub fn with_www(typed: &str) -> String {
     let t = typed.trim();
-    let bare = !t.is_empty() && !t.contains(['.', ':', '/', '\\', '?']) && !t.contains(char::is_whitespace);
-    if bare { format!("www.{t}.com") } else { typed.to_string() }
+    let host = !t.is_empty() && t.chars().all(|c| c.is_alphanumeric() || c == '-') && !t.starts_with('-') && !t.ends_with('-');
+    if host { format!("www.{t}.com") } else { typed.to_string() }
 }
 
 /// What a typed address asks for, read as Internet Explorer read it: a path on a drive or a
@@ -230,7 +251,7 @@ pub fn to_open(typed: &str) -> Open {
         return Open::Url(format!("file://{}", escape(&share.replace('\\', "/"))));
     }
     if let Some(words) = search_words(t) {
-        return Open::Url(search_address(words));
+        return if words.is_empty() || words.chars().count() > SEARCH_MOST { Open::Nothing } else { Open::Url(search_address(words)) };
     }
     match scheme_of(t).as_deref() {
         None => Open::Url(format!("http://{t}")),
@@ -447,19 +468,41 @@ mod tests {
     #[test]
     fn a_plain_word_is_a_search() {
         let search = |q: &str| Open::Url(SEARCH_ADDRESS.replace("{}", q));
-        let table: [(&str, Open); 24] = [
+        let http = |a: &str| Open::Url(format!("http://{a}"));
+        let table: [(&str, Open); 41] = [
+            // (typed, where it goes)
             ("youtube", search("youtube")),
             (" YouTube ", search("YouTube")),
             ("two words", search("two+words")),
-            ("how to: tie a knot", search("how+to%3A+tie+a+knot")),
+            ("what is node.js", search("what+is+node.js")),
+            ("node.js tutorial for beginners", search("node.js+tutorial+for+beginners")),
             ("? weather", search("weather")),
             ("?weather today", search("weather+today")),
             ("go weather", search("weather")),
+            ("GO weather", search("weather")),
+            ("? www.example.com/a b", search("www.example.com%2Fa+b")),
             ("c++", search("c%2B%2B")),
             ("café", search("caf%C3%A9")),
             ("日本", search("%E6%97%A5%E6%9C%AC")),
             ("a&b=c#d", search("a%26b%3Dc%23d")),
-            ("?", search("")),
+            // The prefixes alone: nothing happens (no empty search).
+            ("?", Open::Nothing),
+            ("  ?  ", Open::Nothing),
+            ("go", Open::Nothing),
+            ("Go ", Open::Nothing),
+            // The review of 2026-12-08, B2: several words with an address or a path in them are an
+            // address, as before searches existed.
+            ("how to: tie a knot", http("how to: tie a knot")),
+            ("www.example.com/a b", http("www.example.com/a b")),
+            ("intranet/Shared Docs/a.htm", http("intranet/Shared Docs/a.htm")),
+            ("localhost:8080/my page", http("localhost:8080/my page")),
+            ("192.168.1.10/x y", http("192.168.1.10/x y")),
+            ("\\\\server\\my share", Open::Url("file://server/my%20share".into())),
+            ("Documents\\my file.htm", http("Documents\\my file.htm")),
+            ("C;\\Users\\x\\My Documents\\x.htm", http("C;\\Users\\x\\My Documents\\x.htm")),
+            ("D: my pages", Open::Refused),
+            ("my D:pages here", http("my D:pages here")),
+            ("example.com/?token=abc def", http("example.com/?token=abc def")),
             ("youtube.com", Open::Url("http://youtube.com".into())),
             ("localhost", Open::Url("http://localhost".into())),
             ("LOCALHOST", Open::Url("http://LOCALHOST".into())),
@@ -477,12 +520,19 @@ mod tests {
             assert_eq!(to_open(typed), want, "{typed:?}");
         }
         assert_eq!(to_open("javascript:alert(1) now"), Open::Refused, "a kind of address stays refused, spaces or not");
-        assert_eq!(to_open("go"), search("go"), "the prefix alone is a word");
-        // Ctrl+Enter: www.<word>.com, only for one bare word.
+        // The length bound: 2,000 characters are sent, one more is not (the box keeps it).
+        let most = "a ".repeat(SEARCH_MOST / 2);
+        assert!(matches!(to_open(&format!("{}b", most.trim_end())), Open::Url(_)));
+        assert_eq!(to_open(&format!("{most}bc")), Open::Nothing);
+        assert_eq!(to_open(&format!("? {}", "é".repeat(SEARCH_MOST + 1))), Open::Nothing, "characters, not bytes");
+        assert!(matches!(to_open(&format!("? {}", "é".repeat(SEARCH_MOST))), Open::Url(_)));
+        // Ctrl+Enter: www.<word>.com, only for one word of a host's characters (B3).
         assert_eq!(with_www("youtube"), "www.youtube.com");
         assert_eq!(with_www(" youtube "), "www.youtube.com");
-        for kept in ["youtube.com", "two words", "", "http://x", "a/b", "?x"] {
-            assert_eq!(with_www(kept), kept);
+        assert_eq!(with_www("my-site2"), "www.my-site2.com");
+        assert_eq!(with_www("bücher"), "www.bücher.com", "an international name, as to_open lets it through");
+        for kept in ["youtube.com", "two words", "", "http://x", "a/b", "?x", "c++", "a&b", "-x", "x-", "a_b", "x!", "%41"] {
+            assert_eq!(with_www(kept), kept, "{kept}");
         }
         assert_eq!(to_open(&with_www("youtube")), Open::Url("http://www.youtube.com".into()));
     }

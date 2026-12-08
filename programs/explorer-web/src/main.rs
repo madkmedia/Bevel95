@@ -82,6 +82,12 @@ struct Browser {
     opened_by_page: bool,
     /// The address whose failure was last said (`error::said_already`), until a page loads.
     failed_at: Option<String>,
+    /// The latest navigation the engine started: its id, its address (the last of its redirects)
+    /// and whether the person started it (the review of 2026-12-08, B1).
+    navigation: Option<(u64, String, bool)>,
+    /// The person asked for a page since the last failure was said (Enter, Go, Refresh, Back,
+    /// Forward, a link opened from the menu): a failure then may be said again (B4).
+    asked: bool,
 }
 
 /// The web engine's environment: one for all of the program's windows.
@@ -236,12 +242,61 @@ impl Browser {
     }
 
     fn go(&mut self, to: Open) {
+        if matches!(to, Open::Url(_)) {
+            self.asked = true;
+        }
         match to {
             Open::Home => self.go_home(),
             Open::Url(url) => {
                 webview::navigate(&self.page, &url);
             }
             Open::Refused => self.form.with_nav(|n| n.refused(Refused::Address)),
+            // "?" or "go" alone, or a search too long to send: nothing happens; the box keeps it.
+            Open::Nothing => {}
+        }
+    }
+
+    /// A navigation ended without success (`status`: the engine's WebErrorStatus): the look's own
+    /// Internet Explorer says so ONLY when the main frame really shows no page for the address tried
+    /// (`error::after_failed_end`; the review of 2026-12-08, B1 and B4): a download, a 204, Stop, a
+    /// navigation replaced by a newer one leave the old page, and nothing is shown. Bevel95's own
+    /// words and numbers only in the log.
+    fn ended_without_page(&mut self, id: u64, status: i32, shown: Option<&str>) {
+        let latest = self.navigation.as_ref().filter(|n| n.0 == id);
+        let tried = latest.map(|n| n.1.clone());
+        let what = error::after_failed_end(error::FailedEnd {
+            page: error::shown_as_page(self.form.era),
+            status,
+            latest: latest.is_some(),
+            tried: tried.as_deref(),
+            shown,
+            said_for: self.failed_at.as_deref(),
+            asked: self.asked,
+        });
+        let yes = |b: bool| if b { "yes" } else { "no" };
+        log(&format!(
+            "explorer-web: a navigation ended without success (WebErrorStatus {status}; the latest one: {}; started by the person: {}; the page now shown is the address tried: {}): {}",
+            yes(latest.is_some()),
+            latest.map_or("not seen", |n| yes(n.2)),
+            yes(tried.is_some() && tried.as_deref() == shown),
+            what.words()
+        ));
+        let (Some(tried), Some(failure)) = (tried, what.failure()) else { return };
+        if what.is_new() {
+            self.failed_at = Some(tried.clone());
+            self.asked = false;
+        }
+        match what {
+            error::Shown::Page(_) | error::Shown::PageAgain(_) => {
+                // Written only into the failed address's own empty document (`page_script`'s guard).
+                webview::execute_script(&self.page, &error::page_script(&error::page(failure), &tried));
+                // The written page is a new document: the classic scroll bars again.
+                if self.form.classic {
+                    webview::execute_script(&self.page, &scroll::page_script(self.theme));
+                }
+            }
+            error::Shown::Box(_) => later(Later::CannotOpen(self.hwnd, error::message(failure, &tried))),
+            error::Shown::Nothing => {}
         }
     }
 
@@ -277,7 +332,10 @@ impl Browser {
                     });
                     self.form.with_nav(|n| n.refused(what));
                 }
-                Event::Starting(uri) => self.form.with_nav(|n| n.starting(&uri)),
+                Event::Starting { uri, id, by_person } => {
+                    self.form.with_nav(|n| n.starting(&uri));
+                    self.navigation = Some((id, uri, by_person));
+                }
                 Event::Scroll(text) => {
                     if self.form.classic
                         && let Some(s) = PageScroll::parse(&text)
@@ -301,35 +359,17 @@ impl Browser {
                         self.form.with_nav(|n| n.title_changed(&t));
                     }
                 }
-                Event::Completed(failed) => {
+                Event::Completed { id, failed } => {
                     let (b, f) = webview::history(&self.page);
                     let title = webview::title(&self.page);
                     // A page shown from text keeps the engine's first address (about:blank), for
                     // which it reports no change: the address is read again here.
                     let source = webview::source(&self.page);
-                    // A page that could not be reached: the look's own Internet Explorer says so
-                    // (the engine's modern error page is off). Bevel95's own words in the log.
-                    let tried = source.clone().unwrap_or_default();
-                    let failure = failed.and_then(|s| error::failure_of(s).map(|f| (s, f)));
                     if failed.is_none() {
                         self.failed_at = None;
                     }
-                    if let Some((status, failure)) = failure
-                        && error::said_already(self.failed_at.as_deref(), &tried, failure)
-                    {
-                        log(&format!("explorer-web: the engine's own retry of a page that could not be reached ended (WebErrorStatus {status}); nothing more said"));
-                    } else if let Some((status, failure)) = failure {
-                        self.failed_at = Some(tried.clone());
-                        log(&format!("explorer-web: a page could not be reached (WebErrorStatus {status})"));
-                        if error::shown_as_page(self.form.era) {
-                            webview::execute_script(&self.page, &error::page_script(&error::page(failure)));
-                            // The written page is a new document: the classic scroll bars again.
-                            if self.form.classic {
-                                webview::execute_script(&self.page, &scroll::page_script(self.theme));
-                            }
-                        } else {
-                            later(Later::CannotOpen(self.hwnd, error::message(failure, &tried)));
-                        }
+                    if let Some(status) = failed {
+                        self.ended_without_page(id, status, source.as_deref());
                     }
                     self.form.with_nav(|n| {
                         if let Some(s) = source
@@ -466,14 +506,23 @@ impl Hosted for Browser {
 /// A toolbar button was let go on.
 fn tool(t: Tool) {
     kit::update::<Browser>(|b| match t {
-        Tool::Back => webview::back(&b.page),
-        Tool::Forward => webview::forward(&b.page),
+        Tool::Back => {
+            b.asked = true;
+            webview::back(&b.page)
+        }
+        Tool::Forward => {
+            b.asked = true;
+            webview::forward(&b.page)
+        }
         Tool::Stop => {
             webview::stop(&b.page);
             b.form.with_nav(|n| n.stopped());
         }
         Tool::Refresh if b.form.nav().at_home() => b.go_home(),
-        Tool::Refresh => webview::reload(&b.page),
+        Tool::Refresh => {
+            b.asked = true;
+            webview::reload(&b.page)
+        }
         Tool::Home => b.go_home(),
         _ => {}
     });
@@ -645,7 +694,7 @@ fn open_window(first: Option<NewWindowRequest>) -> bool {
     let kind = Kind::ResizableProgram { small: Some(form.icon().clone()), big: None };
     let scale = look.scale;
     let opened_by_page = first.is_some();
-    let host = Browser { form, page: page.clone(), scale, theme: look.theme, hwnd: null_mut(), first, opened_by_page, failed_at: None };
+    let host = Browser { form, page: page.clone(), scale, theme: look.theme, hwnd: null_mut(), first, opened_by_page, failed_at: None, navigation: None, asked: false };
     let place = move |w: i32, h: i32| match r.place {
         Some((x, y)) if only && on_a_screen(x, y) => (x, y),
         _ => cascade(w, h),

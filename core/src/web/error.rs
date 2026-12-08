@@ -47,12 +47,84 @@ pub fn failure_of(status: i32) -> Option<Failure> {
     })
 }
 
-/// Whether a failure need not be said again: the engine retries a page it could not reach by
-/// itself (after about 1 and 5 seconds, tried live 2026-12-08), and each retry ends as "connection
-/// aborted" (`Broken`) at the same address. Such an end right after a failure said for that address
-/// (`last`, until a page loads) is not said again; any other failure is (Refresh says it again).
-pub fn said_already(last: Option<&str>, address: &str, failure: Failure) -> bool {
-    failure == Failure::Broken && last == Some(address)
+/// A navigation that ended without success, as the window knows it (the review of 2026-12-08, B1
+/// and B4).
+#[derive(Clone, Copy, Debug)]
+pub struct FailedEnd<'a> {
+    /// The look shows a failure as a page (2000, XP, 7), else as a message box (95, 98).
+    pub page: bool,
+    /// The engine's WebErrorStatus.
+    pub status: i32,
+    /// The navigation that ended is the latest one the engine started (not one a newer navigation,
+    /// Stop or a download replaced).
+    pub latest: bool,
+    /// The address it went to (the last of its redirects), when its start was seen.
+    pub tried: Option<&'a str>,
+    /// The address the page view reports now.
+    pub shown: Option<&'a str>,
+    /// The address whose failure was last said (until a page loads).
+    pub said_for: Option<&'a str>,
+    /// The person asked for a page since then (Enter, Go, Refresh, Back, Forward, Open).
+    pub asked: bool,
+}
+
+/// What a failed end shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    /// Nothing: the old page is still there (a download, an answer with no content, Stop, a
+    /// navigation replaced by a newer one), or no failure to show.
+    Nothing,
+    /// 2000's page, said (logged) as a new failure.
+    Page(Failure),
+    /// 2000's page written again over the engine's empty document after its own retry, not said
+    /// again.
+    PageAgain(Failure),
+    /// 98's message box.
+    Box(Failure),
+}
+
+impl Shown {
+    pub fn failure(self) -> Option<Failure> {
+        match self {
+            Shown::Nothing => None,
+            Shown::Page(f) | Shown::PageAgain(f) | Shown::Box(f) => Some(f),
+        }
+    }
+    /// A failure said anew (it is remembered, and the person's asking starts over).
+    pub fn is_new(self) -> bool {
+        matches!(self, Shown::Page(_) | Shown::Box(_))
+    }
+    /// For the log.
+    pub fn words(self) -> &'static str {
+        match self {
+            Shown::Nothing => "nothing shown",
+            Shown::Page(_) => "the error page (written)",
+            Shown::PageAgain(_) => "the engine's own retry failed again: the page written again, nothing more said",
+            Shown::Box(_) => "the message box",
+        }
+    }
+}
+
+/// The rule (the review of 2026-12-08, B1 and B4): something is shown ONLY when the main frame really
+/// shows no page for the address tried: the failure is one to show (`failure_of`), the navigation is
+/// the latest one, and the page view's address is the address it tried (the engine's empty document
+/// for the failure). A download, an answer with no content, Stop or a newer navigation leave the old
+/// page and its address: nothing. The same address failing again by itself (the engine's own
+/// retries: no new asking by the person) is not said again: 98's box shows at most once, 2000's page
+/// is written again silently so the retry's empty document never stays.
+pub fn after_failed_end(end: FailedEnd) -> Shown {
+    let Some(failure) = failure_of(end.status) else { return Shown::Nothing };
+    let Some(tried) = end.tried else { return Shown::Nothing };
+    if !end.latest || end.shown != Some(tried) {
+        return Shown::Nothing;
+    }
+    let again = end.said_for == Some(tried) && !end.asked;
+    match (end.page, again) {
+        (true, false) => Shown::Page(failure),
+        (true, true) => Shown::PageAgain(failure),
+        (false, false) => Shown::Box(failure),
+        (false, true) => Shown::Nothing,
+    }
 }
 
 /// How `era`'s browser shows a failure: 98's (and 95's) a message box, 2000's a page.
@@ -75,16 +147,35 @@ pub fn message(failure: Failure, address: &str) -> String {
         Failure::Broken => "The connection with the server was reset",
         Failure::Certificate => "The certificate authority is invalid or incorrect",
     };
-    format!("Internet Explorer cannot open the Internet site {address}.\n\n{reason}")
+    format!("Internet Explorer cannot open the Internet site {}.\n\n{reason}", shortened(address))
+}
+
+/// The longest address 98's box shows whole (characters); a longer one shows its start and its end
+/// with "..." between (the review of 2026-12-08, B8: a very long address made a box wider than the
+/// screen).
+pub const BOX_ADDRESS_MOST: usize = 100;
+
+/// `address` as the box shows it: whole up to `BOX_ADDRESS_MOST` characters, else its first 60 and
+/// last 37 with "..." between.
+pub fn shortened(address: &str) -> String {
+    let chars: Vec<char> = address.chars().collect();
+    if chars.len() <= BOX_ADDRESS_MOST {
+        return address.to_string();
+    }
+    let head: String = chars[..60].iter().collect();
+    let tail: String = chars[chars.len() - 37..].iter().collect();
+    format!("{head}...{tail}")
 }
 
 /// 2000's page for `failure` (its title becomes the window's: "Cannot find server - Microsoft
-/// Internet Explorer", as captured).
+/// Internet Explorer", as captured). A certificate refused says so plainly instead (the review of
+/// 2026-12-08, B5; PROVISIONAL words, IE 5's own page for it was not captured), still with no way to
+/// go on to the site.
 pub fn page(failure: Failure) -> String {
-    let (title, last) = match failure {
-        Failure::Certificate => ("Cannot find server", "The security certificate was not accepted"),
-        _ => ("Cannot find server", "Cannot find server or DNS Error"),
-    };
+    if failure == Failure::Certificate {
+        return certificate_page();
+    }
+    let (title, last) = ("Cannot find server", "Cannot find server or DNS Error");
     // IE 5's own page: Verdana 13pt over 8pt, a table 400 pixels wide, a grey rule. The page
     // picture beside the heading is drawn here (a white page with a blue "i"), PROVISIONAL until it
     // is cut from the Reference PC.
@@ -119,10 +210,49 @@ pub fn page(failure: Failure) -> String {
     )
 }
 
-/// The script that puts `html` in the place of the empty page the engine shows for a failure (the
-/// page's address stays the one tried; no new step in the history).
-pub fn page_script(html: &str) -> String {
-    format!("document.open();document.write({});document.close();", js_string(html))
+/// The style IE 5's error pages share.
+const PAGE_STYLE: &str = concat!(
+    "body{margin:15px 13px;background:#fff;color:#000}",
+    "td,p,li{font:8pt/11pt Verdana,Tahoma,sans-serif;color:#000}",
+    "h1{font:13pt/15pt Verdana,Tahoma,sans-serif;color:#000;margin:0}",
+    "h2{font:8pt/11pt Verdana,Tahoma,sans-serif;color:#000;margin:0}",
+    "a:link,a:visited{font:8pt/11pt Verdana,Tahoma,sans-serif;color:#f00}",
+    "hr{border:0;border-top:2px solid #c0c0c0;margin:14px 0}",
+    ".pic{width:23px;height:31px;border:1px solid #000;background:#fff;text-align:center;",
+    "font:bold 16px/31px 'Times New Roman',serif;color:#00f}"
+);
+
+/// 2000's page for a site whose security certificate was refused (B5; PROVISIONAL words): it says
+/// that the certificate was not accepted and the page was not opened; no link goes on to the site.
+pub fn certificate_page() -> String {
+    format!(
+        concat!(
+            "<html><head><title>Certificate not accepted</title><style>{style}</style></head><body>",
+            "<table width=\"400\" cellpadding=\"3\" cellspacing=\"5\">",
+            "<tr><td valign=\"top\" align=\"left\" width=\"25\"><div class=\"pic\">i</div></td>",
+            "<td valign=\"middle\" align=\"left\" width=\"360\"><h1>The site's security certificate was not accepted</h1></td></tr>",
+            "<tr><td colspan=\"2\">The page was not opened. The Web site's security certificate is not valid for this site, ",
+            "has expired, or was not issued by a company you have chosen to trust.</td></tr>",
+            "<tr><td colspan=\"2\"><hr><p>Please try the following:</p><ul>",
+            "<li>If you typed the page address in the Address bar, make sure that it is spelled correctly.<br><br></li>",
+            "<li>Click the <a href=\"javascript:history.back(1)\">Back</a> button to try another link.</li>",
+            "</ul><h2>The security certificate was not accepted<br>Internet Explorer</h2></td></tr></table></body></html>"
+        ),
+        style = PAGE_STYLE
+    )
+}
+
+/// The script that puts `html` in the place of the empty page the engine shows for the failure of
+/// `address` (the page's address stays the one tried; no new step in the history). Guarded (the
+/// review of 2026-12-08, B1): it writes only into a document that is the failed address's own or
+/// the engine's empty error document (`chrome-error:` or `about:blank`), never into a page the person
+/// is on, should a newer page have come in between.
+pub fn page_script(html: &str, address: &str) -> String {
+    format!(
+        "(function(){{var h=location.href;if(h==={}||location.protocol==='chrome-error:'||h==='about:blank'){{document.open();document.write({});document.close();}}}})();",
+        js_string(address),
+        js_string(html)
+    )
 }
 
 /// `text` as a JavaScript string literal (double quotes), every character outside plain ASCII and
@@ -159,13 +289,69 @@ mod tests {
         }
     }
 
+    /// The review of 2026-12-08, B1 and B4: shown only when the page view really shows no page for
+    /// the address tried; the engine's own retries never pile up boxes, and never leave 2000's page
+    /// blank.
     #[test]
-    fn the_engines_own_retries_are_not_said_again() {
+    fn a_failure_shows_only_when_no_page_is_there() {
         let a = "http://example.invalid/";
-        assert!(said_already(Some(a), a, Failure::Broken));
-        assert!(!said_already(Some(a), a, Failure::NameNotResolved), "Refresh says it again");
-        assert!(!said_already(Some("http://other.invalid/"), a, Failure::Broken));
-        assert!(!said_already(None, a, Failure::Broken), "a first failure is said");
+        let old = "https://example.com/form";
+        let end = |page: bool, status: i32, latest: bool, tried: Option<&'static str>, shown: Option<&'static str>, said_for: Option<&'static str>, asked: bool| {
+            after_failed_end(FailedEnd { page, status, latest, tried, shown, said_for, asked })
+        };
+        for page in [false, true] {
+            let first = if page { Shown::Page(Failure::NameNotResolved) } else { Shown::Box(Failure::NameNotResolved) };
+            // A name not found: the engine's empty document at the address tried.
+            assert_eq!(end(page, 13, true, Some(a), Some(a), None, true), first);
+            // A download (any status) or an answer with no content: the old page is still in view.
+            for status in [0, 9, 10, 13, 14] {
+                assert_eq!(end(page, status, true, Some("https://example.com/file.zip"), Some(old), None, true), Shown::Nothing, "{status}");
+            }
+            // A navigation replaced by a newer one, or one whose start was not seen.
+            assert_eq!(end(page, 13, false, Some(a), Some(a), None, true), Shown::Nothing);
+            assert_eq!(end(page, 13, true, None, Some(a), None, true), Shown::Nothing);
+            // Stop, a cancel, a sign-in: no failure to show even at the address.
+            for status in [0, 14, 16, 17, 18] {
+                assert_eq!(end(page, status, true, Some(a), Some(a), None, true), Shown::Nothing, "{status}");
+            }
+            // The same address failing again by itself (whatever the status).
+            for status in [9, 13, 7] {
+                let again = end(page, status, true, Some(a), Some(a), Some(a), false);
+                if page {
+                    assert!(again.failure().is_some(), "2000: written again");
+                    assert!(matches!(again, Shown::PageAgain(_)) && !again.is_new());
+                } else {
+                    assert_eq!(again, Shown::Nothing, "98: no second box");
+                }
+            }
+            // The person asked again (Refresh, Enter): said again.
+            assert!(end(page, 13, true, Some(a), Some(a), Some(a), true).is_new());
+            // Another address: said.
+            assert!(end(page, 13, true, Some(a), Some(a), Some("http://other.invalid/"), false).is_new());
+        }
+    }
+
+    #[test]
+    fn a_long_address_is_shortened_in_the_box() {
+        let short = "http://example.invalid/";
+        assert_eq!(shortened(short), short);
+        let exact = format!("http://{}", "a".repeat(BOX_ADDRESS_MOST - 7));
+        assert_eq!(shortened(&exact), exact);
+        let long = format!("http://example.invalid/{}end", "x".repeat(500));
+        let s = shortened(&long);
+        assert_eq!(s.chars().count(), 100);
+        assert!(s.starts_with("http://example.invalid/") && s.contains("...") && s.ends_with("xxend"));
+        assert!(message(Failure::TimedOut, &long).contains(&s));
+    }
+
+    #[test]
+    fn a_refused_certificate_says_so() {
+        let p = page(Failure::Certificate);
+        assert!(p.contains("<title>Certificate not accepted</title>"));
+        assert!(p.contains("security certificate was not accepted") && p.contains("The page was not opened"));
+        assert!(!p.contains("Cannot find server"), "not the name error's words");
+        assert!(!p.contains("http") && !p.contains("reload"), "no way to go on to the site");
+        assert!(page(Failure::NameNotResolved).contains("Cannot find server"));
     }
 
     #[test]
@@ -188,8 +374,11 @@ mod tests {
         assert_eq!(js_string("a\"b\\c"), "\"a\\u0022b\\u005cc\"");
         assert_eq!(js_string("</script>"), "\"\\u003c/script\\u003e\"");
         assert_eq!(js_string("é\n"), "\"\\u00e9\\u000a\"");
-        let s = page_script(&page(Failure::Broken));
-        assert!(s.starts_with("document.open();document.write(\"") && s.ends_with("\");document.close();"));
+        let s = page_script(&page(Failure::Broken), "http://example.invalid/");
+        // Written only into the failed address's own document or the engine's empty error document.
+        assert!(s.starts_with("(function(){var h=location.href;if(h===\"http://example.invalid/\"||location.protocol==='chrome-error:'||h==='about:blank'){document.open();document.write(\""));
+        assert!(s.ends_with("\");document.close();}})();"));
         assert!(!s.contains('<') && !s.contains('\n'));
+        assert!(page_script("x", "a\"b").contains("h===\"a\\u0022b\""), "the address as a safe string too");
     }
 }

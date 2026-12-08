@@ -151,11 +151,15 @@ mod slot {
     pub const SET4_PUT_PASSWORD_AUTOSAVE: usize = 26;
     pub const SET4_PUT_GENERAL_AUTOFILL: usize = 28;
     pub const SET8_PUT_REPUTATION_CHECKING: usize = 36;
-    // ICoreWebView2NavigationStartingEventArgs
+    // ICoreWebView2NavigationStartingEventArgs: get_Uri, get_IsUserInitiated, get_IsRedirected,
+    // get_RequestHeaders, get_Cancel, put_Cancel, get_NavigationId
     pub const NAV_ARGS_GET_URI: usize = 3;
+    pub const NAV_ARGS_GET_IS_USER_INITIATED: usize = 4;
+    pub const NAV_ARGS_GET_NAVIGATION_ID: usize = 9;
     // ICoreWebView2NavigationCompletedEventArgs: get_IsSuccess, get_WebErrorStatus, get_NavigationId
     pub const DONE_ARGS_GET_IS_SUCCESS: usize = 3;
     pub const DONE_ARGS_GET_WEB_ERROR_STATUS: usize = 4;
+    pub const DONE_ARGS_GET_NAVIGATION_ID: usize = 5;
     // ICoreWebView2NewWindowRequestedEventArgs
     pub const NEW_ARGS_GET_URI: usize = 3;
     pub const NEW_ARGS_PUT_NEW_WINDOW: usize = 4;
@@ -318,6 +322,18 @@ fn get_bool(object: Unknown, slot: usize) -> bool {
     // SAFETY: a live interface whose method `slot` is a BOOL getter.
     let hr = unsafe { method::<unsafe extern "system" fn(Unknown, *mut i32) -> HRESULT>(object, slot)(object, &mut b) };
     hr >= 0 && b != 0
+}
+
+/// A UINT64 property (a navigation's id): method `slot` of `object`, `get_X(UINT64*)`; 0 when it
+/// cannot be read.
+fn get_u64(object: Unknown, slot: usize) -> u64 {
+    if object.is_null() {
+        return 0;
+    }
+    let mut v = 0u64;
+    // SAFETY: a live interface whose method `slot` is a UINT64 getter.
+    let hr = unsafe { method::<unsafe extern "system" fn(Unknown, *mut u64) -> HRESULT>(object, slot)(object, &mut v) };
+    if hr >= 0 { v } else { 0 }
 }
 
 /// A finished navigation's failure: None when it worked (`IsSuccess`), else its
@@ -718,13 +734,16 @@ pub enum Event {
     /// The page view is there (the window then shows its first page).
     Ready,
     Failed(String),
-    Starting(String),
+    /// A navigation (or a redirect of one: the same id) starts: its address, its id, and whether the
+    /// person started it (a gesture, or the program's own Navigate/Reload/Back) rather than a script
+    /// or the engine itself.
+    Starting { uri: String, id: u64, by_person: bool },
     ContentLoading,
     SourceChanged,
     HistoryChanged,
     TitleChanged,
-    /// A navigation ended: None when it worked, else the engine's `WebErrorStatus`.
-    Completed(Option<i32>),
+    /// A navigation ended: its id, and None when it worked, else the engine's `WebErrorStatus`.
+    Completed { id: u64, failed: Option<i32> },
     StatusText,
     /// The person asked for a new window: a Bevel95 window takes it.
     NewWindow(NewWindowRequest),
@@ -841,11 +860,25 @@ fn subscribe_all(page: &Shared, webview: Unknown, webview12: Unknown) {
             S_OK
         }
     };
-    subscribe(webview, slot::WV_ADD_NAVIGATION_STARTING, IID_NAVIGATION_STARTING, note(|args| Event::Starting(get_string(args, slot::NAV_ARGS_GET_URI).unwrap_or_default())));
+    subscribe(
+        webview,
+        slot::WV_ADD_NAVIGATION_STARTING,
+        IID_NAVIGATION_STARTING,
+        note(|args| Event::Starting {
+            uri: get_string(args, slot::NAV_ARGS_GET_URI).unwrap_or_default(),
+            id: get_u64(args, slot::NAV_ARGS_GET_NAVIGATION_ID),
+            by_person: get_bool(args, slot::NAV_ARGS_GET_IS_USER_INITIATED),
+        }),
+    );
     subscribe(webview, slot::WV_ADD_CONTENT_LOADING, IID_CONTENT_LOADING, note(|_| Event::ContentLoading));
     subscribe(webview, slot::WV_ADD_SOURCE_CHANGED, IID_SOURCE_CHANGED, note(|_| Event::SourceChanged));
     subscribe(webview, slot::WV_ADD_HISTORY_CHANGED, IID_HISTORY_CHANGED, note(|_| Event::HistoryChanged));
-    subscribe(webview, slot::WV_ADD_NAVIGATION_COMPLETED, IID_NAVIGATION_COMPLETED, note(|args| Event::Completed(failure_status(args))));
+    subscribe(
+        webview,
+        slot::WV_ADD_NAVIGATION_COMPLETED,
+        IID_NAVIGATION_COMPLETED,
+        note(|args| Event::Completed { id: get_u64(args, slot::DONE_ARGS_GET_NAVIGATION_ID), failed: failure_status(args) }),
+    );
     subscribe(webview, slot::WV_ADD_TITLE_CHANGED, IID_TITLE_CHANGED, note(|_| Event::TitleChanged));
     subscribe(webview, slot::WV_ADD_WINDOW_CLOSE_REQUESTED, IID_WINDOW_CLOSE_REQUESTED, note(|_| Event::CloseRequested));
     subscribe(webview, slot::WV_ADD_PROCESS_FAILED, IID_PROCESS_FAILED, note(|_| Event::Failed("the web engine stopped".into())));
