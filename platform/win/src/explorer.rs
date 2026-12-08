@@ -238,36 +238,75 @@ pub fn any_visible() -> bool {
 }
 
 /// Frees the Windows taskbar's strip (auto-hide) and hides its windows. Safe to repeat:
-/// the original setting is recorded only once, before the first change.
-pub fn hide() {
+/// the original setting is recorded only once, before the first change. True when auto-hide was
+/// switched on by this call (Explorer then works the work area out after it returns: the bar's
+/// look at its strip waits, `bar_place::Watch::settle`).
+pub fn hide() -> bool {
     // After a panic the screen has been given back and the bar is ending: it stays given back.
     if bevel_winkit::panic::happened() {
-        return;
+        return false;
     }
     let Some(_held) = hold(RECORD_LOCK, RECORD_WAIT) else {
         log("hide: the restore of the Windows taskbar did not finish within a second; not hidden this time");
-        return;
+        return false;
     };
     // Again, now that a restore cannot run beside this (a panic hook's restore went first).
     if bevel_winkit::panic::happened() {
-        return;
+        return false;
     }
     let tray = main_tray();
     if tray.is_null() {
         log("hide: the Windows taskbar window was not found (is Explorer running?)");
-        return;
+        return false;
     }
     let places = places();
     if !places.known {
         // Never: the bar runs only once its data folder is known. Nothing is hidden then.
-        return;
+        return false;
     }
+    SWITCHED_ON.with(|s| s.set(false));
     hide_with(&Windows, &places);
     for h in trays() {
         // SAFETY: hiding another process's window; harmless if it has gone away. Posted, so a
         // hung Explorer cannot hang us.
         unsafe { ShowWindowAsync(h, SW_HIDE) };
     }
+    SWITCHED_ON.with(|s| s.replace(false))
+}
+
+thread_local! {
+    /// `hide_with` switched auto-hide on (ABM_SETSTATE) in this call: `hide`'s answer.
+    static SWITCHED_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether Explorer's own taskbar window `tray` answers now: not counted as hung by Windows, and a
+/// WM_NULL answered within 200 ms. Asked before the bar's look at its strip makes a correction
+/// (the review of 2026-12-08, finding 4: each correction's calls wait up to 2 s each for a slow
+/// Explorer); a taskbar that does not answer is looked at again later instead.
+pub fn answers(tray: HWND) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsHungAppWindow, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_NULL};
+    if tray.is_null() {
+        return false;
+    }
+    let mut result = 0usize;
+    // SAFETY: plain calls on another process's window (a stale handle fails harmlessly); WM_NULL
+    // carries nothing.
+    unsafe { IsHungAppWindow(tray) == 0 && SendMessageTimeoutW(tray, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, 200, &mut result) != 0 }
+}
+
+/// Windows' taskbar's auto-hide setting as Explorer gives it (ABM_GETSTATE), only when that is safe
+/// and certain: Bevel95's stand-in is the first "Shell_TrayWnd" (so the question goes through its
+/// time-limited `tray::forward`, never straight to Explorer without a limit) and passes it on to
+/// Explorer's own window, and the answer arrived in time (a message not taken reads 0, which would
+/// look like "off"). None otherwise: the rectangle decides (`bar_place::windows_reserves`).
+pub fn autohide_now() -> Option<bool> {
+    let tray = explorer_tray();
+    if tray.is_null() || !stand_in_first() || main_tray() != tray {
+        return None;
+    }
+    let before = crate::tray::not_taken();
+    let s = state(tray);
+    (crate::tray::not_taken() == before).then_some(s & ABS_AUTOHIDE != 0)
 }
 
 /// `hide`'s record and setting, through the seam `taskbar`: the original is recorded first when
@@ -338,6 +377,7 @@ fn hide_with(taskbar: &dyn Taskbar, places: &Places) -> bool {
     };
     if recorded && taskbar.state() & ABS_AUTOHIDE == 0 {
         taskbar.set_state(ABS_AUTOHIDE);
+        SWITCHED_ON.with(|s| s.set(true));
     }
     recorded
 }
@@ -654,15 +694,18 @@ mod tests {
         let own = &places[..1];
         fs::write(&own[0].path, "0\n").unwrap();
         let taskbar = Fake::new(ABS_AUTOHIDE);
+        SWITCHED_ON.with(|s| s.set(false));
         assert!(hide_with(&taskbar, run), "auto-hide may be on: the original is recorded");
         assert_eq!(fs::read_to_string(&own[0].path).unwrap(), "0\n", "the person's own setting, not today's");
         assert!(taskbar.told.borrow().is_empty(), "auto-hide is on already");
+        assert!(!SWITCHED_ON.with(|s| s.get()), "nothing switched: the bar's look need not wait");
         // Without a record the state now is recorded first, then auto-hide switched on.
         fs::remove_file(&own[0].path).unwrap();
         let fresh = Fake::new(0);
         assert!(hide_with(&fresh, run));
         assert_eq!(fs::read_to_string(&own[0].path).unwrap(), "0\n");
         assert_eq!(fresh.state(), ABS_AUTOHIDE);
+        assert!(SWITCHED_ON.with(|s| s.replace(false)), "switched on: the bar's look waits for Explorer to settle");
         fs::remove_dir_all(dir).unwrap();
     }
 

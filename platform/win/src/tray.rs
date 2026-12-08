@@ -665,6 +665,16 @@ pub fn mouse_up(key: Key, button: Button, at: POINT) {
     }
 }
 
+/// Messages `forward` could not pass on in time (its answer then reads 0, which for some questions
+/// is also a real answer): a caller compares the count before and after its question
+/// (`explorer::autohide_now`).
+static NOT_TAKEN: AtomicUsize = AtomicUsize::new(0);
+
+/// How many messages `forward` could not pass on in time so far in this run.
+pub fn not_taken() -> usize {
+    NOT_TAKEN.load(Ordering::SeqCst)
+}
+
 /// Passes a message on to Windows' taskbar window and returns its answer.
 fn forward(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let windows = explorer::main_tray();
@@ -681,6 +691,7 @@ fn forward(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         }
         let mut result = 0usize;
         if SendMessageTimeoutW(windows, msg, wparam, lparam, SMTO_ABORTIFHUNG, FORWARD_TIMEOUT_MS, &mut result) == 0 {
+            NOT_TAKEN.fetch_add(1, Ordering::SeqCst);
             log(&format!("notification area: Windows' taskbar did not take message {msg:#x} in time"));
         }
         result as LRESULT

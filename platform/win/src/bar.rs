@@ -1496,14 +1496,14 @@ fn show_ours(bar: HWND) {
     // Bevel95's own notification icon leaves Windows' taskbar first: once the stand-in below
     // is up, it would be taken for an icon of Bevel95's own notification area.
     own_icon::hide(bar);
-    explorer::hide();
+    hide_windows_taskbar();
     appbar::register(bar, WM_APPBAR.id());
     with_app(|app| {
         app.ours = true;
         app.fullscreen = Fullscreen::default();
     });
     keys::set_active(true);
-    reposition(bar);
+    reposition_anew(bar);
     refresh(bar);
     // SAFETY: our own window.
     unsafe { ShowWindow(bar, SW_SHOWNA) };
@@ -3034,6 +3034,24 @@ fn toggle(bar: HWND) {
     }
 }
 
+/// Hides Windows' own taskbar (`explorer::hide`); when that switched its auto-hide on, the look at
+/// the bar's strip waits for Explorer to settle (`bar_place::Watch::settle`, the review of
+/// 2026-12-08, finding 2).
+fn hide_windows_taskbar() {
+    if explorer::hide() {
+        with_app(|app| app.place_watch.settle());
+    }
+}
+
+/// `reposition` in a new situation (Explorer's restart, a display change, a change of look, style
+/// or size, switching back from Windows' taskbar): the look at the bar's strip gets its tries in a
+/// row back (`bar_place::Watch::fresh`; the review of 2026-12-08, finding 1). A plain tick and
+/// ABN_POSCHANGED (which the look's own corrections cause) use `reposition`, which does not.
+fn reposition_anew(bar: HWND) {
+    with_app(|app| app.place_watch.fresh());
+    reposition(bar);
+}
+
 /// Fits the bar to the main screen at the current scale (also after the screen or the
 /// Windows display scale changes). It reserves its strip of the screen like the real taskbar,
 /// except when it hides itself (Auto hide): then it reserves nothing and sits mostly below
@@ -3511,12 +3529,12 @@ fn tick(bar: HWND) {
         if n <= 3 || n % 100 == 0 {
             log(&format!("the Windows taskbar reappeared; hiding it again (time {n})"));
         }
-        explorer::hide();
+        hide_windows_taskbar();
     }
     // Screen size or Windows display scale changed?
     let (now_monitor, now_dpi) = primary_monitor();
     if !same_rect(&now_monitor, &monitor) || now_dpi != dpi {
-        reposition(bar);
+        reposition_anew(bar);
     }
     // A fullscreen app (a video, a game) on our screen: step behind it, like the real taskbar.
     let (changed, fullscreen, options) =
@@ -3546,16 +3564,20 @@ fn tick(bar: HWND) {
 /// One look at the main screen's work area against the bar's window (2026-12-08: maximized
 /// windows ended above the bar, a few pixels after changes of look on one PC, about a whole bar on
 /// another). The rule, its pace and its bounds are `bevel_core::bar_place`'s; here only the facts
-/// are read (nothing is sent to any window) and its answer carried out: the bar's strip given back
-/// and reserved afresh, after asking Windows' own taskbar to hide itself again when it still
-/// reserves its strip (`explorer::hide`, whose record rules decide whether auto-hide may be
-/// switched on). Called by the tick, which runs only while the bar is Bevel95's and the session is
-/// not ending.
+/// are read and its answer carried out: the bar's strip given back and reserved afresh, after
+/// asking Windows' own taskbar to hide itself again when it still reserves its strip
+/// (`explorer::hide`, whose record rules decide whether auto-hide may be switched on; at most once
+/// a run). Called by the tick, which runs only while the bar is Bevel95's and the session is not
+/// ending.
+///
+/// The look itself sends nothing to any window. Only before a correction is Explorer's taskbar
+/// asked whether it answers (IsHungAppWindow, then WM_NULL with a 200 ms limit: `explorer::answers`)
+/// and, for a gap with its window along the bottom, for its auto-hide setting (ABM_GETSTATE through
+/// the stand-in's 2 s limit: `explorer::autohide_now`). A taskbar that does not answer gets no
+/// correction this round and uses no try (the review of 2026-12-08, finding 4).
 fn check_place(bar: HWND, fullscreen: bool, options: TaskbarOptions) {
-    use bevel_core::bar_place::{Action, Facts};
-    use bevel_core::start_failure::Edges;
+    use bevel_core::bar_place::{Action, needs_state};
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible};
-    let edges = |r: RECT| Edges { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
     let mut window = RECT::default();
     let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     // SAFETY: plain queries with valid out-pointers; our own window and the main screen.
@@ -3573,17 +3595,28 @@ fn check_place(bar: HWND, fullscreen: bool, options: TaskbarOptions) {
         .then(|| {
             let mut r = RECT::default();
             // SAFETY: a plain query of another process's window (nothing is sent to it).
-            (unsafe { GetWindowRect(tray, &mut r) } != 0).then(|| edges(r))
+            (unsafe { GetWindowRect(tray, &mut r) } != 0).then_some(r)
         })
         .flatten();
-    let facts = Facts {
+    let dpi = with_app(|app| app.dpi).unwrap_or(96);
+    let mut facts = place_facts(PlaceReadings {
         reserving: visible && !options.auto_hide,
         fullscreen,
-        monitor: edges(info.rcMonitor),
-        work: edges(info.rcWork),
-        bar: edges(window),
+        monitor: info.rcMonitor,
+        work: info.rcWork,
+        bar: window,
         windows_taskbar,
-    };
+        explorer: !tray.is_null(),
+        dpi,
+    });
+    // Only before a correction: does Explorer answer, and (where it decides) is auto-hide on?
+    if with_app(|app| app.place_watch.would_correct(&facts)).unwrap_or(false) {
+        let answers = explorer::answers(tray);
+        facts.answers = Some(answers);
+        if answers && needs_state(&facts) {
+            facts.windows_autohide = explorer::autohide_now();
+        }
+    }
     let Some(step) = with_app(|app| app.place_watch.step(&facts)) else {
         return;
     };
@@ -3593,14 +3626,46 @@ fn check_place(bar: HWND, fullscreen: bool, options: TaskbarOptions) {
     match step.action {
         Action::Reassert | Action::Rehide => {
             if step.action == Action::Rehide {
-                explorer::hide();
+                hide_windows_taskbar();
             }
-            // Given back and asked for afresh: Windows works the work area out anew.
+            // Given back and asked for afresh: Windows works the work area out anew (`reposition`
+            // registers again: the bar reserves, so its own Auto hide is off).
             appbar::remove(bar);
-            appbar::register(bar, WM_APPBAR.id());
             reposition(bar);
         }
-        Action::Nothing | Action::Agree | Action::GiveUp => {}
+        Action::Nothing | Action::Agree | Action::Wait | Action::Leave | Action::GiveUp => {}
+    }
+}
+
+/// What `check_place` read of Windows, before it becomes the rule's facts.
+#[derive(Clone, Copy, Default)]
+struct PlaceReadings {
+    reserving: bool,
+    fullscreen: bool,
+    monitor: RECT,
+    work: RECT,
+    bar: RECT,
+    windows_taskbar: Option<RECT>,
+    explorer: bool,
+    dpi: u32,
+}
+
+/// `check_place`'s readings as the rule's facts (`bevel_core::bar_place::Facts`); Explorer's answer
+/// and its auto-hide setting are not asked yet.
+fn place_facts(s: PlaceReadings) -> bevel_core::bar_place::Facts {
+    use bevel_core::start_failure::Edges;
+    let edges = |r: RECT| Edges { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+    bevel_core::bar_place::Facts {
+        reserving: s.reserving,
+        fullscreen: s.fullscreen,
+        monitor: edges(s.monitor),
+        work: edges(s.work),
+        bar: edges(s.bar),
+        windows_taskbar: s.windows_taskbar.map(edges),
+        explorer: s.explorer,
+        dpi: s.dpi,
+        answers: None,
+        windows_autohide: None,
     }
 }
 
@@ -4288,7 +4353,7 @@ fn set_scaling(bar: HWND, way: bevel_core::scale::Way) {
 /// After a change of the size or of its way of drawing: the bar, its desktop and every program
 /// of Bevel95's take it.
 fn size_changed(bar: HWND) {
-    reposition(bar);
+    reposition_anew(bar);
     refresh(bar);
     // Bevel95's other programs take the new size too: they read settings.txt again.
     kit::tell_programs_look_changed();
@@ -4380,7 +4445,7 @@ fn set_era(bar: HWND, era: Era, style: theme::BarStyle) {
     log(&format!("look: {}", theme::look_title(era, style)));
     // The desktop takes the new look's color.
     sync_desktop();
-    reposition(bar);
+    reposition_anew(bar);
     refresh(bar);
     // Bevel95's other programs take the new look too: they read settings.txt again.
     kit::tell_programs_look_changed();
@@ -5297,7 +5362,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             });
             reposition(bar);
         }
-        WM_DISPLAYCHANGE | WM_DPICHANGED if ours() => reposition(bar),
+        WM_DISPLAYCHANGE | WM_DPICHANGED if ours() => reposition_anew(bar),
         // The screen went off or on, the session was locked or unlocked: the tick rests meanwhile.
         windows_sys::Win32::UI::WindowsAndMessaging::WM_POWERBROADCAST | windows_sys::Win32::UI::WindowsAndMessaging::WM_WTSSESSION_CHANGE
             if idle::heard(bar, msg, wparam, lparam) =>
@@ -5343,7 +5408,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                 with_app(|app| app.ending = false);
                 if ours() {
                     log("the session goes on: hiding the Windows taskbar again");
-                    explorer::hide();
+                    hide_windows_taskbar();
                 }
             }
             return 0;
@@ -5392,9 +5457,9 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             // Explorer's new one: ours goes in front again and asks once more.
             if ours() {
                 log("Explorer restarted: hiding its taskbar and reserving our space again");
-                explorer::hide();
+                hide_windows_taskbar();
                 appbar::register(bar, WM_APPBAR.id());
-                reposition(bar);
+                reposition_anew(bar);
                 tray::keep_first();
                 tray::broadcast_taskbar_created();
                 tray::ask_again_soon();
@@ -5419,6 +5484,38 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `check_place`'s readings become the rule's facts unchanged, Explorer's answer and setting
+    /// not yet asked; and only a look that would correct asks them (the review of 2026-12-08).
+    #[test]
+    fn the_place_readings_become_the_rules_facts() {
+        use bevel_core::bar_place::{Action, Watch};
+        let rect = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let readings = PlaceReadings {
+            reserving: true,
+            fullscreen: false,
+            monitor: rect(0, 0, 2560, 1440),
+            work: rect(0, 0, 2560, 1380),
+            bar: rect(0, 1384, 2560, 1440),
+            windows_taskbar: Some(rect(0, 1438, 2560, 1510)),
+            explorer: true,
+            dpi: 144,
+        };
+        let f = place_facts(readings);
+        assert_eq!((f.monitor.bottom, f.work.bottom, f.bar.top, f.bar.bottom), (1440, 1380, 1384, 1440));
+        assert_eq!(f.windows_taskbar.map(|t| (t.top, t.bottom)), Some((1438, 1510)));
+        assert_eq!((f.explorer, f.dpi, f.answers, f.windows_autohide), (true, 144, None, None));
+        let w = Watch::default();
+        assert!(w.would_correct(&f), "a 4 px gap would be corrected: Explorer is asked first");
+        assert!(bevel_core::bar_place::needs_state(&f), "its window lies along the bottom");
+        assert_eq!(bevel_core::bar_place::decide(&f, 0, 0), Action::Reassert, "a 2 px edge at 150% is auto-hidden");
+        // Explorer gone (restarting): nothing asked, nothing corrected.
+        let gone = place_facts(PlaceReadings { explorer: false, windows_taskbar: None, ..readings });
+        assert!(!w.would_correct(&gone));
+        // Agreeing: nothing asked.
+        let agree = place_facts(PlaceReadings { work: rect(0, 0, 2560, 1384), ..readings });
+        assert!(!w.would_correct(&agree));
+    }
 
     /// The bar's registered messages and the `WM_APP + n` each replaced: the agreed list, kept here
     /// in the open (live tests and `tools\dev\postbar.ps1` post them by these names). A name or an
