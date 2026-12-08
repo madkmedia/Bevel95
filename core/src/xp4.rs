@@ -84,9 +84,23 @@ const ICON_SIZES: [i32; 4] = [16, 24, 32, 48];
 /// one, else the next larger shrunk by area, above the largest the largest enlarged smoothly.
 pub fn menu_icon(k: u8, n: i32) -> Icon {
     let row = &ICONS[usize::from(k).min(ICONS.len() - 1)];
-    let i = ICON_SIZES.iter().position(|&s| s >= n).unwrap_or(ICON_SIZES.len() - 1);
-    let native = rgba(&row[i], ICON_SIZES[i]);
-    resample(&native, n, n)
+    let natives: Vec<(i32, &[u8])> = ICON_SIZES.iter().zip(row).map(|(&s, p)| (s, &**p)).collect();
+    from_natives(&natives, n)
+}
+
+/// Which of a picture's native sizes the kit's rule takes for the final size `n` (`sizes` smallest
+/// first): the native `n` itself, else the next larger, above the largest the largest.
+pub fn native_for(sizes: &[i32], n: i32) -> usize {
+    sizes.iter().position(|&s| s >= n).unwrap_or(sizes.len().saturating_sub(1))
+}
+
+/// A picture XP has in several native sizes (`natives`: square straight RGBA bytes with their sizes,
+/// smallest first) at `n` square by the kit's rule (`native_for`): a native size untouched, else the
+/// next larger shrunk by area, above the largest the largest enlarged smoothly.
+pub fn from_natives(natives: &[(i32, &[u8])], n: i32) -> Icon {
+    let sizes: Vec<i32> = natives.iter().map(|&(s, _)| s).collect();
+    let (s, bytes) = natives[native_for(&sizes, n)];
+    resample(&rgba(bytes, s), n, n)
 }
 
 /// Log Off or Turn Off under the pointer (`ICONS` row `k`, 10 or 11) at `n` square: the native
@@ -550,6 +564,31 @@ mod tests {
             assert_eq!(menu_icon(k, 72).pixels, resample(&native(3), 72, 72).pixels, "{k}");
             assert!(native(3).pixels.iter().any(|p| p >> 24 == 0) && native(3).pixels.iter().any(|p| p >> 24 == 255), "{k}: its own alpha");
         }
+    }
+
+    /// The choosing rule alone: the native size itself, else the next larger, above the largest the
+    /// largest; and what `from_natives` makes of each (a flat colour per size tells which was taken).
+    #[test]
+    fn the_choosing_rule() {
+        let sizes = [16, 24, 32, 48];
+        for (n, want) in [(16, 0), (20, 1), (24, 1), (30, 2), (32, 2), (36, 3), (40, 3), (48, 3), (60, 3), (72, 3), (96, 3), (1, 0)] {
+            assert_eq!(native_for(&sizes, n), want, "{n}");
+        }
+        assert_eq!(native_for(&[32, 48], 30), 0);
+        assert_eq!(native_for(&[32, 48], 36), 1);
+        assert_eq!(native_for(&[32, 48], 72), 1);
+        let flat = |s: i32, c: [u8; 4]| (0..s * s).flat_map(|_| c).collect::<Vec<u8>>();
+        let (a, b) = (flat(32, [200, 0, 0, 255]), flat(48, [0, 0, 200, 255]));
+        let natives: [(i32, &[u8]); 2] = [(32, &a), (48, &b)];
+        for (n, color) in [(30, 0xFFC8_0000u32), (32, 0xFFC8_0000), (36, 0xFF00_00C8), (48, 0xFF00_00C8), (72, 0xFF00_00C8)] {
+            let p = from_natives(&natives, n);
+            assert_eq!((p.width, p.height), (n, n));
+            assert!(p.pixels.iter().all(|&q| q == color), "{n}");
+        }
+        // A native size is laid untouched: every pixel of the 48 as it is.
+        let ramp: Vec<u8> = (0..48 * 48).flat_map(|i| [(i % 251) as u8, (i % 7) as u8, 9, (i % 256) as u8]).collect();
+        let natives: [(i32, &[u8]); 2] = [(32, &a), (48, &ramp)];
+        assert_eq!(from_natives(&natives, 48).pixels, rgba(&ramp, 48).pixels);
     }
 
     /// Brief 123: Log Off and Turn Off under the pointer. The theme's normal pictures are XP's icons

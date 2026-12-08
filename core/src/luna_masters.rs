@@ -6,7 +6,9 @@
 //! times the size (`lay_masters`), as the bar's `xp4` kit does. Every 1x pixel the parts do not
 //! explain (letters, icons, lines drawn over them) stays as the EXACT way enlarged it. The caption's
 //! top corners follow the master's smooth arc (`corner_insets`: the window's shape at the real
-//! size). At size 1 and with `xp_drawn = exact` nothing of this runs: XP's own pixels.
+//! size). At size 1 and with `xp_drawn = exact` nothing of this runs: XP's own pixels. A part XP
+//! itself has larger (the toolbar's Search picture, `native`) is laid the same way from XP's own
+//! larger picture at the final size instead of a master.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -75,7 +77,11 @@ thread_local! {
     /// Where the framebuffer being painted lies in the window (1x), and what of it may show.
     static PLACE: Cell<((i32, i32), Option<Rect>)> = const { Cell::new(((0, 0), None)) };
     static SHRUNK: RefCell<HashMap<(Part, i32, i32, i32), Icon>> = RefCell::new(HashMap::new());
+    static NATIVE: RefCell<HashMap<(Part, i32, i32), Placed>> = RefCell::new(HashMap::new());
 }
+
+/// A picture and where it sits against its 1x box (1x pixels).
+type Placed = (Icon, (i32, i32));
 
 /// Runs `f` (a window's 1x painting), noting the parts with masters it lays when `on` (above size 1,
 /// upscaled), in order.
@@ -140,7 +146,7 @@ fn note(
     r: Rect,
     icon: bool,
 ) {
-    if !noting() || master(part, state).is_none() {
+    if !noting() || (master(part, state).is_none() && !has_native(part, state)) {
         return;
     }
     let ((ox, oy), clip) = PLACE.with(Cell::get);
@@ -472,6 +478,34 @@ pub fn master(part: Part, state: i32) -> Option<Icon> {
     Some(crate::luna::icon_of(bytes, w))
 }
 
+/// A part drawn above size 1 from XP's OWN larger pictures of the same drawing rather than from a
+/// 4x master (the Start menu icons' rule, `xp4::from_natives`): only the toolbar's Search picture
+/// so far (`xp_bar::tool_native`). The picture at `n` square and where it sits against the 1x box
+/// (1x pixels), made once and kept.
+fn native(part: Part, state: i32, n: i32) -> Option<Placed> {
+    if !matches!(part, Part::Folder(crate::folder::xp_bar::Part::Tools)) {
+        return None;
+    }
+    let key = (part, state, n);
+    if let Some(p) = NATIVE.with(|s| s.borrow().get(&key).cloned()) {
+        return Some(p);
+    }
+    let p = crate::folder::xp_bar::tool_native(state, n)?;
+    NATIVE.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.len() > 64 {
+            s.clear();
+        }
+        s.insert(key, p.clone());
+    });
+    Some(p)
+}
+
+/// Whether `part` in `state` is drawn from XP's own larger pictures above size 1 (`native`).
+fn has_native(part: Part, state: i32) -> bool {
+    native(part, state, 48).is_some()
+}
+
 /// The 1x width of a part's picture (the masters are 4 times it).
 pub fn one_x_width(part: Part) -> i32 {
     use crate::folder::xp_bar::Part as F;
@@ -588,7 +622,14 @@ pub fn lay_masters(big: &mut Framebuffer, full: &Framebuffer, ops: &[Op], scale:
         }
         let sh = op.pic.height / op.states.max(1);
         let (mw, mh) = (scale.at(op.pic.width), scale.at(sh));
-        let Some(m) = shrunk(op.part, op.state, mw, mh) else { continue };
+        let from_native = if mw == mh { native(op.part, op.state, mw) } else { None };
+        let (m, nudge) = match from_native {
+            Some(found) => found,
+            None => match shrunk(op.part, op.state, mw, mh) {
+                Some(m) => (m, (0, 0)),
+                None => continue,
+            },
+        };
         // The part at 1x over what was under it.
         let mut one = op.under.clone();
         if let Some(k) = op.dropped {
@@ -614,6 +655,28 @@ pub fn lay_masters(big: &mut Framebuffer, full: &Framebuffer, ops: &[Op], scale:
                     block(big, x, y, Some(u | 0xFF00_0000));
                 }
             }
+        }
+        if nudge != (0, 0) {
+            // XP's own larger picture, its drawing placed as the 1x one (`native`): laid over what
+            // is there now (the box's 1x background, and below or beside it the window), where the
+            // part may show.
+            let moved = Rect::new(op.rect.x + nudge.0, op.rect.y + nudge.1, op.rect.w, op.rect.h);
+            let r = scale.rect(moved);
+            let c = scale.rect(meet(meet(moved, op.clip), whole));
+            let mut patch = Framebuffer::new(r.w, r.h, 0);
+            patch.blit_part(big, r, 0, 0);
+            crate::xp::paint_part(&mut patch, &m, 1, 0, (0, 0, 0, 0), Rect::new(0, 0, r.w, r.h), false);
+            for y in c.y.max(0)..c.bottom().min(big.height) {
+                for x in c.x.max(0)..c.right().min(big.width) {
+                    big.set(x, y, patch.get(x - r.x, y - r.y));
+                }
+            }
+            for y in area.y..area.bottom() {
+                for x in area.x..area.right() {
+                    known[(y * fw + x) as usize] = Some(one.get(x - op.rect.x, y - op.rect.y));
+                }
+            }
+            continue;
         }
         // The master at the size, by the theme rule with the margins times the size.
         let r = scale.rect(op.rect);

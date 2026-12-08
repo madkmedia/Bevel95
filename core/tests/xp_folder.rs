@@ -477,7 +477,6 @@ fn folders_at(mode: ViewMode, size: i32) -> Framebuffer {
 fn masters_at(quarters: i32) -> Framebuffer {
     luna::set_upscaled(true);
     luna::use_folder_masters();
-    let scale = bevel_core::scale::Scale::from_quarters(quarters);
     let (regular, bold) = fonts();
     let f = Fonts { regular: &regular, bold: &bold };
     let folder = bevel_core::folder::art::small_in(Era::Win2000, true, bevel_core::folder::art::Small::Folder);
@@ -492,16 +491,24 @@ fn masters_at(quarters: i32) -> Framebuffer {
     let tabs = vec![tab(1, "My Computer", "My Computer"), tab(2, "Test Folder", "E:\\Test Folder")];
     form.set_tabs(Place::OverFiles, Row { tabs, front: 1, close_at: CloseAt::Tab, close_look: 0, xp: false });
     form.layout(&f);
+    upscaled(&mut form, &f, quarters).0
+}
+
+/// `form` (laid out) framed and drawn at `quarters` as the window host draws it in the upscaled way,
+/// the window's shape cut; also the rows XP's frame adds above the classic picture.
+fn upscaled(form: &mut FolderWindow, f: &Fonts, quarters: i32) -> (Framebuffer, i32) {
+    let regular = f.regular;
+    let scale = bevel_core::scale::Scale::from_quarters(quarters);
     let (cw, chh) = form.size_now();
     let whole = if quarters % 4 == 0 { quarters / 4 } else { 1 };
     let mut classic = Framebuffer::new(cw, chh, 0);
-    let ((((), recs), notes), form_ops) = luna::parts(true, || luna::with_icons(whole, || luna::record(|| form.paint(&mut classic, &WINXP, &f))));
+    let ((((), recs), notes), form_ops) = luna::parts(true, || luna::with_icons(whole, || luna::record(|| form.paint(&mut classic, &WINXP, f))));
     let rec = luna::window_frame(recs, (cw, chh)).expect("the frame was recorded");
     let taller = rec.taller();
     let mut out = Framebuffer::new(cw, chh + taller, 0);
     out.blit(&classic, 0, taller);
     let mut ops: Vec<luna::Op> = form_ops.into_iter().map(|op| op.moved(0, taller)).collect();
-    ops.extend(luna::paint(&mut out, &rec, None, &regular));
+    ops.extend(luna::paint(&mut out, &rec, None, regular));
     let mut big = scale.enlarge(&out);
     luna::lay_masters(&mut big, &out, &ops, scale);
     if whole > 1 {
@@ -512,7 +519,32 @@ fn masters_at(quarters: i32) -> Framebuffer {
             big.set(x, y as i32, 0);
         }
     }
-    big
+    (big, taller)
+}
+
+/// The Standard Buttons band of a 560-wide XP folder window at `quarters`, drawn as the window host
+/// draws it in the upscaled way (`upscaled`), cut out with a row above and below: Back and Forward
+/// as `change` leaves them (grayed without a history), Up, Search, Folders and Views.
+fn toolbar_at(quarters: i32, change: impl FnOnce(&mut FolderWindow)) -> Framebuffer {
+    luna::set_upscaled(true);
+    luna::use_folder_masters();
+    let (regular, bold) = fonts();
+    let f = Fonts { regular: &regular, bold: &bold };
+    let folder = bevel_core::folder::art::small_in(Era::Win2000, true, bevel_core::folder::art::Small::Folder);
+    let mut form = FolderWindow::new(Era::Win2000, "Test Folder", folder.clone(), true, (560, 240 - luna::TALLER));
+    form.set_xp(true);
+    form.layout(&f);
+    form.show_place("Test Folder", folder.clone(), true, "E:\\Test Folder", folder);
+    form.set_nav(Nav { up: true, ..Nav::default() });
+    change(&mut form);
+    form.layout(&f);
+    let band = form.chrome().tool_band;
+    let (big, taller) = upscaled(&mut form, &f, quarters);
+    let scale = bevel_core::scale::Scale::from_quarters(quarters);
+    let (y0, y1) = (scale.at(band.y + taller - 1), scale.at(band.bottom() + taller + 1));
+    let mut out = Framebuffer::new(scale.at(band.right()), y1 - y0, 0);
+    out.blit_part(&big, Rect::new(0, y0, out.width, out.height), 0, 0);
+    out
 }
 
 /// The masters' way changes nothing at size 1: the picture is the 1x painting itself, its corners
@@ -528,12 +560,26 @@ fn masters_leave_size_1_alone() {
 }
 
 #[test]
-#[ignore = "writes tests/golden/winxp-folder-masters-*.png (only these); run it on request"]
+#[ignore = "writes tests/golden/winxp-folder-masters-*.png and winxp-folder-toolbar-*.png (only these); run it on request"]
 fn write_xp_masters_goldens() {
-    for (name, image) in goldens().into_iter().filter(|(n, _)| n.starts_with("winxp-folder-masters")) {
+    for (name, image) in goldens().into_iter().filter(|(n, _)| n.starts_with("winxp-folder-masters") || n.starts_with("winxp-folder-toolbar")) {
         write_png(&golden_path(name), &image);
         println!("wrote {}", golden_path(name).display());
     }
+}
+
+/// Pictures for the owner (not golden pictures: written into `private`): the Standard Buttons band
+/// at size 2 upscaled as the build draws it, plain and with Search under the pointer
+/// (`BEVEL95_PICTURE_PREFIX` begins the files' names, default `new`: `new-200.png`,
+/// `new-search-hot-200.png`).
+#[test]
+#[ignore = "writes the owner's pictures into private/"]
+fn write_owners_toolbar_pictures() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("private").join("probes").join("xp-toolbar-20261208");
+    std::fs::create_dir_all(&dir).unwrap();
+    let prefix = std::env::var("BEVEL95_PICTURE_PREFIX").unwrap_or_else(|_| "new".into());
+    write_png(&dir.join(format!("{prefix}-200.png")), &toolbar_at(8, |_| {}));
+    write_png(&dir.join(format!("{prefix}-search-hot-200.png")), &toolbar_at(8, |w| w.bar.hot_tool = Some((Tool::Search, false))));
 }
 
 /// Under XP's style a folder window's folders are XP's own (shell32 4), never the 2000 look's: the
@@ -678,6 +724,18 @@ fn goldens() -> Vec<(&'static str, Framebuffer)> {
         ("winxp-folder-masters-150", masters_at(6)),
         ("winxp-folder-masters-200", masters_at(8)),
         ("winxp-folder-masters-300", masters_at(12)),
+        // The Standard Buttons at size 2 upscaled: Search from XP's own larger picture (plain, under
+        // the pointer, pushed in), the other pictures enlarged; Back and Forward grayed and lit.
+        ("winxp-folder-toolbar-200", toolbar_at(8, |_| {})),
+        ("winxp-folder-toolbar-search-hot-200", toolbar_at(8, |w| w.bar.hot_tool = Some((Tool::Search, false)))),
+        ("winxp-folder-toolbar-search-checked-200", toolbar_at(8, |w| w.bar.checked = vec![Tool::Search])),
+        (
+            "winxp-folder-toolbar-back-hot-200",
+            toolbar_at(8, |w| {
+                w.set_nav(Nav { back: true, forward: true, up: true, ..Nav::default() });
+                w.bar.hot_tool = Some((Tool::Back, false));
+            }),
+        ),
     ]
 }
 

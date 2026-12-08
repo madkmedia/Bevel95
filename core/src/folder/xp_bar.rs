@@ -14,6 +14,9 @@
 //!   Toolbar.Button, ToolbarButtonsSplit and ToolbarButtonsSplitDropdown. A grayed picture is the
 //!   picture's luminance at 55 % of its alpha (fitted on the owner's XP's grayed Back and Forward:
 //!   comctl32 makes it, no bitmap of its own; PROVISIONAL), its name etched (white, then ACA899).
+//!   Above size 1 in the upscaled way Search's picture (all its states) is XP's own larger picture
+//!   of the same drawing (`tool_native`: shell32 23's 32 and 48 by the Start menu icons' rule); the
+//!   other five have none in XP's files and stay enlarged.
 //! - The Address band: "Address" in 7F7C73, the combo box with a 7F9DB9 border and luna's
 //!   ComboButton, the place's picture and text, then Go (shell32 230, 231 under the pointer).
 //!
@@ -232,6 +235,54 @@ fn tool_cell(tool: Tool, hot: bool) -> Option<i32> {
     Some(k + if hot { 6 } else { 0 })
 }
 
+/// The strip of toolbar pictures with its grayed cells after it (`Part::Tools`' 12 cells, then each
+/// of them grayed, `grayed`): 24 states, so that a grayed picture is laid, and noted, as the others.
+fn tools_with_grayed() -> Icon {
+    let all = picture(Part::Tools);
+    let gray = grayed(&all);
+    let mut pixels = all.pixels;
+    pixels.extend(gray.pixels);
+    Icon { width: 24, height: 24 * 24, pixels }
+}
+
+/// Search's picture above size 1 in the upscaled way is drawn from XP's own icon of the same drawing,
+/// shell32 23 (the Start menu's Search, `xp4/icon/search-*`): the toolbar's 24 (shell32 214's cell)
+/// is that magnifier without the icon's soft shadow, sitting one row lower (`private/probes/
+/// xp-toolbar-20261208`: the icon's 32 shrunk to 24 comes as near the cell as XP's own sizes of one
+/// icon come to each other). Off: Search stays the 1x picture enlarged, as the other five.
+pub const SEARCH_FROM_ICON: bool = true;
+/// Where the icon's drawing sits against the toolbar cell's, in 1x pixels (measured: best at one row
+/// down, for the 32 and the 48 alike).
+const SEARCH_NUDGE: (i32, i32) = (0, 1);
+/// The icon's native sizes above the toolbar's 24 (`xp4::from_natives`' rule: every final size
+/// above size 1 is above 24).
+const SEARCH_32: crate::art::Pic = crate::art::pic_exactly::<{ 32 * 32 * 4 }>("xp4/icon/search-32", Look::WinXp);
+const SEARCH_48: crate::art::Pic = crate::art::pic_exactly::<{ 48 * 48 * 4 }>("xp4/icon/search-48", Look::WinXp);
+
+/// The toolbar picture of state `state` of `tools_with_grayed` (0..5 normal, 6..11 lit, 12..23 the
+/// same grayed) at `n` square, drawn from XP's larger pictures of the same drawing, and where it sits
+/// against the 1x box (1x pixels); `None` where XP has no larger picture of it (Back, Forward, Up,
+/// Folders, Views: they stay enlarged). Lit: the native picture changed as XP's 1x lit picture changes
+/// the plain one (`xp4::hot_from`: shell32 215 is 214 recoloured, same outline); grayed: the picture
+/// at its size grayed by `grayed`, as comctl32 grays the picture it is given.
+pub fn tool_native(state: i32, n: i32) -> Option<(Icon, (i32, i32))> {
+    let base = state.rem_euclid(12);
+    if !SEARCH_FROM_ICON || base % 6 != 3 || !(0..24).contains(&state) || n <= 0 {
+        return None;
+    }
+    let sizes = [32, 48];
+    let natives: [&[u8]; 2] = [&SEARCH_32, &SEARCH_48];
+    let i = crate::xp4::native_for(&sizes, n);
+    let native = crate::luna::icon_of(natives[i], sizes[i]);
+    let native = if base >= 6 {
+        crate::xp4::hot_from(&native, &tool_picture(Tool::Search, false)?, &tool_picture(Tool::Search, true)?)
+    } else {
+        native
+    };
+    let at = crate::xp4::resample(&native, n, n);
+    Some((if state >= 12 { grayed(&at) } else { at }, SEARCH_NUDGE))
+}
+
 /// One of the 24-pixel toolbar pictures (`hot`: shell32 215's).
 fn tool_picture(tool: Tool, hot: bool) -> Option<Icon> {
     let k = match tool {
@@ -334,12 +385,14 @@ pub fn paint(fb: &mut Framebuffer, fonts: &Fonts, ch: &Chrome, titles: &[&str], 
         }
         let shift = i32::from(pressed || checked || (open && b.arrow.is_none()));
         let lit = hot || pressed || checked || open;
-        if let Some(p) = tool_picture(b.tool, lit) {
+        if let Some(k) = tool_cell(b.tool, lit) {
             let at = Rect::new(b.main.x + picture_x(b.tool) + shift, b.main.y + PICTURE_Y + shift, 24, 24);
-            match tool_cell(b.tool, lit).filter(|_| !grayed) {
-                // (the same pixels, laid from the strip of pictures so that a master can stand in)
-                Some(k) => lay(fb, Part::Tools, 12, k, (0, 0, 0, 0), at),
-                None => crate::xp::paint_part(fb, &if grayed { self::grayed(&p) } else { p }, 1, 0, (0, 0, 0, 0), at, false),
+            // (the same pixels, laid from the strip of pictures so that a larger picture can stand
+            // in above size 1: `tool_native`; a grayed one from the strip with its grayed cells)
+            if grayed {
+                crate::luna::lay_part(fb, crate::luna::Part::Folder(Part::Tools), &tools_with_grayed(), 24, 12 + k, (0, 0, 0, 0), at);
+            } else {
+                lay(fb, Part::Tools, 12, k, (0, 0, 0, 0), at);
             }
         }
         if b.tool == Tool::Views {
@@ -412,4 +465,61 @@ pub fn paint_address(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, ch: &Ch
     let state = if a.list_open { 2 } else { 0 };
     lay(fb, Part::Combo, 4, state, (3, 3, 3, 3), b);
     lay(fb, Part::ComboGlyph, 4, state, (0, 0, 0, 0), Rect::new(b.x + 2, b.y + 5, 10, 7));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only Search has a larger picture of its own drawing (every state of it: plain, lit, grayed,
+    /// grayed lit); Back, Forward, Up, Folders and Views have none and stay enlarged.
+    #[test]
+    fn only_search_is_drawn_from_xps_larger_pictures() {
+        for state in 0..24 {
+            let found = tool_native(state, 48).is_some();
+            assert_eq!(found, state % 6 == 3, "state {state}");
+        }
+        assert!(tool_native(24, 48).is_none() && tool_native(-3, 48).is_none());
+    }
+
+    /// The kit's rule on Search's natives (shell32 23's 32 and 48): the 48 untouched at size 2, the
+    /// 48 shrunk at 1.5 (36), the 32 shrunk at 1.25 (30), the 48 enlarged at 3 (72); placed one 1x
+    /// row down.
+    #[test]
+    fn search_follows_the_kits_rule() {
+        let n32 = crate::luna::icon_of(SEARCH_32, 32);
+        let n48 = crate::luna::icon_of(SEARCH_48, 48);
+        let at = |n: i32| tool_native(3, n).expect("Search").0;
+        assert_eq!(at(48).pixels, n48.pixels);
+        assert_eq!(at(36).pixels, crate::xp4::resample(&n48, 36, 36).pixels);
+        assert_eq!(at(30).pixels, crate::xp4::resample(&n32, 30, 30).pixels);
+        assert_eq!(at(72).pixels, crate::xp4::resample(&n48, 72, 72).pixels);
+        assert_eq!(tool_native(3, 48).unwrap().1, (0, 1));
+    }
+
+    /// Lit: XP's lit 24 is its plain 24 recoloured (the same outline, darker); the larger picture
+    /// changed the same way keeps its outline and is darker where it is opaque. Grayed: the picture at
+    /// its size grayed as the 1x one is.
+    #[test]
+    fn search_lit_and_grayed_follow_the_1x_pictures() {
+        let (plain, lit) = (tool_picture(Tool::Search, false).unwrap(), tool_picture(Tool::Search, true).unwrap());
+        assert!(plain.pixels.iter().zip(&lit.pixels).all(|(a, b)| a >> 24 == b >> 24), "the 1x lit picture keeps the outline");
+        let sum = |p: u32| (p & 255) + ((p >> 8) & 255) + ((p >> 16) & 255);
+        let n = tool_native(3, 48).unwrap().0;
+        let h = tool_native(9, 48).unwrap().0;
+        assert!(n.pixels.iter().zip(&h.pixels).all(|(a, b)| a >> 24 == b >> 24), "the outline kept");
+        let darker = n.pixels.iter().zip(&h.pixels).filter(|(a, b)| **a >> 24 == 255 && sum(**b) < sum(**a)).count();
+        let lighter = n.pixels.iter().zip(&h.pixels).filter(|(a, b)| **a >> 24 == 255 && sum(**b) > sum(**a)).count();
+        assert!(darker > 500 && lighter < darker / 10, "{darker} darker, {lighter} lighter");
+        assert_eq!(tool_native(15, 48).unwrap().0.pixels, grayed(&n).pixels);
+        assert_eq!(tool_native(21, 48).unwrap().0.pixels, grayed(&h).pixels);
+        // The strip with its grayed cells: the 1x pictures as before.
+        let ext = tools_with_grayed();
+        for k in 0..12usize {
+            let cell = |i: usize| ext.pixels[i * 576..(i + 1) * 576].to_vec();
+            let one = picture(Part::Tools);
+            assert_eq!(cell(k), one.pixels[k * 576..(k + 1) * 576].to_vec());
+            assert_eq!(cell(12 + k), grayed(&Icon { width: 24, height: 24, pixels: cell(k) }).pixels);
+        }
+    }
 }
