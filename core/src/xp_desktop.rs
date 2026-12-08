@@ -444,7 +444,8 @@ fn over_selected(s: u32, a: u32, bg: u32, hl: u32) -> u32 {
 
 /// Icon `i`'s 32x32 picture as XP's desktop shows it selected, over nothing (the picture carried by
 /// a drag of files, `Desktop::drag_picture`): a pixel more than half opaque half picture, half
-/// 316AC5 (`over_selected` without what is under it), the others as they are.
+/// 316AC5 (`over_selected` without what is under it), the others as they are. PROVISIONAL: the
+/// picture tinted as selected is a choice; XP's own dragged picture is not measured.
 pub fn dragged_picture(d: &Desktop, i: usize) -> Option<Icon> {
     let mut icon = picture(d, i, false)?;
     for p in icon.pixels.iter_mut().filter(|p| **p >> 24 > 128) {

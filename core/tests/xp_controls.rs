@@ -226,6 +226,13 @@ fn goldens() -> Vec<(String, Framebuffer)> {
         v.push(("winxp-controls-delete-folder-bin-full".into(), delete(Question::Folder("New Folder".into()), true)));
         v.push(("winxp-controls-delete-for-good".into(), delete(Question::EmptyOne("New Text Document".into()), true)));
     }
+    // XP's message pictures in Hearts' "play again" and Add/Remove Programs' question (pull request
+    // #33): PROVISIONAL, no capture of XP's own (added 2026-12-08 so that they are watched).
+    v.push(("winxp-controls-hearts-play-again".into(), xp(&mut bevel_core::hearts::dialogs::HeartsDialog::play_again(Era::Win2000), None)));
+    {
+        let (regular, _) = fonts();
+        v.push(("winxp-controls-appwiz-remove-question".into(), xp(&mut bevel_core::appwiz::question::RemoveQuestion::new("test", "Test Program", 800, &regular), None)));
+    }
     for page in 0..6 {
         v.push((format!("winxp-controls-settings-{page}"), settings(page)));
     }

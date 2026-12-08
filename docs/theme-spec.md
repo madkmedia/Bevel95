@@ -1190,6 +1190,10 @@ Read off the Reference PCs at 800x600 True Color (`private/reference/refs/vm/<er
     light gray C0C0C0 XP shows as the dialog's face (`art/assets/xp/confirm-delete-for-good.rgba`,
     that gray see-through). Not done: XP's own layout of these windows (its text and buttons sit
     elsewhere); the classic layout above is kept.
+  - PROVISIONAL (no capture of XP's own): under the XP style Hearts' "Do you want to play again?" shows
+    XP's warning picture and Add/Remove Programs' remove question XP's question picture (goldens
+    `winxp-controls-hearts-play-again`, `winxp-controls-appwiz-remove-question`). In the Hearts window
+    Tahoma's line runs past the box's right edge (the box keeps the classic size).
 - Rename box (98 "Test text": label box 90..134 at 116; box 88..138 at 112..128): a 1-pixel black
   frame, white inside; left x = the label box's left - margin + 2, width = the text + 2 x margin
   + 2, margin 4 (MS Sans Serif) or 5 (Tahoma: "Test text" 85..140 around a 44-pixel text); top =
@@ -1567,7 +1571,7 @@ real time). Built in `core::drag`, `winkit::dragdrop`, `winkit::undo`.
 Under XP's style the picture is drawn the 2000 way (see-through) with XP's own pictures, as the
 place it leaves shows them selected (2026-12-07): XP's desktop's (`xp_desktop::dragged_picture`),
 a folder window's (Tiles: the tile's 48-pixel picture). XP's own dragged picture (how see-through,
-several items) is not measured.
+several items) is not measured. PROVISIONAL: the picture tinted as selected (a choice, not measured).
 
 Not measured: the "no" sign's hot spot, tree scrolling at the edges (Bevel95: one row every
 150 ms within 16 pixels of the edge, PROVISIONAL), drives in My Computer as drop places, Undo of a
@@ -2376,7 +2380,8 @@ columns 17..81, rows 64..72.
   stay for 1.65 s after the box shows, then every 250 ms (16 steps, 4 s) each pixel moves about a
   sixth of the way to a gray weighted toward green (`dialogs::toward_gray`: Rec. 709's weights with
   red and blue swapped), a little darker each step; white ends at 239, pure red at 21, 9, 9. The
-  reckoning is a fit, within 7 levels of XP's end.
+  reckoning is a fit (the sum of the two parts rounded down once): white and pure red end exactly as XP's, pure
+  blue within 2 levels (41, 41, 55 for XP's 39, 39, 53).
 - Run: the window 347 x 186 at (3, 380) of `winxp-truecolor-ctl-run`, the same layout as 2000's inside XP's frame;
   XP's picture 32 x 33 at (14, 47) of the window (shell32's 32x32 drawn one row taller, its row 8 twice).
 

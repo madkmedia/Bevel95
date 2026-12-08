@@ -204,13 +204,14 @@ fn fade_step(hwnd: HWND) {
 }
 
 /// One step of XP's fade: each of `p`'s channels keeps 213/256 of itself and takes 43/256 of the
-/// pixel's gray (18, 182 and 54 256ths of red, green and blue), each part rounded down. Fitted to
-/// XP SP3's screen after its 16 steps (2026-12-07, wallpaper and Paint's colors): within 7 levels,
-/// 3 on average; XP's own reckoning is not known.
+/// pixel's gray (18, 182 and 54 256ths of red, green and blue), the sum rounded down once (since
+/// 2026-12-08: each part rounded down on its own ended white at 236, XP at 239). Fitted to XP SP3's
+/// screen after its 16 steps (2026-12-07, wallpaper and Paint's colors): white 239 and pure red 21,
+/// 9, 9 as XP's, pure blue within 2; XP's own reckoning is not known.
 fn toward_gray(p: u32) -> u32 {
     let ch = |s: u32| (p >> s) & 0xFF;
     let g = (18 * ch(16) + 182 * ch(8) + 54 * ch(0)) >> 8;
-    let mix = |s: u32| ((ch(s) * 213) >> 8) + ((g * 43) >> 8);
+    let mix = |s: u32| (ch(s) * 213 + g * 43) >> 8;
     0xFF00_0000 | (mix(16) << 16) | (mix(8) << 8) | mix(0)
 }
 /// The screen's pixels, read through GDI.
@@ -552,9 +553,10 @@ mod tests {
             (0..FADE_STEPS).for_each(|_| p = toward_gray(p));
             [(p >> 16) & 0xFF, (p >> 8) & 0xFF, p & 0xFF]
         };
-        let near = |p: u32, xp: [u32; 3]| end(p).iter().zip(xp).all(|(&a, b)| a.abs_diff(b) <= 7);
-        assert!(near(0xFFFF_FFFF, [239, 239, 239]), "{:?}", end(0xFFFF_FFFF));
-        assert!(near(0xFFFF_0000, [21, 9, 9]), "{:?}", end(0xFFFF_0000));
+        let near = |p: u32, xp: [u32; 3]| end(p).iter().zip(xp).all(|(&a, b)| a.abs_diff(b) <= 2);
+        // White and pure red end exactly as XP's (2026-12-08: white ended at 236 before).
+        assert_eq!(end(0xFFFF_FFFF), [239, 239, 239]);
+        assert_eq!(end(0xFFFF_0000), [21, 9, 9]);
         assert!(near(0xFF00_00FF, [39, 39, 53]), "{:?}", end(0xFF00_00FF));
         assert_eq!(end(0xFF00_0000), [0, 0, 0]);
     }
