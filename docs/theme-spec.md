@@ -2293,9 +2293,11 @@ at 5% (Windows 7's default levels), levels rounded to the nearest frame.
 ## The arrow (2026-12-07)
 
 Over Bevel95's own windows (the bar, its menus and boxes, the desktop, every program's windows
-and menus) the plain arrow is the look's own, drawn as big as Windows draws its pointers
-(`winkit::pointer::arrow`); over other programs it stays Windows'. Nothing of Windows' pointer
-settings is changed.
+and menus) the plain arrow is the look's own (`winkit::pointer::arrow`); over other programs it
+stays Windows'. Nothing of Windows' pointer settings is changed. It is drawn at the look's size
+(Size; a size between whole numbers: the whole number nearest), not Windows' pointer size: the
+owner found it tiny at size 3 on a 100% screen (2026-12-08). The drag pointers, 95's split pointer
+and Paint's own follow the same size; Windows' own pointers keep Windows' size.
 
 | Look | Arrow | Source |
 |---|---|---|

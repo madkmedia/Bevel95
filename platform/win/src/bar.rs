@@ -788,7 +788,7 @@ thread_local! {
 /// read quietly (not `with_app`): asked at each move of the mouse.
 pub fn show_arrow(lparam: LPARAM) -> bool {
     (lparam as u32 & 0xffff) == HTCLIENT
-        && APP.with(|c| c.try_borrow().ok()?.as_ref().map(|app| app.theme)).is_some_and(bevel_winkit::pointer::arrow)
+        && APP.with(|c| c.try_borrow().ok()?.as_ref().map(|app| (app.theme, app.scale))).is_some_and(|(t, s)| bevel_winkit::pointer::arrow(t, s))
 }
 
 /// Runs `f` on the app state, if there is one and it is not already in use further up the

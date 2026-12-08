@@ -47,8 +47,8 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetAncestor, GetClassNameW, GetCursorPos,
-    GetSystemMetrics, HCURSOR, HWND_TOPMOST, ICONINFO, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostQuitMessage,
-    QS_ALLINPUT, RegisterClassW, SM_CXCURSOR, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, TranslateMessage, WM_QUIT,
+    HCURSOR, HWND_TOPMOST, ICONINFO, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostQuitMessage,
+    QS_ALLINPUT, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, TranslateMessage, WM_QUIT,
     SetCursor, SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WNDCLASSW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WindowFromPoint, GA_ROOT,
 };
@@ -696,6 +696,8 @@ struct Source {
     refs: AtomicU32,
     right: bool,
     era: Era,
+    /// How many times the pointers' pixels are drawn (`pointer::factor`).
+    k: i32,
     ghost: Option<Ghost>,
 }
 
@@ -768,7 +770,7 @@ unsafe extern "system" fn source_feedback(this: *mut Source, effect: u32) -> HRE
     } else {
         None
     };
-    let cursor = drag_cursor(s.era, e);
+    let cursor = drag_cursor(s.era, e, s.k);
     if !cursor.is_null() {
         // SAFETY: a cursor made by `drag_cursor`.
         unsafe { SetCursor(cursor) };
@@ -807,7 +809,7 @@ pub fn run(out: Out) -> Option<Effect> {
     // SAFETY: the live data object just made.
     unsafe { mark_own(data) };
     let ghost = picture.and_then(|(pic, dx, dy)| Ghost::new(&pic, dx, dy, scale));
-    let source = Box::into_raw(Box::new(Source { vtbl: &SOURCE_VTBL, refs: AtomicU32::new(1), right, era, ghost }));
+    let source = Box::into_raw(Box::new(Source { vtbl: &SOURCE_VTBL, refs: AtomicU32::new(1), right, era, k: crate::pointer::factor(scale.quarters()), ghost }));
     OWN.with(|o| *o.borrow_mut() = Some(OwnDrag { source: hwnd, paths: paths.clone(), others, right }));
     let mut done = DROPEFFECT_NONE;
     // SAFETY: live objects for the call; both released after it.
@@ -900,23 +902,20 @@ fn data_object(paths: &[String]) -> *mut c_void {
 // The pointers and the dragged picture.
 
 thread_local! {
-    static CURSORS: RefCell<HashMap<(u8, Option<Effect>), HCURSOR>> = RefCell::new(HashMap::new());
+    static CURSORS: RefCell<HashMap<CursorKey, HCURSOR>> = RefCell::new(HashMap::new());
 }
 
-/// How many times the measured pixels are drawn: as big as Windows draws its own pointers.
-fn factor() -> i32 {
-    // SAFETY: a plain query.
-    let size = unsafe { GetSystemMetrics(SM_CXCURSOR) };
-    ((size + 16) / 32).max(1)
-}
+/// A drag pointer kept: the look (its era), what a drop would do, how many times as big.
+type CursorKey = (u8, Option<Effect>, i32);
 
-/// The look's drag pointer (made once per thread and kept for the program's life).
-pub(crate) fn drag_cursor(era: Era, effect: Option<Effect>) -> HCURSOR {
-    if let Some(c) = CURSORS.with(|c| c.borrow().get(&(era as u8, effect)).copied()) {
+/// The look's drag pointer, its pixels drawn `k` times as big (made once per thread and kept for
+/// the program's life).
+pub(crate) fn drag_cursor(era: Era, effect: Option<Effect>, k: i32) -> HCURSOR {
+    if let Some(c) = CURSORS.with(|c| c.borrow().get(&(era as u8, effect, k)).copied()) {
         return c;
     }
-    let c = make_cursor(drag::pointer(era, effect));
-    CURSORS.with(|m| m.borrow_mut().insert((era as u8, effect), c));
+    let c = make_cursor(drag::pointer(era, effect), k);
+    CURSORS.with(|m| m.borrow_mut().insert((era as u8, effect, k), c));
     c
 }
 
@@ -940,8 +939,7 @@ unsafe fn dib(w: i32, h: i32) -> (HBITMAP, *mut u32) {
     (bmp, bits.cast())
 }
 
-fn make_cursor(art: &drag::PointerArt) -> HCURSOR {
-    let k = factor();
+fn make_cursor(art: &drag::PointerArt, k: i32) -> HCURSOR {
     let (w, h) = art.size();
     let side = ((w.max(h) * k + 31) / 32 * 32).max(32);
     // SAFETY: bitmaps made, used for the cursor (which copies them) and deleted.

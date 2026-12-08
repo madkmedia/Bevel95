@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use bevel_core::drag::Effect;
 use bevel_core::kit::{CursorPixel, Pointer, PointerArt, SPLIT95};
+use bevel_core::scale::Scale;
 use bevel_core::theme::{BarStyle, Theme};
 use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_AS_DATAFILE, LOAD_LIBRARY_AS_IMAGE_RESOURCE, LoadLibraryExW};
@@ -37,14 +38,15 @@ pub fn show(pointer: Pointer) -> bool {
     show_at(pointer, 4)
 }
 
-/// Shows `pointer` for a window drawn at `quarters`/4 of 1x (a `Pointer::Square` follows the
-/// window's size; every other pointer is as big as Windows draws its own).
+/// Shows `pointer` for a window drawn at `quarters`/4 of 1x: a pointer of measured pixels (a
+/// square, 95's split pointer, a program's own) follows the window's size (`factor`); Windows' own
+/// are as big as Windows draws them.
 pub fn show_at(pointer: Pointer, quarters: i32) -> bool {
     if pointer == Pointer::Arrow {
         return false;
     }
-    // Only a square depends on the window's size; the others are kept once.
-    let key = (pointer, if matches!(pointer, Pointer::Square(_)) { quarters } else { 0 });
+    // Windows' own pointers do not depend on the window's size: kept once.
+    let key = (pointer, if matches!(pointer, Pointer::Square(_) | Pointer::Split95 | Pointer::Drawn(_)) { quarters } else { 0 });
     let made = MADE.with(|m| m.borrow().get(&key).copied());
     let cursor = made.unwrap_or_else(|| {
         let c = make(pointer, quarters);
@@ -61,14 +63,15 @@ pub fn show_at(pointer: Pointer, quarters: i32) -> bool {
 
 /// Shows the arrow of the look `theme` draws, where Windows would show its own; false: left to
 /// Windows. 95's and 98's (the same pixels) or 2000's: the plain arrow read off the Reference PCs
-/// (`drag::pointer`'s move pointer); XP's taken as 2000's (not measured). Windows 7's is today's
+/// (`drag::pointer`'s move pointer); XP's is 2000's (measured), each drawn at the look's size
+/// (`factor`). Windows 7's is today's
 /// Windows' own; and a person who changed Windows' pointer (its scheme or size, often for
 /// accessibility) keeps theirs.
-pub fn arrow(theme: &Theme) -> bool {
+pub fn arrow(theme: &Theme, scale: Scale) -> bool {
     if theme.bar_style == BarStyle::Seven || !plain_now() {
         return false;
     }
-    let cursor = crate::dragdrop::drag_cursor(theme.era, Some(Effect::Move));
+    let cursor = crate::dragdrop::drag_cursor(theme.era, Some(Effect::Move), factor(scale.quarters()));
     if cursor.is_null() {
         return false;
     }
@@ -122,8 +125,15 @@ fn plain(arrow: &str, base_size: u32) -> bool {
     (file.is_empty() || file.eq_ignore_ascii_case("aero_arrow.cur")) && base_size == 32
 }
 
-/// How many times the measured pixels are drawn: as big as Windows draws its own pointers.
-fn factor() -> i32 {
+/// How many times a look's measured pixels are drawn for a window at `quarters`/4 of 1x: the
+/// look's own size (Size in the bar's menu), the whole number nearest a size between, so the
+/// pointer is as big as the pixels under it (the owner's screen, 2026-12-08: size 3 at 100%).
+pub fn factor(quarters: i32) -> i32 {
+    ((quarters + 2) / 4).max(1)
+}
+
+/// How many times Windows' own pointer pictures are drawn: as big as Windows draws them.
+fn windows_factor() -> i32 {
     // SAFETY: a plain query.
     let size = unsafe { GetSystemMetrics(SM_CXCURSOR) };
     ((size + 16) / 32).max(1)
@@ -141,7 +151,7 @@ fn make(pointer: Pointer, quarters: i32) -> HCURSOR {
             Pointer::HeaderDivider => {
                 let name: Vec<u16> = "comctl32.dll\0".encode_utf16().collect();
                 let module = LoadLibraryExW(name.as_ptr(), null_mut(), LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
-                let size = 32 * factor();
+                let size = 32 * windows_factor();
                 let c = if module.is_null() {
                     null_mut()
                 } else {
@@ -155,9 +165,9 @@ fn make(pointer: Pointer, quarters: i32) -> HCURSOR {
                     c
                 }
             }
-            Pointer::Split95 => from_art(&SPLIT95),
+            Pointer::Split95 => from_art(&SPLIT95, factor(quarters)),
             Pointer::Drawn(art) => {
-                let k = factor();
+                let k = factor(quarters);
                 let (w, h) = art.size();
                 planes(w * k, h * k, (art.hot.0 * k + k / 2, art.hot.1 * k + k / 2), |x, y| art.pixel(x / k, y / k))
             }
@@ -207,9 +217,8 @@ fn planes(w: i32, h: i32, hot: (i32, i32), pixel: impl Fn(i32, i32) -> CursorPix
     unsafe { CreateCursor(null_mut(), hot.0.min(side - 1), hot.1.min(side - 1), side, side, and.as_ptr().cast(), xor.as_ptr().cast()) }
 }
 
-/// A black-and-white pointer from measured pixels, each drawn `factor()` times as big.
-fn from_art(art: &PointerArt) -> HCURSOR {
-    let k = factor();
+/// A black-and-white pointer from measured pixels, each drawn `k` times as big.
+fn from_art(art: &PointerArt, k: i32) -> HCURSOR {
     let (w, h) = art.size();
     // Cursor planes are 32 pixels wide at least here, a multiple of 16 (word-aligned rows).
     let side = ((w.max(h) * k + 31) / 32 * 32).max(32);
@@ -235,7 +244,13 @@ fn from_art(art: &PointerArt) -> HCURSOR {
 
 #[cfg(test)]
 mod tests {
-    use super::plain;
+    use super::{factor, plain};
+
+    /// The pointer's pixels follow the look's size, the whole number nearest a size between.
+    #[test]
+    fn the_pointer_follows_the_looks_size() {
+        assert_eq!([4, 6, 8, 9, 10, 12, 1].map(factor), [1, 2, 2, 2, 3, 3, 1]);
+    }
 
     /// Only Windows' own arrow at its own size gives way to the look's: a person's scheme or a
     /// larger pointer stays.

@@ -621,7 +621,7 @@ unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
         // The open menu's look's arrow, over its parents too.
         WM_SETCURSOR
             if (lparam as u32 & 0xffff) == HTCLIENT
-                && TRACKING.with(|t| t.try_borrow().ok()?.as_ref().map(|t| t.look.theme)).is_some_and(crate::pointer::arrow) =>
+                && TRACKING.with(|t| t.try_borrow().ok()?.as_ref().map(|t| (t.look.theme, t.look.scale))).is_some_and(|(t, s)| crate::pointer::arrow(t, s)) =>
         {
             return 1;
         }

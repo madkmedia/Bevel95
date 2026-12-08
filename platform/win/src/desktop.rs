@@ -2225,7 +2225,7 @@ pub unsafe extern "system" fn desktop_proc(hwnd: HWND, msg: u32, wparam: WPARAM,
         // The look's own arrow (this thread's: the desktop's look).
         WM_SETCURSOR
             if (lparam as u32 & 0xffff) == HTCLIENT
-                && STATE.with(|c| c.try_borrow().ok()?.as_ref().map(|st| st.look.theme)).is_some_and(bevel_winkit::pointer::arrow) =>
+                && STATE.with(|c| c.try_borrow().ok()?.as_ref().map(|st| (st.look.theme, st.look.scale))).is_some_and(|(t, s)| bevel_winkit::pointer::arrow(t, s)) =>
         {
             return 1;
         }

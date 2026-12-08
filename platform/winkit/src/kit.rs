@@ -584,7 +584,7 @@ impl<H: Hosted> Host<H> {
                 };
                 let (x, y) = on_form(p.x, p.y);
                 // Elsewhere the look's own arrow.
-                if (ok && crate::pointer::show_at(form.pointer(x, y), s.quarters())) || crate::pointer::arrow(self.look.theme) {
+                if (ok && crate::pointer::show_at(form.pointer(x, y), s.quarters())) || crate::pointer::arrow(self.look.theme, s) {
                     return (Some(1), Vec::new());
                 }
                 return (None, Vec::new());
