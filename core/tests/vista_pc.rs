@@ -157,6 +157,124 @@ fn cut_vista_art() {
     write_rgba("quick-chevron", &stack(&chevron));
 }
 
+// ---- the Start menu's pictures ----
+
+/// A 32-bit BMP of explorer.exe's resources (bottom-up, its alpha straight) as premultiplied
+/// 0xAARRGGBB pixels.
+fn explorer_bitmap(id: u32) -> Framebuffer {
+    let b = std::fs::read(private().join("probes").join("vista-pc").join("theme").join("explorer").join("BITMAP").join(format!("{id}.bmp"))).unwrap();
+    let word = |i: usize| i32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+    let (off, w, h) = (word(10) as usize, word(18), word(22));
+    assert_eq!(u16::from_le_bytes([b[28], b[29]]), 32);
+    let mut fb = Framebuffer::new(w, h.abs(), 0);
+    for y in 0..h.abs() {
+        let row = if h > 0 { h - 1 - y } else { y } as usize;
+        for x in 0..w {
+            let i = off + (row * w as usize + x as usize) * 4;
+            let a = u32::from(b[i + 3]);
+            // (rounded down: Windows' own AlphaBlend over black, as the captures show)
+            let pm = |c: u8| u32::from(c) * a / 255;
+            fb.set(x, y, (a << 24) | (pm(b[i + 2]) << 16) | (pm(b[i + 1]) << 8) | pm(b[i]));
+        }
+    }
+    fb
+}
+
+/// Black ink's ClearType level (0..=6) for a channel value over white, if it is one.
+fn level_over_white(v: u8) -> Option<u8> {
+    (0..=6u8).find(|&k| bevel_core::cleartype::channel(0, 255, k) == v)
+}
+
+/// The ink box of a black ClearType word over white in `r` of `shot` (the pixels not white), its
+/// levels (3 bytes a pixel) and how many channels matched no level.
+fn word_levels(shot: &Framebuffer, r: Rect) -> (Rect, Vec<u8>, usize) {
+    let ink: Vec<(i32, i32)> = (r.y..r.bottom()).flat_map(|y| (r.x..r.right()).map(move |x| (x, y))).filter(|&(x, y)| rgb(shot.get(x, y)) != 0xFF_FFFF).collect();
+    let (x0, x1) = (ink.iter().map(|p| p.0).min().unwrap(), ink.iter().map(|p| p.0).max().unwrap());
+    let (y0, y1) = (ink.iter().map(|p| p.1).min().unwrap(), ink.iter().map(|p| p.1).max().unwrap());
+    let bbox = Rect::new(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
+    let (mut out, mut missed) = (Vec::new(), 0);
+    for y in bbox.y..bbox.bottom() {
+        for x in bbox.x..bbox.right() {
+            let p = shot.get(x, y);
+            for sh in [16, 8, 0] {
+                match level_over_white(((p >> sh) & 0xFF) as u8) {
+                    Some(k) => out.push(k),
+                    None => {
+                        missed += 1;
+                        out.push(0);
+                    }
+                }
+            }
+        }
+    }
+    (bbox, out, missed)
+}
+
+fn write_bytes(name: &str, bytes: &[u8]) {
+    std::fs::write(art_dir().join(format!("{name}.bin")), bytes).unwrap();
+    println!("wrote {name}.bin ({} bytes)", bytes.len());
+}
+
+/// Writes the Vista Start menu's pictures into art/assets/vista from the Reference PC: the theme's
+/// StartPanel parts as stored (premultiplied), explorer.exe's power and lock buttons (premultiplied
+/// here from their straight alpha), and cuts from `vista-sm-open` where no picture is known (the
+/// user tile over the right column, the search box's magnifier) and the bold words (All Programs,
+/// Back) as ClearType levels read off white. Run on request:
+/// `cargo test -p bevel-core --test vista_pc -- --ignored cut_vista_start_art --nocapture`.
+#[test]
+#[ignore = "writes art/assets/vista from the Vista Reference PC; run on request"]
+fn cut_vista_start_art() {
+    for (name, id) in [
+        ("sm-left-708-pm", 708),
+        ("sm-all-programs-696-pm", 696),
+        ("sm-all-programs-hot-697-pm", 697),
+        ("sm-right-706-pm", 706),
+        ("sm-line-711-pm", 711),
+        ("sm-separator-707-pm", 707),
+        ("sm-hot-567-pm", 567),
+        ("sm-search-box-756-pm", 756),
+        ("sm-arrow-698-pm", 698),
+        ("sm-arrow-hot-700-pm", 700),
+        ("sm-back-702-pm", 702),
+        ("sm-back-hot-704-pm", 704),
+        ("sm-split-712-pm", 712),
+        ("sm-split-glyph-713-pm", 713),
+    ] {
+        write_rgba(name, &theme_image(id));
+    }
+    // explorer.exe's buttons at 96 DPI: six of 53x24 side by side, three bitmaps (states).
+    for (name, k) in [("sm-power-pm", 1), ("sm-lock-pm", 5)] {
+        let states: Vec<Framebuffer> = [7051, 7052, 7053].iter().map(|&id| cut(&explorer_bitmap(id), 53 * k, 0, 53, 24)).collect();
+        write_rgba(name, &stack(&states));
+    }
+    let shot = capture("sm-open");
+    // The user tile: where the capture differs from the right column's own picture (706 laid over
+    // black from row 1, its sizing margins 0, 7, 7, 2).
+    let mut back = Framebuffer::new(800, 600, 0xFF00_0000);
+    let right = Icon { width: 8, height: 427, pixels: theme_image(706).pixels };
+    bevel_core::vista::paint_pm(&mut back, &right, 1, 0, (0, 7, 7, 2), Rect::new(261, 1, 145, 569));
+    let differ: Vec<(i32, i32)> = (1..76).flat_map(|y| (285..385).map(move |x| (x, y))).filter(|&(x, y)| rgb(back.get(x, y)) != rgb(shot.get(x, y))).collect();
+    let (x0, x1) = (differ.iter().map(|p| p.0).min().unwrap(), differ.iter().map(|p| p.0).max().unwrap());
+    let (y0, y1) = (differ.iter().map(|p| p.1).min().unwrap(), differ.iter().map(|p| p.1).max().unwrap());
+    println!("user tile: x {x0}..={x1}, capture rows {y0}..={y1} (menu rows {}..={})", y0 - 1, y1 - 1);
+    write_rgba("sm-user-tile", &cut(&shot, x0, y0, x1 - x0 + 1, y1 - y0 + 1));
+    // The magnifier, over the box's white.
+    write_rgba("sm-search-glass", &cut(&shot, 240, 542, 17, 17));
+    // The search hint "Start Search" (Vista's Segoe UI italic in 575757 differs from the stored
+    // italic of Windows 7's): its ink box over the box's white, right of the caret.
+    let ink: Vec<(i32, i32)> = (543..558).flat_map(|y| (16..120).map(move |x| (x, y))).filter(|&(x, y)| rgb(shot.get(x, y)) != 0xFF_FFFF).collect();
+    let (x0, x1) = (ink.iter().map(|p| p.0).min().unwrap(), ink.iter().map(|p| p.0).max().unwrap());
+    let (y0, y1) = (ink.iter().map(|p| p.1).min().unwrap(), ink.iter().map(|p| p.1).max().unwrap());
+    println!("search hint: x {x0}..={x1}, capture rows {y0}..={y1} (menu rows {}..={})", y0 - 1, y1 - 1);
+    write_rgba("sm-search-hint", &cut(&shot, x0, y0, x1 - x0 + 1, y1 - y0 + 1));
+    // The bold words over white (All Programs in `sm-open`, Back in `sm-allprograms`).
+    for (name, cap) in [("sm-word-all-programs", "sm-open"), ("sm-word-back", "sm-allprograms")] {
+        let (bbox, levels, missed) = word_levels(&capture(cap), Rect::new(45, 505, 200, 21));
+        println!("{name}: ink box {bbox:?} (menu row {}), {missed} channels matched no level", bbox.y - 1);
+        write_bytes(name, &levels);
+    }
+}
+
 // ---- the bar against the captures ----
 
 use bevel_core::paint::{Bar, PointerPart, Task, TaskState};
@@ -552,6 +670,441 @@ fn probe_label_widths() {
         println!("{t}: {}", f.measure(t));
     }
 }
+
+// ---- the Start menu against the captures ----
+
+use bevel_core::seven_start;
+
+/// The often-used programs of the captures (after Vista's pinned Internet and E-mail, which
+/// Bevel95 does not build), their pictures left out.
+const OFTEN: [&str; 8] = [
+    "Welcome Center",
+    "Windows Media Center",
+    "Windows Media Player",
+    "Windows Photo Gallery",
+    "Windows Live Messenger Download",
+    "Windows DVD Maker",
+    "Windows Calendar",
+    "Windows Meeting Space",
+];
+
+/// The Reference PC's Start menu as Bevel95 makes it (with Games, as the PC has it), `programs`
+/// of `OFTEN`, the entry `hover` under the pointer, painted on black.
+fn vista_start(programs: usize, hover: Option<usize>, pressed: bool, list: Option<bevel_core::seven::menu::List>) -> (Menu, Framebuffer) {
+    let rows: Vec<(String, Option<Icon>)> = OFTEN[..programs].iter().map(|n| (n.to_string(), None)).collect();
+    let mut menu = seven_start::vista_menu("User", &rows, 569, true);
+    if let Some(list) = list {
+        seven_start::open_list(&mut menu, list);
+    }
+    menu.hover = hover;
+    let _ = pressed;
+    let layout = seven_start::layout(&menu);
+    let mut fb = Framebuffer::new(layout.width, layout.height, 0xFF00_0000);
+    fonts_and(|fonts| seven_start::paint(&mut fb, fonts, &menu, &layout));
+    (menu, fb)
+}
+
+/// The index of the entry of `menu` that is `item`.
+fn entry_of(menu: &Menu, item: seven_start::Item) -> usize {
+    (0..menu.entries.len()).find(|&i| seven_start::item_at(menu, i) == Some(item)).unwrap_or_else(|| panic!("{item:?}"))
+}
+
+/// Counts `fb` (the menu, standing at the capture's (0, 1)) against `shot` by part (`part`: `None`
+/// masks a pixel), with `fb`'s rows `shift` moved down in the parts `shifted` names (Vista's pinned
+/// programs push the often-used ones down 84 rows); writes the differences when VISTA_DIFF is set.
+fn compare_menu(name: &str, shot: &Framebuffer, fb: &Framebuffer, part: &dyn Fn(i32, i32) -> Option<String>) -> Counts {
+    let mut rows = Counts::new();
+    let mut out = Framebuffer::new(fb.width * 3, fb.height, 0xFF00_0000);
+    for y in 0..fb.height {
+        for x in 0..fb.width {
+            let (mine, theirs) = (fb.get(x, y), shot.get(x, y + 1));
+            out.set(x, y, mine);
+            out.set(fb.width + x, y, theirs);
+            let Some(p) = part(x, y) else {
+                out.set(2 * fb.width + x, y, 0xFF80_8080);
+                continue;
+            };
+            let e = rows.entry(p).or_default();
+            if rgb(mine) == rgb(theirs) {
+                e.0 += 1;
+                out.set(2 * fb.width + x, y, 0xFFFF_FFFF);
+            } else {
+                e.1 += 1;
+                out.set(2 * fb.width + x, y, 0xFFFF_0000);
+            }
+        }
+    }
+    if let Some(dir) = std::env::var_os("VISTA_DIFF") {
+        write_png(&Path::new(&dir).join(format!("sm-{name}.png")), &out);
+    }
+    rows
+}
+
+/// The part of the menu a pixel belongs to, for the counts: the left pane's rows (`rows`: the
+/// part where the capture's pinned programs stand, masked), the right column's letters, the user
+/// tile, All Programs, the search band, the buttons, the rest (the frame and backgrounds).
+fn menu_part(x: i32, y: i32, mask: &[Rect]) -> Option<String> {
+    if mask.iter().any(|r| r.contains(x, y)) {
+        return None;
+    }
+    // The search box's caret blinks (rows of the box, a column at 13..14).
+    if (13..15).contains(&x) && (541..559).contains(&y) {
+        return None;
+    }
+    // The orb's top: a window of its own over the menu's foot (Bevel95's orb stays in the bar).
+    if x < 60 && y >= 558 {
+        return None;
+    }
+    Some(
+        if x >= 266 && (538..562).contains(&y) {
+            "buttons".into()
+        } else if x < 261 && y >= 532 {
+            if (14..100).contains(&x) && (541..559).contains(&y) { "search hint (letters)".into() } else { "search band".into() }
+        } else if x < 261 && y >= 502 {
+            if (45..125).contains(&x) && (510..526).contains(&y) { "All Programs (word)".into() } else { "All Programs".into() }
+        } else if x >= 261 && y < 70 && (300..368).contains(&x) {
+            "user tile".into()
+        } else if (270..400).contains(&x) && (75..534).contains(&y) {
+            "right column (letters and rows)".into()
+        } else {
+            "frame and backgrounds".into()
+        },
+    )
+}
+
+/// Vista's Start menu against the Reference PC's captures, by part; the program rows' letters
+/// compared apart, moved down by the 84 rows Vista's pinned programs take. Reported: the pixels
+/// that differ and what they are.
+#[test]
+#[ignore = "reads the Vista Reference PC's private captures (BEVEL95_PRIVATE or private/)"]
+fn vista_start_matches_the_reference_pc() {
+    use seven_start::{Item, Right};
+    // The rows of the capture's pinned and often-used programs (masked in the whole-menu counts).
+    let rows = Rect::new(9, 9, 250, 392);
+    let pointer = |x: i32, y: i32| Rect::new(x, y - 1, 13, 21);
+    let (menu, _) = vista_start(0, None, false, None);
+    let at = |item| Some(entry_of(&menu, item));
+    // (name, capture, hover, pressed, masked)
+    type Scene = (&'static str, &'static str, Option<usize>, bool, Vec<Rect>);
+    let scenes: Vec<Scene> = vec![
+        ("open", "sm-open", None, false, vec![rows]),
+        ("open-2", "sm-open-2", None, false, vec![rows]),
+        ("documents-hot", "sm-right-hot-documents-later", at(Item::Right(Right::Documents)), false, vec![rows, TILE_MASK, Rect::new(320, 135, 86, 30), pointer(359, 125)]),
+        ("user-hot", "sm-right-hot-user", at(Item::User), false, vec![rows, TILE_MASK, Rect::new(300, 95, 106, 40)]),
+        ("computer-hot", "sm-right-hot-computer", at(Item::Right(Right::Computer)), false, vec![rows, TILE_MASK, Rect::new(300, 330, 106, 50)]),
+        // (the arrow button still fading from an earlier hover, the arrow's menu closing at the
+        // right edge: both masked)
+        ("all-programs-hot", "sm-allprograms-hot-pointer", at(Item::AllPrograms), false, vec![rows, Rect::new(60, 500, 120, 32), Rect::new(372, 538, 23, 24), Rect::new(396, 380, 10, 189)]),
+        ("power-hot", "sm-power-hot-pointer", at(Item::ShutDown), false, vec![rows, Rect::new(200, 480, 206, 58), Rect::new(280, 538, 30, 24)]),
+        // (the pointer rests on the lock button's foot: the button is not under it, its normal state)
+        ("lock-pointer", "sm-lock-hot-pointer", None, false, vec![rows, Rect::new(330, 550, 15, 19)]),
+        ("arrow-hot", "sm-arrow-hot-pointer", at(Item::PowerMenu), false, vec![rows, Rect::new(380, 550, 15, 19), Rect::new(396, 380, 10, 189)]),
+    ];
+    let mut wrong = Vec::new();
+    for (name, cap, hover, pressed, mask) in &scenes {
+        let shot = capture(cap);
+        let (_, fb) = vista_start(0, *hover, *pressed, None);
+        let counts = compare_menu(name, &shot, &fb, &|x, y| menu_part(x, y, mask));
+        print_counts(name, &counts, &mut wrong);
+    }
+    // The often-used programs' names (their pictures masked), moved down 84 rows, and a row under
+    // the pointer.
+    for (name, cap, hover) in [("program-names", "sm-open", None), ("program-hot", "sm-left-hot-program", Some(1))] {
+        let shot = capture(cap);
+        let (_, fb) = vista_start(8, hover, false, None);
+        let mut moved = Framebuffer::new(fb.width, fb.height, 0xFF00_0000);
+        for y in 0..fb.height {
+            for x in 0..fb.width {
+                moved.set(x, y, fb.get(x, (y - 84).max(0)));
+            }
+        }
+        let tip = Rect::new(120, 160, 290, 40);
+        let counts = compare_menu(name, &shot, &moved, &|x, y| {
+            let icon = (13..45).contains(&x) && (y - 95).rem_euclid(38) < 34;
+            ((9..259).contains(&x) && (95..399).contains(&y) && !icon && !(hover.is_some() && tip.contains(x, y))).then(|| "program rows (letters and rows)".to_string())
+        });
+        print_counts(name, &counts, &mut wrong);
+    }
+    // All Programs opened in place: the capture's tree (its pictures masked), and with Accessories
+    // opened and scrolled (the scroll bar).
+    for (name, cap, open) in [("all-programs", "sm-allprograms", false), ("all-programs-accessories", "sm-allprograms-accessories", true)] {
+        let shot = capture(cap);
+        let rows = all_programs_rows(open);
+        let page = 25;
+        let top = if open { 7 } else { 0 };
+        let list = bevel_core::seven::menu::List { rows: rows.clone(), top: bevel_core::seven::menu::clamp_top(top, rows.len(), page), open: if open { vec![vec![0]] } else { Vec::new() } };
+        let (_, fb) = vista_start(0, None, false, Some(list));
+        let icons = |x: i32, y: i32| (11..48).contains(&x) && (11..500).contains(&y) && (y - 11).rem_euclid(19) >= 1 && (y - 11).rem_euclid(19) < 18 && {
+            let i = top + ((y - 11) / 19) as usize;
+            let depth = rows.get(i).map_or(0, |r| r.depth);
+            (13 + 19 * depth..13 + 19 * depth + 16).contains(&x)
+        };
+        let counts = compare_menu(name, &shot, &fb, &|x, y| {
+            if icons(x, y) {
+                return None;
+            }
+            menu_part(x, y, &[]).map(|p| if p == "All Programs (word)" || p == "All Programs" { "Back".into() } else if x < 259 && (9..500).contains(&y) { "tree rows".into() } else { p })
+        });
+        print_counts(name, &counts, &mut wrong);
+    }
+    // The arrow button's menu, as the PC showed it (Sleep greyed there, Hibernate kept: Bevel95's
+    // leaves Hibernate out and Sleep usable), found where it stands.
+    let mut power = bevel_core::seven_start::vista_power_menu();
+    power.entries.insert(7, entry("&Hibernate"));
+    power.entries[6].disabled = true;
+    power.vista = true;
+    let dpi = bevel_core::seven::Dpi::P100;
+    let l = bevel_core::seven::popup::layout(&power, dpi);
+    let mut fb = Framebuffer::new(l.width, l.height, 0xFF00_0000);
+    bevel_core::seven::popup::paint(&mut fb, &power, &l, dpi);
+    let (at, n, all) = best_place(&capture("sm-arrow-menu"), &fb, &|_, _| false, (396, 394), 8);
+    println!("arrow-menu: at {at:?}, {}x{}: {n} of {all} differ", l.width, l.height);
+    println!("{} parts differ:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// Preview pictures of the Vista style for looking at (lossless PNG, size 1), written into
+/// `private/probes/vista-pc/preview`: the bar with three tasks, a hot and a pressed button, the open
+/// Start menu, All Programs with Accessories open, the arrow button's menu, a tooltip, the bar's
+/// right-click menu. Bevel95's own painting only (no capture is read). Run on request:
+/// `cargo test -p bevel-core --test vista_pc -- --ignored write_vista_previews --nocapture`.
+#[test]
+#[ignore = "writes preview pictures into private/; run on request"]
+fn write_vista_previews() {
+    use TaskState::{Active, Normal};
+    let dir = private().join("probes").join("vista-pc").join("preview");
+    std::fs::create_dir_all(&dir).unwrap();
+    let desktop = 0xFF1F_5C6B;
+    let three = || vec![task("Untitled - Notepad", Normal), task("Calculator", Normal), task("Untitled - Paint", Active)];
+    let screen = |bar: &Bar| {
+        let mut fb = Framebuffer::new(800, 600, desktop);
+        let mut strip = Framebuffer::new(800, 30, 0xFF00_0000);
+        fonts_and(|fonts| bevel_core::vista::paint_bar(&mut strip, fonts, bar));
+        fb.blit(&strip, 0, 570);
+        fb
+    };
+    let bar_only = |bar: &Bar, name: &str| {
+        let s = screen(bar);
+        write_png(&dir.join(name), &cut(&s, 0, 570, 800, 30));
+    };
+    bar_only(&vista_bar(three(), 5, None), "bar-three-tasks.png");
+    bar_only(&Bar { pointer: Some(PointerPart::Task(0)), ..vista_bar(three(), 5, None) }, "bar-task-hot.png");
+    bar_only(&Bar { pointer: Some(PointerPart::Task(1)), pointer_down: true, ..vista_bar(three(), 5, None) }, "bar-task-pressed.png");
+    // The Start menu over the screen (its see-through corners show the desktop), the bar's orb pressed.
+    let open_bar = Bar { start_pressed: true, ..vista_bar(three(), 5, None) };
+    let with_menu = |hover: Option<usize>, list: Option<bevel_core::seven::menu::List>| {
+        let rows: Vec<(String, Option<Icon>)> = OFTEN.iter().map(|n| (n.to_string(), None)).collect();
+        let mut menu = seven_start::vista_menu("User", &rows, 569, false);
+        if let Some(list) = list {
+            seven_start::open_list(&mut menu, list);
+        }
+        menu.hover = hover;
+        let layout = seven_start::layout(&menu);
+        let mut s = screen(&open_bar);
+        let mut m = cut(&s, 0, 1, layout.width, layout.height);
+        fonts_and(|fonts| seven_start::paint(&mut m, fonts, &menu, &layout));
+        s.blit(&m, 0, 1);
+        (menu, s)
+    };
+    let (menu, s) = with_menu(Some(1), None);
+    write_png(&dir.join("start-menu-open.png"), &s);
+    // All Programs in place, Accessories open, a row under the pointer.
+    let rows = all_programs_rows(true);
+    let list = bevel_core::seven::menu::List { rows: rows.clone(), top: 7, open: vec![vec![0]] };
+    let (_, s) = with_menu(Some(17), Some(list));
+    write_png(&dir.join("start-menu-all-programs.png"), &s);
+    // The arrow button's menu beside it (the arrow under the pointer).
+    let arrow = entry_of(&menu, seven_start::Item::PowerMenu);
+    let (_, mut s) = with_menu(Some(arrow), None);
+    let mut power = seven_start::vista_power_menu();
+    power.vista = true;
+    let dpi = bevel_core::seven::Dpi::P100;
+    let l = bevel_core::seven::popup::layout(&power, dpi);
+    let mut fb = Framebuffer::new(l.width, l.height, desktop);
+    bevel_core::seven::popup::paint(&mut fb, &power, &l, dpi);
+    s.blit(&fb, 396, 563 - l.height);
+    write_png(&dir.join("start-menu-power-menu.png"), &s);
+    // A tooltip over the bar ("Show desktop"), and the bar's right-click menu.
+    let mut s = screen(&vista_bar(three(), 5, None));
+    let text = "Show desktop";
+    let (w, h) = bevel_core::seven::popup::tooltip_size_vista(text);
+    let mut tip = Framebuffer::new(w, h, desktop);
+    bevel_core::seven::popup::tooltip_paint_vista(&mut tip, text, desktop);
+    s.blit(&tip, 60, 545);
+    write_png(&dir.join("tooltip.png"), &cut(&s, 0, 500, 400, 100));
+    let mut bar_menu = Menu::new(vec![
+        MenuEntry::submenu("&Toolbars", None),
+        MenuEntry::separator(),
+        entry("Ca&scade Windows"),
+        entry("Show Windows S&tacked"),
+        entry("Show Windows Side &by Side"),
+        entry("&Show the Desktop"),
+        MenuEntry::separator(),
+        entry("Tas&k Manager"),
+        MenuEntry::separator(),
+        entry("&Lock the Taskbar"),
+        entry("P&roperties"),
+    ]);
+    bar_menu.entries[9].mark = Some(Mark::Check);
+    bar_menu.vista = true;
+    bar_menu.hover = Some(7);
+    let l = bevel_core::seven::popup::layout(&bar_menu, dpi);
+    let mut fb = Framebuffer::new(l.width, l.height, desktop);
+    bevel_core::seven::popup::paint(&mut fb, &bar_menu, &l, dpi);
+    let mut s = screen(&vista_bar(three(), 5, None));
+    s.blit(&fb, 400, 570 - l.height);
+    write_png(&dir.join("bar-menu.png"), &cut(&s, 300, 570 - l.height - 10, 500, l.height + 40));
+    println!("wrote the previews into {}", dir.display());
+}
+
+/// The Reference PC's All Programs (the capture's names, top to bottom), with Accessories open.
+fn all_programs_rows(accessories: bool) -> Vec<bevel_core::seven::menu::ListRow> {
+    use bevel_core::seven::menu::ListRow;
+    let items = [
+        "Default Programs",
+        "Internet Explorer",
+        "Windows Calendar",
+        "Windows Contacts",
+        "Windows Defender",
+        "Windows DVD Maker",
+        "Windows Live Messenger Download",
+        "Windows Mail",
+        "Windows Media Center",
+        "Windows Media Player",
+        "Windows Meeting Space",
+        "Windows Movie Maker",
+        "Windows Photo Gallery",
+        "Windows Update",
+    ];
+    let inner = [
+        "Calculator",
+        "Command Prompt",
+        "Connect to a Network Projector",
+        "Notepad",
+        "Paint",
+        "Remote Desktop Connection",
+        "Run",
+        "Snipping Tool",
+        "Sound Recorder",
+        "Sync Center",
+        "Welcome Center",
+        "Windows Explorer",
+        "Windows Sidebar",
+        "WordPad",
+    ];
+    let row = |name: &str, depth: i32, folder: bool, path: Vec<usize>, item: Option<usize>| ListRow { name: name.into(), icon: None, depth, folder, path, item };
+    let mut rows: Vec<ListRow> = items.iter().enumerate().map(|(i, n)| row(n, 0, false, Vec::new(), Some(i))).collect();
+    for (j, f) in ["Accessories", "Extras and Upgrades", "Games", "Maintenance", "Startup"].iter().enumerate() {
+        rows.push(row(f, 0, true, vec![j], None));
+        if j == 0 && accessories {
+            rows.extend(inner.iter().enumerate().map(|(i, n)| row(n, 1, false, vec![0], Some(i))));
+            for (k, g) in ["Ease of Access", "System Tools", "Tablet PC"].iter().enumerate() {
+                rows.push(row(g, 1, true, vec![0, k], None));
+            }
+        }
+    }
+    rows
+}
+
+/// A probe: how Windows laid explorer.exe's straight-alpha power and lock buttons over the menu
+/// (each candidate blend counted against the capture, over the right column's own picture).
+#[test]
+#[ignore = "a probe"]
+fn probe_button_blend() {
+    let shot = capture("sm-open");
+    let b = std::fs::read(private().join("probes").join("vista-pc").join("theme").join("explorer").join("BITMAP").join("7051.bmp")).unwrap();
+    let off = u32::from_le_bytes([b[10], b[11], b[12], b[13]]) as usize;
+    let (menu, _) = vista_start(0, None, false, None);
+    let _ = menu;
+    let mut back = Framebuffer::new(800, 600, 0xFF00_0000);
+    let right = Icon { width: 8, height: 427, pixels: theme_image(706).pixels };
+    bevel_core::vista::paint_pm(&mut back, &right, 1, 0, (0, 7, 7, 2), Rect::new(261, 1, 145, 569));
+    type F = fn(u32, u32, u32) -> u32;
+    let ways: [(&str, F); 10] = [
+        ("c*a>>8 + d*(255-a)>>8", |c, a, d| ((c * a) >> 8) + ((d * (255 - a)) >> 8)),
+        ("c*(a+1)>>8 + d", |c, a, d| ((c * (a + 1)) >> 8) + (d * (255 - a) + 127) / 255),
+        ("(c*a + c*a>>8)>>8", |c, a, d| ((c * a + ((c * a) >> 8)) >> 8) + (d * (255 - a) + 127) / 255),
+        ("floor both", |c, a, d| c * a / 255 + d * (255 - a) / 255),
+        ("round premult + round over", |c, a, d| (c * a + 127) / 255 + (d * (255 - a) + 127) / 255),
+        ("floor premult + round over", |c, a, d| c * a / 255 + (d * (255 - a) + 127) / 255),
+        ("straight rounded", |c, a, d| (c * a + d * (255 - a) + 127) / 255),
+        ("straight floored", |c, a, d| (c * a + d * (255 - a)) / 255),
+        ("x257 >>16", |c, a, d| ((c * a + d * (255 - a)) * 257 + 32768) >> 16),
+        ("(a+1)>>8", |c, a, d| (c * (a + 1) + d * (256 - (a + 1))) >> 8),
+    ];
+    for (name, f) in ways {
+        let (mut same, mut all) = (0, 0);
+        for (k, x0) in [(1usize, 266), (5, 319)] {
+            for y in 0..24 {
+                for x in 0..53 {
+                    let i = off + ((23 - y) as usize * 318 + 53 * k + x as usize) * 4;
+                    let a = u32::from(b[i + 3]);
+                    let d = back.get(x0 + x, 539 + y);
+                    let p = shot.get(x0 + x, 539 + y);
+                    for (sh, c) in [(16, b[i + 2]), (8, b[i + 1]), (0, b[i])] {
+                        all += 1;
+                        if f(u32::from(c), a, (d >> sh) & 255).min(255) == (p >> sh) & 255 {
+                            same += 1;
+                        }
+                    }
+                }
+            }
+        }
+        println!("{name}: {same} of {all} channels");
+    }
+}
+
+/// A probe: where a line of the stored letters matches a capture's best (its pen's place).
+#[test]
+#[ignore = "a probe"]
+fn probe_letters_place() {
+    let tree = capture("sm-allprograms-accessories");
+    for (s, r) in [("Windows Mail", Rect::new(38, 14, 80, 16)), ("Calculator", Rect::new(57, 166, 70, 16))] {
+        let font = bevel_core::text::segoe(12, false);
+        let mut best = (usize::MAX, 0, 0);
+        for x in r.x - 8..r.x + 4 {
+            for y in r.y - 8..r.y + 4 {
+                let mut fb = Framebuffer::new(r.w + 20, r.h + 8, 0xFFFF_FFFF);
+                font.draw(&mut fb, x - (r.x - 10), y - (r.y - 4), s, 0xFF00_0000);
+                let n = (0..fb.height).flat_map(|yy| (0..fb.width).map(move |xx| (xx, yy))).filter(|&(xx, yy)| rgb(fb.get(xx, yy)) != rgb(tree.get(r.x - 10 + xx, r.y - 4 + yy))).count();
+                if n < best.0 {
+                    best = (n, x, y);
+                }
+            }
+        }
+        println!("{s}: pen at {}, cell top at {} (capture rows): {} differ", best.1, best.2, best.0);
+    }
+    let shot = capture("sm-open");
+    let cases: [(&str, bool, u32, u32, Rect); 3] = [
+        ("Start Search", true, 0xFF57_5757, 0xFFFF_FFFF, Rect::new(26, 543, 80, 15)),
+        ("Welcome Center", false, 0xFF28_2828, 0xFFFF_FFFF, Rect::new(55, 106, 110, 16)),
+        ("Documents", false, 0xFFFF_FFFF, 0, Rect::new(272, 118, 80, 18)),
+    ];
+    for (s, italic, ink, back, r) in cases {
+        let font = bevel_core::text::segoe(12, italic);
+        let mut best = (usize::MAX, 0, 0);
+        for x in r.x - 10..r.x + 6 {
+            for y in r.y - 8..r.y + 4 {
+                let mut fb = cut(&shot, r.x - 10, r.y - 4, r.w + 20, r.h + 8);
+                // the capture's background under the letters: the row's first pixel
+                for yy in 0..fb.height {
+                    let b = if back == 0 { fb.get(0, yy) } else { back };
+                    for xx in 0..fb.width {
+                        fb.set(xx, yy, b);
+                    }
+                }
+                font.draw(&mut fb, x - (r.x - 10), y - (r.y - 4), s, ink);
+                let n = (0..fb.height).flat_map(|yy| (0..fb.width).map(move |xx| (xx, yy))).filter(|&(xx, yy)| rgb(fb.get(xx, yy)) != rgb(shot.get(r.x - 10 + xx, r.y - 4 + yy))).count();
+                if n < best.0 {
+                    best = (n, x, y);
+                }
+            }
+        }
+        println!("{s}: pen at {}, cell top at {} (capture rows): {} differ", best.1, best.2, best.0);
+    }
+}
+
+/// The user tile: Vista shows the hovered entry's own picture there after a moment (not built).
+const TILE_MASK: Rect = Rect::new(295, 0, 80, 72);
 
 #[allow(dead_code)]
 fn unused(_: Icon, _: Rect) {}

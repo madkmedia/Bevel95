@@ -250,6 +250,17 @@ pub fn open() {
     refresh();
 }
 
+/// Types `ch` into the open window's box, as a key press there would (Vista's Start menu hands its
+/// typed character over).
+pub fn type_char(ch: char) {
+    if let Some(hwnd) = kit::hwnd::<FindHost>() {
+        // SAFETY: a posted message to our own window.
+        if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(hwnd, windows_sys::Win32::UI::WindowsAndMessaging::WM_CHAR, ch as usize, 0) } == 0 {
+            log("Quick Search: the typed character could not be handed over");
+        }
+    }
+}
+
 /// Closes the window.
 pub fn close() {
     kit::close::<FindHost>();

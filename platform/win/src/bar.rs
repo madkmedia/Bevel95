@@ -2607,6 +2607,12 @@ pub fn seven_start_place(item: bevel_core::seven_start::Item) -> Option<String> 
         Item::Right(Right::Devices) => xp(XpRight::Printers),
         Item::Right(Right::DefaultPrograms) => Some("ms-settings:defaultapps".into()),
         Item::Right(Right::Help) => xp(XpRight::Help),
+        // Vista's own entries (2026-12-09): Windows' own windows for them. Recent Items opens
+        // Windows' recent items folder (Vista's fold-out is not built), Network Windows' network
+        // folder, Connect To Windows' list of networks. (Games is not listed: no such place today.)
+        Item::Right(Right::RecentItems) => Some("shell:Recent".into()),
+        Item::Right(Right::Network) => Some("shell:NetworkPlacesFolder".into()),
+        Item::Right(Right::ConnectTo) => Some("ms-availablenetworks:".into()),
         _ => None,
     }
 }
@@ -2669,10 +2675,20 @@ pub fn xp_explorer() {
 pub fn seven_start_action(item: bevel_core::seven_start::Item) {
     use bevel_core::seven_start::Item;
     match item {
-        Item::Search => open_find(),
+        // (Vista's right-column Search too: XP's Search is Quick Search as well)
+        Item::Search | Item::Right(bevel_core::seven_start::Right::Search) => open_find(),
+        // Vista's power button: what 7's Shut down does; its lock button locks the session.
         Item::ShutDown => dialogs::open(DialogKind::ShutDown),
+        Item::Lock => dialogs::lock(),
         _ => {}
     }
+}
+
+/// Vista's Start menu took a typed character (2026-12-09): the search box's job, Quick Search
+/// opens with it typed (the 7 style's search box opens Quick Search too).
+pub fn open_find_typed(ch: char) {
+    open_find();
+    crate::find_window::type_char(ch);
 }
 
 /// The place an entry of XP's Start menu opens (a folder, Windows' own window, the Help page):

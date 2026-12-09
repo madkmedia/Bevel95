@@ -108,6 +108,7 @@ pub mod luna_scroll;
 pub mod window_menu;
 pub mod jpeg;
 pub mod vista;
+pub mod vista_start;
 pub mod xp;
 pub mod xp_desktop;
 pub mod xp_icons;

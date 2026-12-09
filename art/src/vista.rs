@@ -62,4 +62,46 @@ pub(crate) const ENTRIES: &[Entry] = &[
     vista("vista/menu-check-back-pm", include_bytes!("../assets/vista/menu-check-back-pm.rgba")),
     vista("vista/menu-hot-pm", include_bytes!("../assets/vista/menu-hot-pm.rgba")),
     vista("vista/menu-separator-pm", include_bytes!("../assets/vista/menu-separator-pm.rgba")),
+    // The Start menu (2026-12-09; used by `core::vista_start`). The theme's StartPanel parts,
+    // premultiplied as stored: the left pane 20x360 (part 4, picture 708: margins 13, 6, 13, 0), All
+    // Programs' rows below it 20x23 (part 2, 696: 13, 6, 4, 18), All Programs under the pointer 5x115
+    // (part 12, 697: 5 states of 23, margins 2, 2, 11, 6), the right column 8x427 (part 6, 706: 0, 7,
+    // 7, 2), the left pane's line 232x2 (part 5, 711), the right column's separator 133x2 (part 7,
+    // 707), All Programs' arrow and under the pointer 18x18 (part 3, 698 and 700), Back's (part 17,
+    // 702 and 704), the arrow button 23x90 (part 19, 712: 3 states of 30, margins 3) and its glyph
+    // 7x27 (713: 3 states of 9).
+    vista("vista/sm-left-708-pm", include_bytes!("../assets/vista/sm-left-708-pm.rgba")),
+    vista("vista/sm-all-programs-696-pm", include_bytes!("../assets/vista/sm-all-programs-696-pm.rgba")),
+    vista("vista/sm-all-programs-hot-697-pm", include_bytes!("../assets/vista/sm-all-programs-hot-697-pm.rgba")),
+    vista("vista/sm-right-706-pm", include_bytes!("../assets/vista/sm-right-706-pm.rgba")),
+    vista("vista/sm-line-711-pm", include_bytes!("../assets/vista/sm-line-711-pm.rgba")),
+    vista("vista/sm-separator-707-pm", include_bytes!("../assets/vista/sm-separator-707-pm.rgba")),
+    vista("vista/sm-arrow-698-pm", include_bytes!("../assets/vista/sm-arrow-698-pm.rgba")),
+    vista("vista/sm-arrow-hot-700-pm", include_bytes!("../assets/vista/sm-arrow-hot-700-pm.rgba")),
+    vista("vista/sm-back-702-pm", include_bytes!("../assets/vista/sm-back-702-pm.rgba")),
+    vista("vista/sm-back-hot-704-pm", include_bytes!("../assets/vista/sm-back-hot-704-pm.rgba")),
+    vista("vista/sm-split-712-pm", include_bytes!("../assets/vista/sm-split-712-pm.rgba")),
+    vista("vista/sm-split-glyph-713-pm", include_bytes!("../assets/vista/sm-split-glyph-713-pm.rgba")),
+    // 7x74 premultiplied (StartMenuHover::TreeView part 1 state 2, picture 567, margins 3): a row
+    // under the pointer, in both columns and in All Programs' tree.
+    vista("vista/sm-hot-567-pm", include_bytes!("../assets/vista/sm-hot-567-pm.rgba")),
+    // 9x92 premultiplied (SearchBox part 1, picture 756: 4 states of 23, margins 3, 5, 5, 5): the search
+    // box with its ring.
+    vista("vista/sm-search-box-756-pm", include_bytes!("../assets/vista/sm-search-box-756-pm.rgba")),
+    // 53x72 premultiplied (explorer.exe's bitmaps 7051, 7052, 7053 at 96 DPI, their straight alpha
+    // premultiplied when cut): the power button and the lock button, 3 states of 24 each.
+    vista("vista/sm-power-pm", include_bytes!("../assets/vista/sm-power-pm.rgba")),
+    vista("vista/sm-lock-pm", include_bytes!("../assets/vista/sm-lock-pm.rgba")),
+    // Cuts from the capture of the open menu (opaque): the user tile, 62x62 (its frame and the stock
+    // flower over the right column's top), and the search box's magnifier, 17x17 over its white.
+    vista("vista/sm-user-tile", include_bytes!("../assets/vista/sm-user-tile.rgba")),
+    vista("vista/sm-search-glass", include_bytes!("../assets/vista/sm-search-glass.rgba")),
+    // 61x9 (opaque, over the box's white): the hint "Start Search", Vista's Segoe UI italic in
+    // 575757, which differs from the stored italic (Windows 7's).
+    vista("vista/sm-search-hint", include_bytes!("../assets/vista/sm-search-hint.rgba")),
+    // The bold words Vista drew in Segoe UI bold 9 pt with ClearType, which Bevel95 does not store as
+    // letters: "All Programs" (71x12) and "Back" (28x9), each pixel's red, green and blue coverage
+    // level (0..=6) as read off the captures' white, drawn over any background by the stored blend.
+    vista("vista/sm-word-all-programs", include_bytes!("../assets/vista/sm-word-all-programs.bin")),
+    vista("vista/sm-word-back", include_bytes!("../assets/vista/sm-word-back.bin")),
 ];

@@ -34,6 +34,37 @@ pub enum Right {
     Devices,
     DefaultPrograms,
     Help,
+    /// Windows Vista's menu only (2026-12-09).
+    Games,
+    Search,
+    RecentItems,
+    Network,
+    ConnectTo,
+}
+
+/// Windows Vista's right column below the user's name (2026-12-09), Games only when asked for.
+fn vista_right(games: bool) -> Vec<Option<(Right, &'static str)>> {
+    let mut list = vec![Some((Right::Documents, "Documents")), Some((Right::Pictures, "Pictures")), Some((Right::Music, "Music"))];
+    if games {
+        list.push(Some((Right::Games, "Games")));
+    }
+    list.extend([
+        None,
+        Some((Right::Search, "Search")),
+        Some((Right::RecentItems, "Recent Items")),
+        Some((Right::Computer, "Computer")),
+        Some((Right::Network, "Network")),
+        Some((Right::ConnectTo, "Connect To")),
+        None,
+        Some((Right::ControlPanel, "Control Panel")),
+        Some((Right::DefaultPrograms, "Default Programs")),
+        Some((Right::Help, "Help and Support")),
+    ]);
+    list
+}
+
+fn as_entries(list: &[Option<(Right, &str)>]) -> Vec<RightEntry> {
+    list.iter().map(|e| e.map_or(RightEntry::Separator, |(_, l)| RightEntry::Item(l.into()))).collect()
 }
 
 const RIGHT: [Option<(Right, &str)>; 10] = [
@@ -60,7 +91,11 @@ pub enum Item {
     Search,
     User,
     Right(Right),
+    /// Shut down and its arrow (7); Vista's power button.
     ShutDown,
+    /// Vista's lock button and its arrow button (the power menu).
+    Lock,
+    PowerMenu,
 }
 
 /// The mark of the search box chosen by the keys (PROVISIONAL: no picture exists).
@@ -76,6 +111,9 @@ pub struct Shape {
     pub tile: bool,
     /// Bevel95's own "Thicker lines at larger sizes" (brief 120, step 4).
     pub thick: bool,
+    /// Windows Vista's menu (`vista_menu`), with or without Games.
+    pub vista: bool,
+    pub games: bool,
 }
 
 impl Shape {
@@ -94,7 +132,78 @@ fn right_list() -> Vec<RightEntry> {
 /// its bottom (`seven::menu::fit`); All Programs, the search box and Shut down always stay.
 pub fn fit(dpi: Dpi, programs: usize, max_h: i32) -> (Shape, usize) {
     let (height, p, right, tile) = sm::fit(dpi, programs, &right_list(), max_h);
-    (Shape { quarters: dpi.quarters(), height, right, tile, thick: false }, p)
+    (Shape { quarters: dpi.quarters(), height, right, tile, thick: false, vista: false, games: false }, p)
+}
+
+/// Windows Vista's menu's shape and how many programs it keeps in a room `max_h` rows high (at
+/// 100%: the Vista style enlarges it whole), with or without Games (`vista_start::fit`).
+pub fn vista_fit(programs: usize, max_h: i32, games: bool) -> (Shape, usize) {
+    let (height, p, right, tile) = crate::vista_start::fit(programs, &as_entries(&vista_right(games)), max_h);
+    (Shape { quarters: 4, height, right, tile, thick: false, vista: true, games }, p)
+}
+
+/// Windows Vista's Start menu (2026-12-09) for the Windows user `user` and the programs started
+/// most often (names, 32x32 pictures), in a room `max_h` rows high: the 7 menu's model and
+/// behaviour with Vista's entries (the right column's Search, Recent Items, Network and Connect To;
+/// Games when `games`), its power and lock buttons and the arrow button with its menu
+/// (`PowerMenu`, a submenu), laid out and painted by `vista_start`. Vista's pinned Internet and
+/// E-mail are not built: the often-used programs stand from the top.
+pub fn vista_menu(user: &str, programs: &[(String, Option<Icon>)], max_h: i32, games: bool) -> Menu {
+    let (shape, p) = vista_fit(programs.len(), max_h, games);
+    let mut entries: Vec<MenuEntry> = programs[..p].iter().map(|(n, i)| MenuEntry::item(n, i.clone())).collect();
+    entries.push(MenuEntry::separator());
+    entries.push(MenuEntry::submenu("All Programs", None));
+    entries.push(MenuEntry::item("Start Search", None));
+    entries.push(MenuEntry::item(user, None));
+    for e in sm::trimmed(&as_entries(&vista_right(games)), shape.right) {
+        entries.push(match e {
+            RightEntry::Item(label) => MenuEntry::item(&label, None),
+            RightEntry::Separator => MenuEntry::separator(),
+        });
+    }
+    entries.push(MenuEntry::item("Shut Down", None));
+    entries.push(MenuEntry::item("Lock this computer", None));
+    entries.push(MenuEntry::submenu("Shut Down options", None));
+    Menu { entries, user: user.to_string(), seven: Some(shape), ..Menu::default() }
+}
+
+/// The entries of Vista's power menu (the arrow button's) that Bevel95 carries out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VistaPower {
+    SwitchUser,
+    LogOff,
+    Lock,
+    Restart,
+    Sleep,
+    ShutDown,
+}
+
+/// Vista's power menu (the capture `vista-sm-arrow-menu`: Switch User, Log Off, Lock | Restart |
+/// Sleep, Hibernate, Shut Down), without Hibernate, which Bevel95 has no command for.
+const VISTA_POWER: [Option<(VistaPower, &str)>; 8] = [
+    Some((VistaPower::SwitchUser, "Switch &User")),
+    Some((VistaPower::LogOff, "&Log Off")),
+    Some((VistaPower::Lock, "L&ock")),
+    None,
+    Some((VistaPower::Restart, "&Restart")),
+    None,
+    Some((VistaPower::Sleep, "&Sleep")),
+    Some((VistaPower::ShutDown, "Shut &Down")),
+];
+
+/// The arrow button's menu (a Vista popup menu).
+pub fn vista_power_menu() -> Menu {
+    Menu::new(VISTA_POWER.iter().map(|e| e.map_or_else(MenuEntry::separator, |(_, l)| MenuEntry::item(l, None))).collect())
+}
+
+/// What entry `index` of `vista_power_menu` does.
+pub fn vista_power_at(index: usize) -> Option<VistaPower> {
+    VISTA_POWER.get(index).copied().flatten().map(|(p, _)| p)
+}
+
+/// The right column of a menu made by `menu` or `vista_menu`, as made (before trimming).
+fn right_of(s: Shape) -> Vec<Option<(Right, &'static str)>> {
+    if s.vista { vista_right(s.games) } else { RIGHT.to_vec() }
 }
 
 /// The 7 Start menu for the Windows user `user` and the programs started most often (names,
@@ -118,7 +227,7 @@ pub fn menu(user: &str, programs: &[(String, Option<Icon>)], max_h: i32, dpi: Dp
 }
 
 fn shape(menu: &Menu) -> Shape {
-    menu.seven.unwrap_or(Shape { quarters: 4, height: sm::MEASURED_H, right: RIGHT.len(), tile: true, thick: false })
+    menu.seven.unwrap_or(Shape { quarters: 4, height: sm::MEASURED_H, right: RIGHT.len(), tile: true, thick: false, vista: false, games: false })
 }
 
 fn programs_of(menu: &Menu) -> usize {
@@ -134,10 +243,16 @@ pub fn item_at(menu: &Menu, index: usize) -> Option<Item> {
     }
     let all = if open { Item::Back } else { Item::AllPrograms };
     let mut tail: Vec<Option<Item>> = vec![None, Some(all), Some(Item::Search), Some(Item::User)];
-    // The right column's entries are `RIGHT`'s first ones, in its order (only trailing lines left out).
-    let shown = sm::trimmed(&right_list(), shape(menu).right).len();
-    tail.extend(RIGHT.iter().take(shown).map(|e| e.map(|(r, _)| Item::Right(r))));
-    tail.extend([Some(Item::ShutDown), Some(Item::ShutDown)]);
+    // The right column's entries are the list's first ones, in its order (only trailing lines left out).
+    let s = shape(menu);
+    let list = right_of(s);
+    let shown = sm::trimmed(&as_entries(&list), s.right).len();
+    tail.extend(list.iter().take(shown).map(|e| e.map(|(r, _)| Item::Right(r))));
+    if s.vista {
+        tail.extend([Some(Item::ShutDown), Some(Item::Lock), Some(Item::PowerMenu)]);
+    } else {
+        tail.extend([Some(Item::ShutDown), Some(Item::ShutDown)]);
+    }
     tail.get(index - p).copied().flatten()
 }
 
@@ -151,27 +266,37 @@ fn seven_of(menu: &Menu) -> SevenMenu {
         None => menu.entries[..p].iter().map(|e| ProgramRow { name: e.label.clone(), icon: e.icon.clone(), submenu: false }).collect(),
     };
     let n = menu.entries.len();
-    // The entry under the pointer or chosen by keys, as Windows 7 draws it (brief 116).
+    // The entry under the pointer or chosen by keys, as Windows 7 draws it (brief 116); under the
+    // Vista style the last three are the power, lock and arrow buttons.
+    let vista = s.vista;
     let hot = menu.hover.and_then(|i| match i {
         i if i < p && list.is_some() => Some(sm::Hot::ListRow(i)),
         i if i < p => Some(sm::Hot::Program(i)),
         i if i == p + 1 => Some(sm::Hot::AllPrograms),
         i if i == p + 2 => Some(sm::Hot::Search),
-        i if i + 2 == n => Some(sm::Hot::ShutDown),
+        i if vista && i + 3 == n => Some(sm::Hot::ShutDown),
+        i if vista && i + 2 == n => Some(sm::Hot::Lock),
+        i if !vista && i + 2 == n => Some(sm::Hot::ShutDown),
         i if i + 1 == n => Some(sm::Hot::ShutDownArrow),
         i if i >= p + 3 => Some(sm::Hot::Right(i - (p + 3))),
         _ => None,
     });
+    let right = sm::trimmed(&as_entries(&right_of(s)), s.right);
+    // Vista's Recent Items shows its fold-out arrow (the user's name is entry 0).
+    let arrow_entry = right_of(s).iter().take(right.len()).position(|e| matches!(e, Some((Right::RecentItems, _)))).map(|k| k + 1).filter(|_| vista);
     SevenMenu {
         programs,
         user: menu.user.clone(),
-        right: sm::trimmed(&right_list(), s.right),
+        right,
         height: s.height,
         hot,
         dpi: s.dpi(),
         tile: s.tile,
         thick: s.thick,
         list,
+        vista,
+        arrow_entry,
+        search_hint: if vista { "Start Search".into() } else { SevenMenu::default().search_hint },
         ..SevenMenu::default()
     }
 }
@@ -253,7 +378,7 @@ pub fn list_scroll(menu: &Menu) -> Option<(List, usize, Option<sm::ListScroll>)>
     let list = menu.seven_list.clone()?;
     let seven = seven_of(menu);
     let l = sm::layout(&seven, seven.height);
-    let page = sm::list_page(&l.geo, seven.height);
+    let page = if seven.vista { (l.list_area.h / l.geo.list_pitch).max(1) as usize } else { sm::list_page(&l.geo, seven.height) };
     Some((list, page, l.scroll))
 }
 
@@ -292,8 +417,13 @@ pub fn layout(menu: &Menu) -> MenuLayout {
             RightEntry::Separator => none,
         });
     }
-    // For pointing: the button's and the arrow's faces inside their light rings.
-    rects.extend([l.shut_down.inset(1, 1, 0, 1), l.shut_down_arrow.inset(0, 1, 1, 1)]);
+    if seven.vista {
+        // Vista's three buttons, whole.
+        rects.extend([l.shut_down, l.lock, l.shut_down_arrow]);
+    } else {
+        // For pointing: the button's and the arrow's faces inside their light rings.
+        rects.extend([l.shut_down.inset(1, 1, 0, 1), l.shut_down_arrow.inset(0, 1, 1, 1)]);
+    }
     debug_assert_eq!(rects.len(), menu.entries.len(), "{p} programs");
     let w = l.geo.width;
     MenuLayout { width: w, height: seven.height, rects, shortcut_x: 0, frame: 0, columns: vec![(0, w)], lines: Vec::new(), scroll: None }

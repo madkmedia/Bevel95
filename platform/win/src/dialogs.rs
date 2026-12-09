@@ -303,6 +303,25 @@ fn activate(part: Part) {
         _ => {}
     }
 }
+/// Carries out an entry of the Vista style's power menu (its Start menu's arrow button) at once, as
+/// Vista did: Lock and Switch User both lock the session (today's Windows signs another account in
+/// from its lock screen); Sleep is Stand by.
+pub fn vista_power(choice: bevel_core::seven_start::VistaPower) {
+    use bevel_core::seven_start::VistaPower;
+    shut_down(match choice {
+        VistaPower::SwitchUser | VistaPower::Lock => ShutDownChoice::SwitchUser,
+        VistaPower::LogOff => ShutDownChoice::LogOff,
+        VistaPower::Restart => ShutDownChoice::Restart,
+        VistaPower::Sleep => ShutDownChoice::StandBy,
+        VistaPower::ShutDown => ShutDownChoice::ShutDown,
+    });
+}
+
+/// Locks the session (Vista's lock button): Windows' own lock screen.
+pub fn lock() {
+    shut_down(ShutDownChoice::SwitchUser);
+}
+
 /// Shuts down, restarts, logs off or sleeps. (Windows' own shutdown.exe does the first two,
 /// so Windows asks programs with unsaved work as usual.)
 fn shut_down(choice: ShutDownChoice) {
