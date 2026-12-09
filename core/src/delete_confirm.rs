@@ -213,7 +213,14 @@ pub struct ConfirmWindow {
     pressed: Option<Part>,
     active: bool,
     keys: bool,
+    /// How much taller than its template the box is (`layout`): 0 unless the question's lines would
+    /// reach its buttons (a very long name), then the buttons and the bottom move down by that much
+    /// so no line is cut or covered (2026-12-09).
+    taller: i32,
 }
+
+/// The gap kept between the question's last line and the buttons when the box grows.
+const ABOVE_BUTTONS: i32 = 6;
 
 impl ConfirmWindow {
     /// `by_keyboard`: opened by a key (Del), so Windows 2000 underlines the access keys from the
@@ -227,6 +234,7 @@ impl ConfirmWindow {
             pressed: None,
             active: true,
             keys: era.always_shows_keys() || by_keyboard,
+            taller: 0,
         }
     }
 }
@@ -238,9 +246,15 @@ impl Form for ConfirmWindow {
         self.question.title()
     }
     fn size(&self) -> (i32, i32) {
-        self.question.layout().size
+        let (w, h) = self.question.layout().size;
+        (w, h + self.taller)
     }
-    fn layout(&mut self, _: &Fonts) {}
+    fn layout(&mut self, fonts: &Fonts) {
+        // The template's size as measured; taller only when the lines would reach the buttons.
+        let l = self.question.layout();
+        let lines = dialog::wrap(fonts.regular, &self.question.text(), l.text_right - l.text.0).len() as i32;
+        self.taller = (l.text.1 + 13 * lines + ABOVE_BUTTONS - l.yes.y).max(0);
+    }
     fn paint(&self, fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts) {
         let l = self.question.layout();
         let close = ButtonLook {
@@ -283,9 +297,10 @@ impl Form for ConfirmWindow {
     }
     fn rect(&self, part: Part) -> Option<Rect> {
         let l = self.question.layout();
+        let down = |r: Rect| Rect::new(r.x, r.y + self.taller, r.w, r.h);
         Some(match part {
-            Part::Yes => l.yes,
-            Part::No => l.no,
+            Part::Yes => down(l.yes),
+            Part::No => down(l.no),
             Part::Close => window::title_button_rect(l.size.0, TitleButton::Close),
         })
     }
@@ -353,6 +368,38 @@ impl Form for ConfirmWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 2026-12-09 (the check after Hearts' cut question): the delete questions keep their measured
+    /// templates, and a name so long that its lines would reach the buttons (Windows allows 255
+    /// characters) makes the box taller instead of cutting or covering a line, in every look.
+    #[test]
+    fn a_long_name_never_reaches_the_buttons() {
+        use crate::text::Font;
+        let ms = Font::parse(include_str!("../tests/fixtures/ms-sans-serif-11px.font")).unwrap();
+        let tahoma = Font::parse(include_str!("../tests/fixtures/tahoma-11px.font")).unwrap();
+        let spaced: String = std::iter::repeat_n("Wide words", 26).collect::<Vec<_>>().join(" ").chars().take(255).collect();
+        let solid: String = "W".repeat(255);
+        for (era, font) in [(Era::Win95, &ms), (Era::Win98, &ms), (Era::Win2000, &tahoma)] {
+            let fonts = Fonts { regular: font, bold: font };
+            for name in ["New Text Document", spaced.as_str(), solid.as_str()] {
+                for q in [Question::File(name.into()), Question::Folder(name.into()), Question::EmptyOne(name.into()), Question::RemoveFromBand(name.into())] {
+                    let template = q.layout().size;
+                    let l = q.layout();
+                    let mut w = ConfirmWindow::new(era, q, false);
+                    w.layout(&fonts);
+                    let lines = dialog::wrap(font, &w.question.text(), l.text_right - l.text.0).len() as i32;
+                    let yes = w.rect(Part::Yes).unwrap();
+                    assert!(l.text.1 + 13 * lines + ABOVE_BUTTONS <= yes.y, "{era:?}: {lines} lines reach the buttons");
+                    assert!(yes.y + yes.h + (l.size.1 - l.yes.y - l.yes.h) <= w.size().1, "the buttons inside the box");
+                    if name.len() < 30 {
+                        assert_eq!(w.size(), template, "{era:?}: a short name keeps the measured box");
+                    } else {
+                        assert!(w.size().1 > template.1, "{era:?}: 255 characters did reach the buttons in the template");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn each_question_has_its_windows_title_and_words() {

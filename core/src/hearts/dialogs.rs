@@ -70,7 +70,19 @@ pub struct HeartsDialog {
     pressed: Option<Part>,
     active: bool,
     keys: bool,
+    /// "Do you want to play again?"'s box width (`layout`): at least 185 (Bevel95's PROVISIONAL box,
+    /// never measured on a Reference PC), wider as its words need in the look's letters, as a message
+    /// box grows with its text (2026-12-09: the words were cut in every look, "play agai" under XP).
+    play_again_w: i32,
 }
+
+/// The play-again question's words, and its box: the picture at (14, 33), the words at (62, 42) (XP's
+/// message box 3 further right and 1 lower, as `paint_app::question`), Yes and No 75 x 23 at y 82.
+const PLAY_AGAIN: &str = "Do you want to play again?";
+const PLAY_AGAIN_W: i32 = 185;
+/// The margin right of the words when the box must grow, as the shared question box sizes itself
+/// (`paint_app::question`'s RIGHT, the same in every look).
+const PLAY_AGAIN_RIGHT: i32 = 12;
 
 impl HeartsDialog {
     pub fn welcome(era: Era, name: &str) -> HeartsDialog {
@@ -94,7 +106,7 @@ impl HeartsDialog {
     }
 
     fn new(kind: Kind, era: Era, fields: Vec<String>, speed: Speed, focus: Part) -> HeartsDialog {
-        HeartsDialog { kind, era, fields, speed, focus, pressed: None, active: true, keys: era.always_shows_keys() }
+        HeartsDialog { kind, era, fields, speed, focus, pressed: None, active: true, keys: era.always_shows_keys(), play_again_w: PLAY_AGAIN_W }
     }
 
     fn field_rect(&self, i: usize) -> Option<Rect> {
@@ -132,7 +144,9 @@ impl HeartsDialog {
             Kind::Quote => vec![(Part::Ok, px(76, 52, 50, 14), "OK")],
             Kind::About { .. } => vec![(Part::Ok, shell_about::button(self.era), "OK")],
             Kind::PlayAgain => {
-                vec![(Part::Ok, Rect::new(14, 82, 75, 23), "&Yes"), (Part::Cancel, Rect::new(95, 82, 75, 23), "&No")]
+                // In the middle of the box, as a message box places them (14 from the left in 185).
+                let x = (self.play_again_w - (2 * 75 + 6)) / 2;
+                vec![(Part::Ok, Rect::new(x, 82, 75, 23), "&Yes"), (Part::Cancel, Rect::new(x + 81, 82, 75, 23), "&No")]
             }
         }
     }
@@ -161,13 +175,18 @@ impl Form for HeartsDialog {
             Kind::Options => (180, 148),
             Kind::Quote => (165, 73),
             Kind::About { .. } => return shell_about::size(self.era),
-            Kind::PlayAgain => return (185, 119),
+            Kind::PlayAgain => return (self.play_again_w, 119),
         };
         let r = px(0, 0, w, h);
         (r.w + 2 * window::FRAME, r.h + window::CLIENT_Y + window::FRAME)
     }
 
-    fn layout(&mut self, _: &Fonts) {}
+    fn layout(&mut self, fonts: &Fonts) {
+        // The box grows with its words, as a message box does (`paint_app::question`'s rule), never
+        // narrower than 185.
+        let need = 62 + fonts.regular.measure(PLAY_AGAIN) + PLAY_AGAIN_RIGHT;
+        self.play_again_w = if need > PLAY_AGAIN_W { need } else { PLAY_AGAIN_W };
+    }
 
     fn paint(&self, fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts) {
         let c = &theme.colors;
@@ -214,7 +233,9 @@ impl Form for HeartsDialog {
                 } else {
                     fb.draw_icon(&crate::icons::WARNING.icon(), 14, 33);
                 }
-                font.draw(fb, 62, 42, "Do you want to play again?", c.text);
+                // XP's message box puts its words 3 further right and 1 lower (`paint_app::question`).
+                let (dx, dy) = if theme.colors.luna { (3, 1) } else { (0, 0) };
+                font.draw(fb, 62 + dx, 42 + dy, PLAY_AGAIN, c.text);
             }
             Kind::About { memory } => shell_about::paint(
                 fb,
@@ -454,5 +475,29 @@ mod tests {
             HeartsDialog::options(Era::Win95, Speed::Normal, &["Pauline".into(), "Michele".into(), "Ben".into()]);
         o.access('f');
         assert_eq!(o.speed, Speed::Fast);
+    }
+
+    /// 2026-12-09: the question's last word was cut: "play agai" under the XP style, and in 95's and
+    /// 98's MS Sans Serif too (its words are 129 wide, from 62 in a box of 185). The box grows with
+    /// its words as the shared question box does, its buttons in the middle; the words (XP's 3
+    /// further right) always end inside it.
+    #[test]
+    fn the_play_again_question_fits_its_words() {
+        use crate::text::Font;
+        let ms = Font::parse(include_str!("../../tests/fixtures/ms-sans-serif-11px.font")).unwrap();
+        let tahoma = Font::parse(include_str!("../../tests/fixtures/tahoma-11px.font")).unwrap();
+        for (era, font) in [(Era::Win95, &ms), (Era::Win98, &ms), (Era::Win2000, &tahoma)] {
+            let mut d = HeartsDialog::play_again(era);
+            assert_eq!(d.size().0, 185, "before its layout");
+            d.layout(&Fonts { regular: font, bold: font });
+            let (w, h) = d.size();
+            let words_end = 62 + 3 + font.measure(PLAY_AGAIN);
+            assert!(words_end < w - window::FRAME, "{era:?}: the words end at {words_end}, the box is {w}");
+            assert_eq!(h, 119);
+            let b = d.buttons();
+            let (left, right) = (b[0].1.x, w - (b[1].1.x + b[1].1.w));
+            assert!((left - right).abs() <= 1, "{era:?}: the buttons in the middle ({left}, {right})");
+            println!("{era:?}: box {w}, words {}", font.measure(PLAY_AGAIN));
+        }
     }
 }
