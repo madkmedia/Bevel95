@@ -49,10 +49,11 @@ foreach ($needed in @($Qemu, (Join-Path $VmRoot 'vm'), (Join-Path $VmRoot 'iso')
 # with Vga = 'cirrus').
 # Vista (32 bit) runs on QEMU's ordinary PC with two emulated cores (no hardware acceleration is
 # used), Windows' own Standard VGA Graphics Adapter on the standard VGA (no WDDM driver, so Vista
-# Basic and no glass), a USB tablet for exact pointer places (Move-Mouse with 1024 768), and an
-# HD Audio card that plays nothing (Vista has its driver: the usual speaker icon). Start it with
-# a fixed -Clock (the install day) so the 30-day activation grace never runs out. Do not add
-# -Sound: the audio device is already in its flags.
+# Basic and no glass; that driver keeps the screen at 800x600 True Color), a USB tablet for exact
+# pointer places (Move-Mouse with 800 600), and an HD Audio card that plays nothing (Vista's first
+# release finds no output on it and shows the speaker crossed out). Start it with a fixed -Clock
+# so the 30-day activation grace never runs out. Do not add -Sound: the audio device is already
+# in its flags.
 $VistaFlags = @('-smp', '2', '-accel', 'tcg,thread=multi', '-audiodev', 'none,id=snd0', '-device', 'intel-hda', '-device', 'hda-duplex,audiodev=snd0')
 $VmConfig = @{
     win95   = @{ Port = 4495; Mem = 64;  Cpu = 'pentium';  Disk = '512M'; Iso = 'win95_osr2*';  Tablet = $false; Bus = 'ide'; Machine = 'pc'; Vga = 'std'; Flags = @('-accel', 'tcg,one-insn-per-tb=on') }
