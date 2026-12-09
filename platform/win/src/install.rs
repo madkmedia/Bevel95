@@ -1991,6 +1991,10 @@ fn update(bundle: &Bundle, dir: &Path) -> bool {
     not_started_here(bundle, &format!("{NAME} was updated in\n{}\nbut could not be started.\n\nStart it with the {NAME} shortcut on your desktop.", dir.display()))
 }
 
+/// The installed-apps entry's Publisher: the project's public name, the one on its releases (and the
+/// installer's `AppPublisher`). An update rewrites it over an older entry's.
+pub const PUBLISHER: &str = "madkmedia";
+
 /// The installed-apps entry's key (under HKEY_CURRENT_USER).
 fn entry_key() -> String {
     autostart::base_key() + "\\Uninstall\\Bevel95"
@@ -2002,8 +2006,7 @@ fn entry_values(dir: &Path, size_kb: u32) -> Vec<(&'static str, RegValue)> {
     [
         ("DisplayName", RegValue::Text(NAME.to_string())),
         ("DisplayVersion", RegValue::Text(VERSION.to_string())),
-        // PROVISIONAL: the publisher is the name until the owner decides.
-        ("Publisher", RegValue::Text(NAME.to_string())),
+        ("Publisher", RegValue::Text(PUBLISHER.to_string())),
         ("DisplayIcon", RegValue::Text(format!("{},0", exe.display()))),
         ("InstallLocation", RegValue::Text(dir.display().to_string())),
     ]
@@ -4677,7 +4680,9 @@ mod tests {
             _ => panic!("{name}"),
         };
         assert_eq!(text("DisplayName"), NAME);
-        assert_eq!(text("Publisher"), NAME, "PROVISIONAL: the name until the owner decides");
+        assert_eq!(text("Publisher"), "madkmedia", "the project's public name, as on its releases");
+        // The same as the installer's own (Inno's AppPublisher).
+        assert!(include_str!("../../../tools/installer/bevel95.iss").lines().any(|l| l.trim_end() == format!("AppPublisher={PUBLISHER}")));
         assert_eq!(text("DisplayVersion"), VERSION);
         // (No uninstaller in that made-up folder: the old command, Remove without an uninstaller.)
         assert_eq!(text("UninstallString"), "\"C:\\Users\\someone\\AppData\\Local\\Bevel95\\bevel95.exe\" --uninstall");
