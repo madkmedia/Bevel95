@@ -10,9 +10,10 @@
 #      list (export-private-words.txt in the private folder: BEVEL95_PRIVATE, default this
 #      checkout's untracked private\; kind|regex per line). A hit names the kind, the file and the
 #      line, never the text itself. Without the list it stops: the list is never tracked, so that
-#      it is never published. One exemption: binary picture data in art\assets is not searched
-#      for the general shape of an e-mail address (chance bytes fall into it), only for the rest
-#      of the list (see `$pictureData` below).
+#      it is never published. One exemption: binary picture data in art\assets and the tests'
+#      golden pictures (core\tests\golden\*.png) is not searched for the general shape of an
+#      e-mail address (chance bytes fall into it), only for the rest of the list (see
+#      `$pictureData` below).
 #   3. The commits not yet pushed (those that no remote branch known here holds): every author
 #      and committer must be the public identity, and no message may hold a private word or a
 #      note about an AI helper (Co-Authored-By, "Generated with"). The one exception: a message
@@ -140,7 +141,9 @@ $latin = [Text.Encoding]::GetEncoding(28591)
 # e-mail kind that matches any address (a made-up one, built below so that this file holds none);
 # every other kind of the list, the owner's own addresses included, is still searched in those
 # files, and every text or source file is searched for everything, the shape included.
-$pictureData = '^art/assets/.*\.(rgba|png|glyphs|i4|palrle)$'
+# The tests' golden pictures (compressed pixels drawn by the tests themselves) are the same case:
+# six bytes of core/tests/golden/winxp-folder-header-hot.png fell into the shape on 2026-12-09.
+$pictureData = '^(art/assets/.*\.(rgba|png|glyphs|i4|palrle)|core/tests/golden/.*\.png)$'
 $madeUp = 'someone' + [char]64 + 'example.org'
 $shapeOnly = @($kinds | Where-Object { $_.Kind -ieq 'e-mail' -and $_.Regex.IsMatch($madeUp) })
 function Scan([string]$text, [string]$where, [bool]$pixels = $false) {
