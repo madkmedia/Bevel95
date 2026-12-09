@@ -707,10 +707,13 @@ fn uninstaller_in(dir: &Path) -> Option<PathBuf> {
 /// The uninstaller's arguments when Bevel95 or the installed-apps entry starts it: `/SILENT` skips Inno's
 /// own "Are you sure" (Bevel95's own question, No the default, comes instead) and shows Inno's progress;
 /// Bevel95's questions are still asked (only `/VERYSILENT`, or `/SILENT` with `/SUPPRESSMSGBOXES`, makes
-/// them silent: the script's `BevelSilent`, as for the installer). The entry carries no
-/// QuietUninstallString (the review of 2026-12-06): Windows' own tools prefer it when it is there, which
-/// would remove Bevel95 with no question at all; a caller that wants silence adds the switches itself.
+/// them silent: the script's `BevelSilent`, as for the installer). Windows' own Settings run this one.
 const UNINSTALLER_ASKS: &str = "/SILENT";
+
+/// The uninstaller's arguments in the entry's QuietUninstallString (back since 2026-12-09, once the
+/// silent rules were settled: settings and data kept, nothing removed while a program of the copy is
+/// open, Windows' taskbar and pointers given back first): no question and no message at all.
+const UNINSTALLER_QUIET: &str = "/VERYSILENT /SUPPRESSMSGBOXES";
 
 // `--prepare-uninstall`'s answers to the uninstaller (the review of 2026-12-06, S1 and S5): every
 // answer but 0 is a number no other job of Bevel95's and no older bevel95.exe returns for this
@@ -2020,12 +2023,21 @@ fn entry_values(dir: &Path, size_kb: u32) -> Vec<(&'static str, RegValue)> {
     .collect()
 }
 
-/// The entry's Uninstall command for the copy in `dir`: Inno Setup's uninstaller when the copy has one
-/// (`with_uninstaller`; the installer made it); else the old `"bevel95.exe" --uninstall`, Remove
-/// without an uninstaller (`remove_here`). Never a QuietUninstallString (`UNINSTALLER_ASKS`).
+/// The entry's Uninstall commands for the copy in `dir`: Inno Setup's uninstaller when the copy has one
+/// (`with_uninstaller`; the installer made it), `UninstallString` asking Bevel95's question
+/// (`UNINSTALLER_ASKS`) and `QuietUninstallString` without any (`UNINSTALLER_QUIET`: tools that remove
+/// programs without questions, such as Windows' package manager, run that one, and without it they run
+/// the asking one). A silent removal keeps the person's settings and data, removes nothing while one of
+/// the copy's programs is open (exit code 1), and gives Windows' taskbar and pointers back first
+/// (`remove_with`; 2026-12-09). Else the old `"bevel95.exe" --uninstall`, Remove without an
+/// uninstaller (`remove_here`), and no quiet command.
 fn uninstall_strings(dir: &Path, with_uninstaller: bool) -> Vec<(&'static str, RegValue)> {
     if with_uninstaller {
-        vec![("UninstallString", RegValue::Text(format!("\"{}\" {UNINSTALLER_ASKS}", dir.join(UNINSTALLER).display())))]
+        let uninstaller = dir.join(UNINSTALLER);
+        vec![
+            ("UninstallString", RegValue::Text(format!("\"{}\" {UNINSTALLER_ASKS}", uninstaller.display()))),
+            ("QuietUninstallString", RegValue::Text(format!("\"{}\" {UNINSTALLER_QUIET}", uninstaller.display()))),
+        ]
     } else {
         vec![("UninstallString", RegValue::Text(format!("\"{}\" --uninstall", dir.join(package::BAR).display())))]
     }
@@ -2043,12 +2055,15 @@ fn installed_size_kb(dir: &Path) -> u32 {
 /// Writes (or refreshes) the entry in Windows' list of installed apps for the copy in `dir`. True
 /// when it was written.
 fn write_entry(dir: &Path) -> bool {
-    // No quiet command, whatever an earlier version wrote: Windows' tools would prefer it and remove
-    // Bevel95 without its question (the review of 2026-12-06).
-    if let Err(e) = autostart::delete_value(&entry_key(), "QuietUninstallString") {
+    let values = entry_values(dir, installed_size_kb(dir));
+    // A copy without the uninstaller has no quiet command: one an earlier entry held is taken away
+    // (it would name an uninstaller that is not there). With it, the value is written below.
+    if !values.iter().any(|(n, _)| *n == "QuietUninstallString")
+        && let Err(e) = autostart::delete_value(&entry_key(), "QuietUninstallString")
+    {
         log(&format!("setup: the installed-apps entry's QuietUninstallString could not be removed: {e}"));
     }
-    match autostart::write_values(&entry_key(), &entry_values(dir, installed_size_kb(dir))) {
+    match autostart::write_values(&entry_key(), &values) {
         Ok(()) => {
             log(&format!("setup: the installed-apps entry was written (version {VERSION})"));
             true
@@ -4691,18 +4706,21 @@ mod tests {
         assert!(values.iter().any(|(n, v)| *n == "EstimatedSize" && matches!(v, RegValue::Number(15_000))));
         assert_eq!(entry_key(), "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Bevel95");
         // A copy the installer made has Inno Setup's uninstaller: the entry runs it, /SILENT (Bevel95's own
-        // question instead of Inno's). Never a quiet command (the review of 2026-12-06): Windows' tools
-        // would prefer it and remove Bevel95 without a question.
+        // question instead of Inno's), and its quiet command /VERYSILENT /SUPPRESSMSGBOXES (2026-12-09:
+        // tools that remove programs without questions run that one).
         let with = uninstall_strings(dir, true);
         let of = |name: &str| match with.iter().find(|(n, _)| *n == name) {
             Some((_, RegValue::Text(t))) => t.clone(),
             _ => panic!("{name}"),
         };
         assert_eq!(of("UninstallString"), "\"C:\\Users\\someone\\AppData\\Local\\Bevel95\\unins000.exe\" /SILENT");
-        assert_eq!(with.len(), 1, "no QuietUninstallString");
+        assert_eq!(of("QuietUninstallString"), "\"C:\\Users\\someone\\AppData\\Local\\Bevel95\\unins000.exe\" /VERYSILENT /SUPPRESSMSGBOXES");
+        assert_eq!(with.len(), 2);
+        assert_eq!(uninstall_strings(dir, false).len(), 1, "without the uninstaller: no quiet command");
+        // write_entry deletes a quiet command only when it writes none (a copy without the uninstaller).
         let source = include_str!("install.rs");
         let write_entry_body = source.split("fn write_entry(").nth(1).unwrap().split("\n}\n").next().unwrap();
-        assert!(write_entry_body.starts_with("dir: &Path) -> bool {\n    // No quiet command") && write_entry_body.contains("delete_value(&entry_key(), \"QuietUninstallString\")"), "an earlier quiet command is always deleted");
+        assert!(write_entry_body.contains("if !values.iter().any(|(n, _)| *n == \"QuietUninstallString\")\n        && let Err(e) = autostart::delete_value(&entry_key(), \"QuietUninstallString\")"));
         // On disk: only with both of Inno's files is there an uninstaller.
         let scratch = std::env::temp_dir().join(format!("bevel95-uninstaller-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&scratch);
