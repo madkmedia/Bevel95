@@ -148,8 +148,11 @@ impl Hosted for WelcomeHost {
             Part::TitleClose => {}
             // The look's mouse pointers previewed at once, as the look is (saved only at OK).
             Part::Pointers => {
-                if let Some(setting) = kit::with::<WelcomeHost, _>(|h| h.form.welcome.answers.pointers.setting) {
-                    crate::pointers::set_setting(setting);
+                if let Some(choice) = kit::with::<WelcomeHost, _>(|h| h.form.welcome.answers.pointers) {
+                    crate::pointers::set_setting(choice.setting);
+                    if choice.retry {
+                        crate::pointers::retry();
+                    }
                     crate::bar::sync_pointers();
                 }
             }
@@ -250,7 +253,7 @@ pub fn open(trial: bool) {
             windows_key: with_app(|app| app.windows_key).unwrap_or(settings.windows_key),
             start_with_windows: crate::autostart::is_on(),
             update_check: crate::update_check::enabled(),
-            pointers: bevel_core::properties::PointerChoice { setting: crate::pointers::setting(), facts: crate::pointers::facts() },
+            pointers: bevel_core::properties::PointerChoice::new(crate::pointers::setting(), crate::pointers::facts()),
         };
         let pointers = crate::pointers::setting();
         // A size the row does not list shows none chosen and is kept unless another is clicked.

@@ -99,20 +99,49 @@ pub struct PointerChoice {
     pub setting: Option<bool>,
     /// Windows' pointer settings as read when the window opened.
     pub facts: crate::system_pointers::Facts,
+    /// The bar stepped aside as the window opened (`pointer_rule::Aside`): the box stays as the
+    /// person set it, the line under it says why Windows' own show.
+    pub aside: Option<crate::pointer_rule::Aside>,
+    /// The person clicked the box and left it ticked: at OK or Apply the bar tries afresh (the
+    /// "put them back" route: untick and tick).
+    pub retry: bool,
 }
 
 impl PointerChoice {
+    pub fn new(setting: Option<bool>, facts: crate::system_pointers::Facts) -> PointerChoice {
+        PointerChoice { setting, facts, aside: None, retry: false }
+    }
+
     /// Whether the look's pointers show with this choice (the box's tick).
     pub fn on(self) -> bool {
         crate::system_pointers::decide(self.setting, self.facts).is_on()
     }
 
-    /// The plain line under the box (ours, PROVISIONAL): why it is as it is.
-    pub fn note(self) -> &'static str {
+    /// A click on the box: its tick flips. When the new tick is what the default gives anyway on
+    /// this PC (with its facts), the setting is absent again rather than an explicit yes or no (the
+    /// review of 2026-12-08, 6: off and on again must not turn "on unless the person has a scheme of
+    /// their own" into "always on"). Left ticked, the bar tries afresh at OK or Apply.
+    pub fn flip(&mut self) {
+        let want = !self.on();
+        let default = crate::system_pointers::decide(None, self.facts).is_on();
+        self.setting = if want == default { None } else { Some(want) };
+        self.retry = want;
+    }
+
+    /// The plain lines under the box (ours, PROVISIONAL): why it is as it is.
+    pub fn notes(self) -> &'static [&'static str] {
+        use crate::pointer_rule::Aside;
+        use crate::system_pointers::Decision;
         match crate::system_pointers::decide(self.setting, self.facts) {
-            crate::system_pointers::Decision::Accessibility => "Windows' larger or colored pointers are kept.",
-            crate::system_pointers::Decision::OwnScheme => "Your own pointer scheme is kept unless ticked.",
-            _ => "Windows' own pointers return when Bevel95 ends.",
+            Decision::Accessibility => &["Windows' larger or colored pointers are kept."],
+            Decision::OwnScheme => &["Your own pointer scheme is kept unless ticked."],
+            Decision::On if !self.retry && self.aside == Some(Aside::OtherProgram) => {
+                &["Another program changed the mouse pointers,", "so Bevel95 left them alone."]
+            }
+            Decision::On if !self.retry && self.aside == Some(Aside::Unbuildable) => {
+                &["This look's pointers could not be loaded;", "Windows' own are shown."]
+            }
+            _ => &["Windows' own pointers return when Bevel95 ends."],
         }
     }
 }
@@ -978,12 +1007,9 @@ impl Properties {
         }
         let v = &mut self.values;
         match part {
-            // Ticked or unticked by the person: from then on their word (`Some`), whatever their
-            // scheme (`system_pointers::decide`).
-            Part::Check(Check::Pointers) => {
-                let on = v.pointers.on();
-                v.pointers.setting = Some(!on);
-            }
+            // Ticked or unticked by the person: their word (`Some`) where it differs from what the
+            // default gives on this PC, absent where it is the same (`PointerChoice::flip`).
+            Part::Check(Check::Pointers) => v.pointers.flip(),
             Part::Check(c) => {
                 let b = check_value(v, c);
                 *b = !*b;
@@ -1451,6 +1477,12 @@ const SHORTCUTS_CHECK: (i32, i32) = (36, 328);
 const POINTERS_GROUP: Rect = Rect::new(24, 241, 296, 62);
 const POINTERS_CHECK: (i32, i32) = (36, 258);
 const POINTERS_NOTE_Y: i32 = 276;
+
+/// Where the note under the pointers' box begins: two lines (the bar stepped aside: the review of
+/// 2026-12-08, 4) begin 2 rows higher, so both stay inside the group.
+const fn pointers_note_y(lines: usize) -> i32 {
+    if lines > 1 { POINTERS_NOTE_Y - 2 } else { POINTERS_NOTE_Y }
+}
 
 /// The Theme page (brief 123, the owner: "In general I think we need a new 'Theme' tab in
 /// settings so we have more space"; ours, PROVISIONAL): the Look group and, beside it, the Colors
@@ -2164,7 +2196,8 @@ pub fn paint(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, p: &Properties,
             check(fb, Part::Check(Check::UpdateCheck), UPDATES_CHECK.0, UPDATES_CHECK.1);
             group_box(fb, c, font, POINTERS_GROUP, "Mouse pointers", false);
             check(fb, Part::Check(Check::Pointers), POINTERS_CHECK.0, POINTERS_CHECK.1);
-            lines(fb, 36, POINTERS_NOTE_Y, &[p.values.pointers.note()]);
+            let notes = p.values.pointers.notes();
+            lines(fb, 36, pointers_note_y(notes.len()), notes);
             if p.values.portable {
                 group_box(fb, c, font, SHORTCUTS_GROUP, "Desktop shortcuts", false);
                 check(fb, Part::Check(Check::DesktopShortcuts), SHORTCUTS_CHECK.0, SHORTCUTS_CHECK.1);
@@ -3482,7 +3515,7 @@ mod tests {
         use crate::system_pointers::Facts;
         let own = Facts { own_scheme: true, accessibility: false };
         let access = Facts { own_scheme: false, accessibility: true };
-        let with = |setting, facts| Properties::new(Sheet::Bevel95, Era::Win98, Values { pointers: PointerChoice { setting, facts }, ..values() });
+        let with = |setting, facts| Properties::new(Sheet::Bevel95, Era::Win98, Values { pointers: PointerChoice::new(setting, facts), ..values() });
         let p = with(None, Facts::default());
         assert!(p.is_checked(Check::Pointers) && p.enabled(Part::Check(Check::Pointers)));
         let mut p = with(None, own);
@@ -3491,7 +3524,36 @@ mod tests {
         assert_eq!(p.values.pointers.setting, Some(true), "ticked by the person");
         assert!(p.is_checked(Check::Pointers) && p.enabled(Part::Apply));
         assert!(p.choose(Part::Check(Check::Pointers)));
-        assert_eq!(p.values.pointers.setting, Some(false));
+        assert_eq!(p.values.pointers.setting, None, "back to what the default gives here: absent again, not `no`");
+        assert!(!p.is_checked(Check::Pointers));
+        // The review of 2026-12-08, 6: off and on again on a PC where the default is on leaves the
+        // setting absent (still "on unless a scheme of the person's own"), never "always on".
+        let mut p = with(None, Facts::default());
+        assert!(p.choose(Part::Check(Check::Pointers)));
+        assert_eq!(p.values.pointers.setting, Some(false), "off differs from the default here");
+        assert!(!p.values.pointers.retry);
+        assert!(p.choose(Part::Check(Check::Pointers)));
+        assert_eq!(p.values.pointers.setting, None);
+        assert!(p.values.pointers.retry, "left ticked: the bar tries afresh (the put-them-back route)");
+        let mut p = with(Some(false), Facts::default());
+        assert!(p.choose(Part::Check(Check::Pointers)));
+        assert_eq!(p.values.pointers.setting, None, "an explicit no ticked: absent");
+        let mut p = with(Some(true), own);
+        assert!(p.choose(Part::Check(Check::Pointers)));
+        assert_eq!(p.values.pointers.setting, None, "unticked over the person's own scheme: the default again");
+        // The truthful line while the bar stepped aside; the default line once the person ticked
+        // the box again (the bar tries afresh at OK or Apply).
+        use crate::pointer_rule::Aside;
+        for aside in [Aside::OtherProgram, Aside::Unbuildable] {
+            let p = with(None, Facts::default());
+            let mut choice = p.values.pointers;
+            choice.aside = Some(aside);
+            assert_eq!(choice.notes().len(), 2);
+            assert_ne!(choice.notes(), PointerChoice::new(None, Facts::default()).notes());
+            choice.flip();
+            choice.flip();
+            assert_eq!(choice.notes(), PointerChoice::new(None, Facts::default()).notes());
+        }
         for setting in [None, Some(true), Some(false)] {
             let mut p = with(setting, access);
             assert!(!p.is_checked(Check::Pointers) && !p.enabled(Part::Check(Check::Pointers)));
@@ -3502,8 +3564,16 @@ mod tests {
         let tahoma = Font::parse(include_str!("../tests/fixtures/tahoma-11px.font")).unwrap();
         for font in [&sans, &tahoma] {
             for facts in [Facts::default(), own, access] {
-                let line = PointerChoice { setting: None, facts }.note();
-                assert!(36 + font.measure(line) <= POINTERS_GROUP.right() - 8, "{line}");
+                for aside in [None, Some(Aside::OtherProgram), Some(Aside::Unbuildable)] {
+                    let notes = PointerChoice { aside, ..PointerChoice::new(None, facts) }.notes();
+                    for line in notes {
+                        assert!(36 + font.measure(line) <= POINTERS_GROUP.right() - 8, "{line}");
+                    }
+                    // Two lines 13 apart stay above the group's bottom edge.
+                    let y = pointers_note_y(notes.len());
+                    assert!(y >= POINTERS_CHECK.1 + 15, "under the box's label");
+                    assert!(y + 13 * (notes.len() as i32 - 1) + font.height <= POINTERS_GROUP.bottom() - 2, "{notes:?}");
+                }
             }
         }
         assert!(SHORTCUTS_GROUP.bottom() <= PAGE.bottom(), "the portable copy's group still fits under it");

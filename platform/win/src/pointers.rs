@@ -1,5 +1,6 @@
 //! The look's mouse pointers for the whole screen while the bar runs (decisions.md, "The look's
-//! mouse pointers"; the rules and pictures are `bevel_core::system_pointers`).
+//! mouse pointers" and its "Repairs after the review of 2026-12-08"; the pictures are
+//! `bevel_core::system_pointers`, what to do when is `bevel_core::pointer_rule`).
 //!
 //! Put on with `SetSystemCursor` for each of the fourteen roles (it takes the pointer it is given
 //! and destroys it later: each apply makes new ones), all or none: every pointer is made first, and
@@ -7,29 +8,28 @@
 //! which makes Windows load the person's own pointers again from their settings. Nothing is ever
 //! written: no registry value, no scheme, no file; a pointer setting of the person's is only read.
 //!
-//! `sync` (the bar's tick) keeps what shows equal to what should: the look's pointers while the bar
-//! is the person's taskbar and the rule says so (`system_pointers::decide`), Windows' own otherwise.
-//! When Windows loads its own pointers again by itself (the person's Mouse settings, a theme, a
-//! display change, a session coming back), the next look at the arrow (once a second while applied)
-//! or the notification (`windows_reloaded`) finds it; the person's settings are read again and the
-//! look's pointers come back at most once a second, unless the person has chosen something of their
-//! own meanwhile. Never a fight: after `MAX_REAPPLIES` within `REAPPLY_WINDOW` Bevel95 stops putting
-//! them back until the look, the size or the setting changes.
+//! This file only makes the calls: `sync` (the bar's tick) gathers what is seen (the look, the
+//! person's settings, the arrow once a second while the look's are on), asks the rule
+//! (`pointer_rule::Rule::step`) and does what it says. Before the first pointer of an apply goes on,
+//! the session's mark (a global atom, `pointer_rule::MARK`) is added; every give-back (this bar's,
+//! `--restore`, restore-taskbar.exe) reloads Windows' pointers only when that mark is there or this
+//! process knows its pointers are on, and takes the mark away after.
 
-use std::collections::VecDeque;
 use std::ptr::null_mut;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
-use bevel_core::system_pointers::{self as sp, Decision, Facts, Role, Set};
+use bevel_core::pointer_rule::{self as rule, Action, Arrow, Aside, GaveBack, Kind, Look, Mark, Outcome, Rule, Seen};
+use bevel_core::system_pointers::{self as sp, Decision, Facts, Role, Scheme, Set};
 use bevel_winkit::log::{log, log_win32};
 use bevel_winkit::util::wide;
-use windows_sys::Win32::Foundation::{ERROR_SUCCESS, GetLastError};
+use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS, GetLastError};
 use windows_sys::Win32::Graphics::Gdi::{BITMAP, DeleteObject, GetBitmapBits, GetObjectW, HBITMAP};
+use windows_sys::Win32::System::DataExchange::{GlobalAddAtomW, GlobalDeleteAtom, GlobalFindAtomW};
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_READ, REG_EXPAND_SZ, REG_SZ, RRF_RT_REG_DWORD, RegCloseKey, RegEnumValueW,
-    RegGetValueW, RegOpenKeyExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_EXPAND_SZ, REG_SZ, RRF_RT_REG_DWORD, RegCloseKey,
+    RegEnumValueW, RegGetValueW, RegOpenKeyExW,
 };
 use windows_sys::Win32::System::SystemInformation::GetWindowsDirectoryW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -37,59 +37,128 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SPI_SETCURSORS, SetSystemCursor, SystemParametersInfoW,
 };
 
-/// The look's pointers are on now (any thread may give them back: the panic hook).
-static APPLIED: AtomicBool = AtomicBool::new(false);
+/// This process may have pointers of Bevel95's on (any thread may give them back: the panic hook).
+/// Set before the first SetSystemCursor of an apply, cleared by a give-back that worked.
+static MAYBE_OURS: AtomicBool = AtomicBool::new(false);
 /// settings.txt's `pointers` (None: the default).
 static SETTING: Mutex<Option<bool>> = Mutex::new(None);
+/// Why the bar stepped aside (0 not, 1 another program, 2 a look that could not be made): read by
+/// Bevel95 Settings.
+static ASIDE: AtomicU8 = AtomicU8::new(0);
+/// The clock the rule is given (milliseconds since the first look).
+static START: OnceLock<Instant> = OnceLock::new();
 
-/// At most this many re-applies after Windows reloaded its own pointers within `REAPPLY_WINDOW`.
-const MAX_REAPPLIES: usize = 5;
-const REAPPLY_WINDOW: Duration = Duration::from_secs(60);
-/// How often the arrow is looked at while the look's pointers are on, and the least time between two
-/// re-applies.
-const LOOK_EVERY: Duration = Duration::from_secs(1);
-/// How often the person's pointer settings are read while they keep Windows' own pointers.
-const READ_EVERY: Duration = Duration::from_secs(2);
+/// How often the person's pointer settings are read while they keep Windows' own (milliseconds).
+const READ_EVERY: u64 = 2_000;
 
 #[derive(Default)]
 struct State {
-    /// What was put on: whose pointers at which factor, and the arrow's fingerprint just after.
-    applied: Option<((Set, i32), u64)>,
-    /// The person's pointer settings as last read (read at the start, on every notification and
-    /// before every re-apply).
+    /// Made at the first look, with the session's mark as it is then (an earlier bar's leftovers).
+    rule: Option<Rule>,
+    /// The person's pointer settings as last read (at the start, on every notification, while they
+    /// keep Windows' own every `READ_EVERY`, and when the arrow was replaced).
     facts: Option<Facts>,
-    facts_read: Option<Instant>,
+    facts_read: Option<u64>,
+    /// Read the facts again at the next look (a notification, a change of the setting).
+    read_facts: bool,
     /// The decision last logged.
-    logged: Option<(Decision, Option<(Set, i32)>)>,
-    last_look: Option<Instant>,
-    last_apply: Option<Instant>,
-    /// Windows said it reloaded its pointers (or may have): read the facts again and look.
-    reload: bool,
-    reapplies: VecDeque<Instant>,
-    /// Too many reloads in a row: left to Windows until the wanted look changes.
-    resting: Option<(Set, i32)>,
-    /// A failure is logged once per look.
-    failed: Option<(Set, i32)>,
+    logged: Option<(Decision, Look)>,
 }
 
 thread_local! {
     static STATE: std::cell::RefCell<State> = std::cell::RefCell::new(State::default());
 }
 
-/// settings.txt's `pointers`, at the start and whenever Bevel95 Settings or the welcome set it.
+fn now() -> u64 {
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+/// The session's mark: a global atom (the table lives as long as the session; nothing on disk).
+pub struct Atom {
+    name: Vec<u16>,
+}
+
+impl Atom {
+    pub fn named(name: &str) -> Atom {
+        Atom { name: wide(name) }
+    }
+
+    pub fn session() -> Atom {
+        Atom::named(rule::MARK)
+    }
+}
+
+impl Mark for Atom {
+    fn present(&self) -> bool {
+        // SAFETY: a null-terminated name.
+        unsafe { GlobalFindAtomW(self.name.as_ptr()) != 0 }
+    }
+    fn add(&self) -> bool {
+        // SAFETY: a null-terminated name.
+        unsafe { GlobalAddAtomW(self.name.as_ptr()) != 0 }
+    }
+    fn delete_one(&self) -> bool {
+        // SAFETY: a null-terminated name; the atom just found.
+        unsafe {
+            let atom = GlobalFindAtomW(self.name.as_ptr());
+            if atom == 0 {
+                return false;
+            }
+            GlobalDeleteAtom(atom);
+        }
+        true
+    }
+}
+
+/// settings.txt's `pointers`, at the start and whenever Bevel95 Settings or the welcome set it (a
+/// change of it is a new situation for the rule: a resting look is tried afresh).
 pub fn set_setting(setting: Option<bool>) {
     if let Ok(mut s) = SETTING.lock() {
         *s = setting;
     }
-    STATE.with(|s| {
-        let mut s = s.borrow_mut();
-        s.resting = None;
-        s.reload = true;
-    });
+    STATE.with(|s| s.borrow_mut().read_facts = true);
 }
 
 pub fn setting() -> Option<bool> {
     SETTING.lock().map(|s| *s).unwrap_or(None)
+}
+
+/// The person's "put them back" (the box unticked and ticked again, OK or Apply): the rule tries
+/// afresh at the next look.
+pub fn retry() {
+    let was = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.read_facts = true;
+        s.rule.as_mut().and_then(|r| {
+            let was = r.aside();
+            r.retry();
+            was
+        })
+    });
+    ASIDE.store(0, Ordering::SeqCst);
+    if was.is_some() {
+        log("pointers: the box was ticked again: Bevel95 tries the look's pointers afresh");
+    }
+}
+
+/// Why the bar stepped aside now, for Bevel95 Settings' line.
+pub fn aside() -> Option<Aside> {
+    match ASIDE.load(Ordering::SeqCst) {
+        1 => Some(Aside::OtherProgram),
+        2 => Some(Aside::Unbuildable),
+        _ => None,
+    }
+}
+
+fn publish_aside(a: Option<Aside>) {
+    ASIDE.store(
+        match a {
+            None => 0,
+            Some(Aside::OtherProgram) => 1,
+            Some(Aside::Unbuildable) => 2,
+        },
+        Ordering::SeqCst,
+    );
 }
 
 /// What Windows' pointer settings are now (read only).
@@ -97,24 +166,41 @@ pub fn facts() -> Facts {
     let size = read_dword("Software\\Microsoft\\Accessibility", "CursorSize");
     let kind = read_dword("Software\\Microsoft\\Accessibility", "CursorType");
     let base = read_dword("Control Panel\\Cursors", "CursorBaseSize");
+    let scheme = sp::scheme(&cursor_values(), &windows_dir(), windows_files());
     Facts {
-        accessibility: sp::accessibility(size, kind, base),
-        own_scheme: sp::own_scheme(&cursor_values(), &windows_dir()),
+        accessibility: sp::accessibility(size, kind, base) || scheme == Scheme::Accessibility,
+        own_scheme: scheme == Scheme::Own,
     }
 }
 
-/// What decides for the bar now, with the facts read last (read at once if never read).
-pub fn decision() -> Decision {
-    let facts = STATE.with(|s| s.borrow().facts).unwrap_or_else(facts);
-    sp::decide(setting(), facts)
+/// The files of Windows' registered pointer schemes other than the standard ones (read once).
+fn windows_files() -> &'static [String] {
+    static FILES: OnceLock<Vec<String>> = OnceLock::new();
+    FILES.get_or_init(|| {
+        let schemes: Vec<String> = text_values(
+            HKEY_LOCAL_MACHINE,
+            "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Control Panel\\Cursors\\Schemes",
+            8192,
+        )
+        .into_iter()
+        .map(|(_, v)| v)
+        .collect();
+        sp::windows_scheme_files(&schemes, &windows_dir())
+    })
 }
 
 /// Windows told the bar something after which it may have loaded its own pointers again
 /// (WM_SETTINGCHANGE for the pointers, a display or DPI change, a session coming back, a theme).
 pub fn windows_reloaded(why: &str) {
-    let applied = APPLIED.load(Ordering::SeqCst);
-    STATE.with(|s| s.borrow_mut().reload = true);
-    if applied {
+    let ours = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        s.read_facts = true;
+        s.rule.as_mut().is_some_and(|r| {
+            r.reloaded();
+            r.on().is_some()
+        })
+    });
+    if ours {
         log(&format!("pointers: Windows may have loaded its own pointers again ({why}): looking"));
     }
 }
@@ -123,210 +209,278 @@ pub fn windows_reloaded(why: &str) {
 /// the person's taskbar, `None` while it is not (switched to Windows' taskbar, the session ending, a
 /// panic). Cheap when nothing changed; called by the bar's tick and after every change of look,
 /// style, size or the setting.
-pub fn sync(look: Option<(Set, i32)>) {
-    let now = Instant::now();
-    let Some(look) = look else {
-        give_back("the bar is not the taskbar now");
-        return;
-    };
-    let reload = STATE.with(|s| std::mem::take(&mut s.borrow_mut().reload));
-    // While the person's settings keep Windows' own pointers (accessibility pointers, a scheme of
-    // their own), they are read again every `READ_EVERY`: no message says when they change back.
-    let stale = STATE.with(|s| {
-        let s = s.borrow();
-        let keeping =
-            s.facts.is_some_and(|f| matches!(sp::decide(setting(), f), Decision::Accessibility | Decision::OwnScheme));
-        s.facts.is_none() || (keeping && s.facts_read.is_none_or(|t| now.duration_since(t) >= READ_EVERY))
-    });
-    if reload || stale {
-        let f = facts();
-        STATE.with(|s| {
-            let mut s = s.borrow_mut();
-            s.facts = Some(f);
-            s.facts_read = Some(now);
-        });
-    }
-    let decision = decision();
-    let changed = STATE.with(|s| {
+pub fn sync(look: Option<Look>) {
+    let now = now();
+    start_once();
+    // The person's settings: read at a notification, and every `READ_EVERY` while they keep
+    // Windows' own (no message says when they change back).
+    let read = STATE.with(|s| {
         let mut s = s.borrow_mut();
-        let key = (decision, Some(look));
-        let changed = s.logged != Some(key);
-        s.logged = Some(key);
-        changed
+        let asked = std::mem::take(&mut s.read_facts);
+        let keeping = s.facts.is_some_and(|f| matches!(sp::decide(setting(), f), Decision::Accessibility | Decision::OwnScheme));
+        asked || s.facts.is_none() || (keeping && s.facts_read.is_none_or(|t| now.saturating_sub(t) >= READ_EVERY))
     });
-    if changed {
-        log(&format!("pointers: {} for {} at factor {}", decision.word(), look.0.title(), look.1));
+    if read {
+        store_facts(now);
     }
-    if !decision.is_on() {
-        give_back(decision.word());
-        return;
+    let wants = look.is_some() && STATE.with(|s| s.borrow().rule.as_ref().is_some_and(|r| r.wants_look(now)));
+    let arrow = if wants { arrow_fingerprint().map_or(Arrow::Unreadable, Arrow::Seen) } else { Arrow::NotLooked };
+    // Replaced: read the person's settings again first (they may have chosen their own meanwhile).
+    if STATE.with(|s| s.borrow().rule.as_ref().is_some_and(|r| r.replaced(arrow))) {
+        store_facts(now);
     }
-    let (applied, resting, last_look, last_apply) = STATE.with(|s| {
-        let s = s.borrow();
-        (s.applied, s.resting, s.last_look, s.last_apply)
-    });
-    if resting == Some(look) {
-        return;
-    }
-    match applied {
-        Some((was, fingerprint)) if was == look => {
-            // Looked at once a second (or at once after a notification): still ours?
-            if !reload && last_look.is_some_and(|t| now.duration_since(t) < LOOK_EVERY) {
-                return;
-            }
-            STATE.with(|s| s.borrow_mut().last_look = Some(now));
-            if arrow_fingerprint() == Some(fingerprint) {
-                return;
-            }
-            // Windows loaded its own: read the person's settings again (they may have chosen their own).
-            let f = facts();
-            STATE.with(|s| s.borrow_mut().facts = Some(f));
-            if !sp::decide(setting(), f).is_on() {
-                APPLIED.store(false, Ordering::SeqCst);
-                STATE.with(|s| s.borrow_mut().applied = None);
-                log("pointers: Windows loaded its own pointers and the person's settings now keep them; left so");
-                return;
-            }
-            if last_apply.is_some_and(|t| now.duration_since(t) < LOOK_EVERY) {
-                return;
-            }
-            let too_many = STATE.with(|s| {
-                let mut s = s.borrow_mut();
-                while s.reapplies.front().is_some_and(|t| now.duration_since(*t) > REAPPLY_WINDOW) {
-                    s.reapplies.pop_front();
-                }
-                s.reapplies.push_back(now);
-                s.reapplies.len() > MAX_REAPPLIES
-            });
-            if too_many {
-                APPLIED.store(false, Ordering::SeqCst);
-                STATE.with(|s| {
-                    let mut s = s.borrow_mut();
-                    s.applied = None;
-                    s.resting = Some(look);
-                });
-                log(&format!(
-                    "pointers: Windows loaded its own pointers {MAX_REAPPLIES} times within a minute: left to Windows until the look, the size or the setting changes"
-                ));
-                return;
-            }
-            log("pointers: Windows loaded its own pointers: the look's put on again");
-            apply(look);
+    let setting = setting();
+    let facts = STATE.with(|s| s.borrow().facts).unwrap_or_default();
+    let decision = sp::decide(setting, facts);
+    if let Some(look) = look {
+        let changed = STATE.with(|s| s.borrow_mut().logged.replace((decision, look)) != Some((decision, look)));
+        if changed {
+            log(&format!("pointers: {} for {} at factor {}", decision.word(), look.0.title(), look.1));
         }
-        _ => apply(look),
     }
+    let action =
+        STATE.with(|s| s.borrow_mut().rule.as_mut().map_or(Action::Nothing, |r| r.step(Seen { now, want: look, setting, decision, arrow })));
+    act(action);
 }
 
-/// Puts the look's pointers on, all or none.
-fn apply(look: (Set, i32)) {
-    let (set, factor) = look;
-    let started = Instant::now();
-    let mut made: Vec<(Role, HCURSOR)> = Vec::with_capacity(Role::ALL.len());
-    for role in Role::ALL {
-        let p = sp::picture(set, role, factor);
-        let side = sp::canvas(&p);
-        let bytes = if p.is_animated() { sp::ani_bytes(&p) } else { sp::resource_bytes(&p, 0) };
-        // SAFETY: a buffer of the length given, holding a cursor resource or an animated cursor.
-        let c = unsafe {
-            CreateIconFromResourceEx(bytes.as_ptr(), bytes.len() as u32, 0, 0x0003_0000, side, side, LR_DEFAULTCOLOR)
-        };
-        if c.is_null() {
-            // SAFETY: a plain query.
-            let error = unsafe { GetLastError() };
-            for (_, h) in made {
-                // SAFETY: pointers made here and not handed to Windows.
-                unsafe { DestroyCursor(h) };
-            }
-            let first = STATE.with(|s| s.borrow_mut().failed.replace(look) != Some(look));
-            if first {
-                log(&format!(
-                    "pointers: pointer {} of 14 could not be made (error {error}); none put on",
-                    made_count(role)
-                ));
-            }
-            STATE.with(|s| s.borrow_mut().resting = Some(look));
-            return;
-        }
-        made.push((role, c));
-    }
-    let mut set_ok = 0;
-    let mut iter = made.into_iter();
-    for (role, c) in iter.by_ref() {
-        // SAFETY: a pointer made above; Windows owns it from here on.
-        if unsafe { SetSystemCursor(c, role.ocr()) } == 0 {
-            log_win32(&format!("SetSystemCursor (pointer {} of 14)", set_ok + 1));
-            // SAFETY: not taken by Windows.
-            unsafe { DestroyCursor(c) };
-            break;
-        }
-        set_ok += 1;
-    }
-    let rest: Vec<_> = iter.collect();
-    if set_ok < Role::ALL.len() {
-        for (_, c) in rest {
-            // SAFETY: pointers made here and not handed to Windows.
-            unsafe { DestroyCursor(c) };
-        }
-        APPLIED.store(true, Ordering::SeqCst);
-        give_back("one pointer was refused: all or none");
-        STATE.with(|s| s.borrow_mut().resting = Some(look));
-        return;
-    }
-    APPLIED.store(true, Ordering::SeqCst);
-    let fingerprint = arrow_fingerprint().unwrap_or(0);
-    let now = Instant::now();
+fn store_facts(now: u64) {
+    let f = facts();
     STATE.with(|s| {
         let mut s = s.borrow_mut();
-        s.applied = Some((look, fingerprint));
-        s.last_apply = Some(now);
-        s.last_look = Some(now);
-        s.failed = None;
+        s.facts = Some(f);
+        s.facts_read = Some(now);
     });
-    log(&format!(
-        "pointers: {}'s 14 pointers put on at factor {factor} ({} ms; the arrow now {})",
-        set.title(),
-        started.elapsed().as_millis(),
-        arrow_size().map_or_else(|| "not read".to_string(), |(w, h)| format!("{w}x{h}"))
-    ));
 }
 
-fn made_count(role: Role) -> usize {
-    Role::ALL.iter().position(|&r| r == role).map_or(0, |i| i + 1)
-}
-
-/// Gives the person's own pointers back if the look's are on (any thread).
-pub fn give_back(why: &str) {
-    if !APPLIED.swap(false, Ordering::SeqCst) {
+/// The rule made at the first look, with the session's mark as it is then: an earlier Bevel95 that
+/// was killed may have left its pointers on (cleared at this first look whatever this bar decides).
+fn start_once() {
+    let started = STATE.with(|s| s.borrow().rule.is_some());
+    if started {
         return;
     }
-    // SAFETY: a plain request with no buffer; no message is sent.
-    let ok = unsafe { SystemParametersInfoW(SPI_SETCURSORS, 0, null_mut(), 0) } != 0;
-    if ok {
-        log(&format!("pointers: the person's own pointers given back ({why})"));
+    let leftover = Atom::session().present();
+    if leftover {
+        log("pointers: an earlier Bevel95 left its pointers on in this session (its mark is there): cleared or replaced now");
+    }
+    STATE.with(|s| s.borrow_mut().rule = Some(Rule::new(leftover)));
+}
+
+/// Does what the rule says (no borrow of the state is held meanwhile: a give-back tells the rule).
+fn act(action: Action) {
+    match action {
+        Action::Nothing => {}
+        Action::Apply(look, kind) => {
+            if let Kind::PutBack(n) = kind {
+                log(&format!(
+                    "pointers: the look's pointers were replaced (by Windows or another program): put back ({n} of {} within ten minutes)",
+                    rule::PUT_BACKS
+                ));
+            }
+            let outcome = apply(look);
+            let next = STATE.with(|s| s.borrow_mut().rule.as_mut().map_or(Action::Nothing, |r| r.applied(outcome, now())));
+            act(next);
+        }
+        Action::GiveBack(why) => {
+            if why == rule::Why::OtherProgram {
+                log(
+                    "pointers: the look's pointers were replaced a third time within ten minutes (another program sets them): Bevel95 steps aside until the look, style, size or setting changes, or the box is unticked and ticked",
+                );
+            }
+            give_back(why.words());
+        }
+        Action::Rest(_) => {
+            log("pointers: this look's pointers could not be made: Windows' own are shown until the look, style, size or setting changes");
+        }
+    }
+    publish_aside(STATE.with(|s| s.borrow().rule.as_ref().and_then(Rule::aside)));
+}
+
+/// The Windows calls of an apply (`apply_with`), a seam for the tests.
+trait Session {
+    type Pointer: Copy;
+    /// Makes the role's pointer of `set` at `factor` (Err: Windows' error number).
+    fn make(&mut self, set: Set, role: Role, factor: i32) -> Result<Self::Pointer, u32>;
+    /// A pointer made and not handed to Windows.
+    fn destroy(&mut self, p: Self::Pointer);
+    /// `SetSystemCursor`: true when Windows took it (it owns it from then on).
+    fn hand_over(&mut self, p: Self::Pointer, role: Role) -> bool;
+    /// Before the first pointer is handed over: the session's mark, and this process's flag.
+    fn mark(&mut self);
+}
+
+/// How an apply went, with what the log says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Applied {
+    Done,
+    /// Pointer `index` (0 to 13) could not be made: every one made before it destroyed, none handed.
+    NotMade { index: usize, error: u32 },
+    /// Windows refused pointer `index` after `index` others were put on: it and the rest destroyed.
+    Refused { index: usize },
+}
+
+/// All or none: every pointer made first; the mark before the first is handed over; one refused
+/// destroys itself and every one not yet handed over (the rule then gives back the ones handed).
+fn apply_with<S: Session>(s: &mut S, (set, factor): Look) -> Applied {
+    let mut made = Vec::with_capacity(Role::ALL.len());
+    for (index, role) in Role::ALL.into_iter().enumerate() {
+        match s.make(set, role, factor) {
+            Ok(p) => made.push((role, p)),
+            Err(error) => {
+                for (_, p) in made {
+                    s.destroy(p);
+                }
+                return Applied::NotMade { index, error };
+            }
+        }
+    }
+    s.mark();
+    let mut left = made.into_iter();
+    let mut refused = None;
+    for (index, (role, p)) in left.by_ref().enumerate() {
+        if !s.hand_over(p, role) {
+            s.destroy(p);
+            refused = Some(index);
+            break;
+        }
+    }
+    match refused {
+        Some(index) => {
+            for (_, p) in left {
+                s.destroy(p);
+            }
+            Applied::Refused { index }
+        }
+        None => Applied::Done,
+    }
+}
+
+/// The pointer's bytes as Windows makes a pointer of them.
+fn make_pointer(set: Set, role: Role, factor: i32) -> Result<HCURSOR, u32> {
+    let p = sp::picture(set, role, factor);
+    let side = sp::canvas(&p);
+    let bytes = if p.is_animated() { sp::ani_bytes(&p) } else { sp::resource_bytes(&p, 0) };
+    // SAFETY: a buffer of the length given, holding a cursor resource or an animated cursor.
+    let c = unsafe { CreateIconFromResourceEx(bytes.as_ptr(), bytes.len() as u32, 0, 0x0003_0000, side, side, LR_DEFAULTCOLOR) };
+    if c.is_null() {
+        // SAFETY: a plain query.
+        Err(unsafe { GetLastError() })
     } else {
-        log_win32("SystemParametersInfoW SPI_SETCURSORS (the person's own pointers could not be given back)");
+        Ok(c)
+    }
+}
+
+/// The session itself.
+struct Live;
+
+impl Session for Live {
+    type Pointer = HCURSOR;
+    fn make(&mut self, set: Set, role: Role, factor: i32) -> Result<HCURSOR, u32> {
+        make_pointer(set, role, factor)
+    }
+    fn destroy(&mut self, p: HCURSOR) {
+        // SAFETY: a pointer made here and not handed to Windows.
+        unsafe { DestroyCursor(p) };
+    }
+    fn hand_over(&mut self, p: HCURSOR, role: Role) -> bool {
+        // SAFETY: a pointer made here; Windows owns it from here on when it takes it.
+        let ok = unsafe { SetSystemCursor(p, role.ocr()) } != 0;
+        if !ok {
+            log_win32(&format!("SetSystemCursor ({})", role.name()));
+        }
+        ok
+    }
+    fn mark(&mut self) {
+        MAYBE_OURS.store(true, Ordering::SeqCst);
+        if !rule::put_mark(&Atom::session()) {
+            log_win32("GlobalAddAtomW (the pointers' mark; this bar still gives them back itself)");
+        }
+    }
+}
+
+/// Puts the look's pointers on, all or none, and says how it went.
+fn apply(look: Look) -> Outcome {
+    let (set, factor) = look;
+    let started = Instant::now();
+    match apply_with(&mut Live, look) {
+        Applied::Done => {
+            let arrow = arrow_fingerprint();
+            log(&format!(
+                "pointers: {}'s 14 pointers put on at factor {factor} ({} ms; the arrow now {})",
+                set.title(),
+                started.elapsed().as_millis(),
+                arrow_size().map_or_else(|| "not read".to_string(), |(w, h)| format!("{w}x{h}"))
+            ));
+            Outcome::Done { arrow }
+        }
+        Applied::NotMade { index, error } => {
+            log(&format!("pointers: pointer {} of 14 could not be made (error {error}); none put on", index + 1));
+            Outcome::Unbuildable
+        }
+        Applied::Refused { index } => {
+            log(&format!("pointers: Windows refused pointer {} of 14 after {index} were put on: all or none", index + 1));
+            Outcome::Refused
+        }
+    }
+}
+
+/// Asks Windows to load its own pointers again (from the person's settings; nothing written, no
+/// message sent).
+fn reload() -> bool {
+    // SAFETY: a plain request with no buffer.
+    unsafe { SystemParametersInfoW(SPI_SETCURSORS, 0, null_mut(), 0) != 0 }
+}
+
+/// The give-back of every path of this process: `known` as this process's flag says, the mark,
+/// `reload`; how it went.
+fn give_back_on(mark: &dyn Mark, flag: &AtomicBool, reload: &mut dyn FnMut() -> bool) -> GaveBack {
+    let known = flag.swap(false, Ordering::SeqCst);
+    let out = rule::give_back_with(mark, known, reload);
+    if out == GaveBack::Failed {
+        flag.store(true, Ordering::SeqCst);
+    }
+    out
+}
+
+/// Gives the person's own pointers back if Bevel95's may be on (any thread: Exit, Restart,
+/// switching to Windows' taskbar, the session ending, the panic hook, and the rule's give-backs).
+pub fn give_back(why: &str) {
+    match give_back_on(&Atom::session(), &MAYBE_OURS, &mut reload) {
+        GaveBack::NothingOn => {}
+        GaveBack::Done => log(&format!("pointers: Windows' own pointers loaded again ({why})")),
+        GaveBack::Failed => log_win32(&format!("SystemParametersInfoW SPI_SETCURSORS (Windows' own pointers could not be loaded again: {why})")),
     }
     // `try_with`: from the panic hook on another thread, or while the thread ends.
     let _ = STATE.try_with(|s| {
-        if let Ok(mut s) = s.try_borrow_mut() {
-            s.applied = None;
+        if let Ok(mut s) = s.try_borrow_mut()
+            && let Some(r) = s.rule.as_mut()
+        {
+            r.given_back();
         }
     });
 }
 
-/// `--restore`: the person's own pointers back whatever this process knows (harmless when the look's
-/// were never on: the same pointers come back).
+/// `--restore`: Windows' own pointers back when the session's mark says Bevel95's may be on (a bar
+/// ended by force could not give them back); nothing when it is not there (another program's
+/// pointers, a magnifier's, stay as they are).
 pub fn give_back_always() {
-    // SAFETY: a plain request with no buffer.
-    if unsafe { SystemParametersInfoW(SPI_SETCURSORS, 0, null_mut(), 0) } == 0 {
-        log_win32("SystemParametersInfoW SPI_SETCURSORS (--restore)");
+    match rule::give_back_with(&Atom::session(), false, &mut reload) {
+        GaveBack::NothingOn => {}
+        GaveBack::Done => log("--restore: Windows' own pointers loaded again (Bevel95's mark was there)"),
+        GaveBack::Failed => log_win32("SystemParametersInfoW SPI_SETCURSORS (--restore)"),
     }
 }
 
 /// A fingerprint of the arrow Windows shows now (its hot spot, mask and color bits): what tells
 /// whether Windows loaded its own pointers again.
 fn arrow_fingerprint() -> Option<u64> {
-    with_arrow(|info| {
+    // SAFETY: the shared system arrow (never destroyed).
+    fingerprint_of(unsafe { LoadCursorW(null_mut(), IDC_ARROW) })
+}
+
+/// The fingerprint of any pointer (its hot spot, mask and color bits).
+fn fingerprint_of(cursor: HCURSOR) -> Option<u64> {
+    with_cursor(cursor, |info| {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         let mut eat = |bytes: &[u8]| {
             for b in bytes {
@@ -361,14 +515,19 @@ fn arrow_size() -> Option<(i32, i32)> {
 
 /// `f` with the arrow's ICONINFO; its two bitmaps are deleted after.
 fn with_arrow<T>(f: impl FnOnce(&ICONINFO) -> T) -> Option<T> {
-    // SAFETY: the shared system arrow (never destroyed); GetIconInfo's bitmaps are ours to delete.
+    // SAFETY: the shared system arrow (never destroyed).
+    with_cursor(unsafe { LoadCursorW(null_mut(), IDC_ARROW) }, f)
+}
+
+/// `f` with the ICONINFO of `cursor` (null: None); its two bitmaps are deleted after.
+fn with_cursor<T>(cursor: HCURSOR, f: impl FnOnce(&ICONINFO) -> T) -> Option<T> {
+    // SAFETY: a pointer handle; GetIconInfo's bitmaps are ours to delete.
     unsafe {
-        let arrow = LoadCursorW(null_mut(), IDC_ARROW);
-        if arrow.is_null() {
+        if cursor.is_null() {
             return None;
         }
         let mut info: ICONINFO = std::mem::zeroed();
-        if GetIconInfo(arrow, &mut info) == 0 {
+        if GetIconInfo(cursor, &mut info) == 0 {
             return None;
         }
         let out = f(&info);
@@ -423,19 +582,25 @@ fn read_dword(key: &str, value: &str) -> Option<u32> {
 
 /// The text values under HKCU\Control Panel\Cursors (name, text as stored), read only.
 fn cursor_values() -> Vec<(String, String)> {
+    text_values(HKEY_CURRENT_USER, "Control Panel\\Cursors", 1024)
+}
+
+/// The text values of `key` under `root` (name, text as stored, unexpanded), read only; a value
+/// longer than `chars` is listed as "(long)".
+fn text_values(root: HKEY, key: &str, chars: usize) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    let key = wide("Control Panel\\Cursors");
+    let key = wide(key);
     // SAFETY: a key opened for reading and closed; buffers of the sizes given.
     unsafe {
         let mut handle: HKEY = null_mut();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, key.as_ptr(), 0, KEY_READ, &mut handle) != ERROR_SUCCESS {
+        if RegOpenKeyExW(root, key.as_ptr(), 0, KEY_READ, &mut handle) != ERROR_SUCCESS {
             return out;
         }
+        let mut data = vec![0u16; chars];
         for i in 0..256u32 {
             let mut name = [0u16; 256];
             let mut name_len = name.len() as u32;
             let mut kind = 0u32;
-            let mut data = [0u16; 1024];
             let mut data_len = (data.len() * 2) as u32;
             let status = RegEnumValueW(
                 handle,
@@ -450,15 +615,15 @@ fn cursor_values() -> Vec<(String, String)> {
             if status != ERROR_SUCCESS {
                 // ERROR_MORE_DATA for a value too long to be a pointer's file: counted as a scheme of
                 // the person's own only if it is a role's (its name is known).
-                if status == windows_sys::Win32::Foundation::ERROR_MORE_DATA {
+                if status == ERROR_MORE_DATA {
                     out.push((String::from_utf16_lossy(&name[..name_len as usize]), "(long)".to_string()));
                     continue;
                 }
                 break;
             }
             if kind == REG_SZ || kind == REG_EXPAND_SZ {
-                let chars = (data_len as usize / 2).min(data.len());
-                let text = String::from_utf16_lossy(&data[..chars]).trim_end_matches('\0').to_string();
+                let n = (data_len as usize / 2).min(data.len());
+                let text = String::from_utf16_lossy(&data[..n]).trim_end_matches('\0').to_string();
                 out.push((String::from_utf16_lossy(&name[..name_len as usize]), text));
             }
         }
@@ -477,6 +642,7 @@ fn windows_dir() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::{Cell, RefCell};
     use windows_sys::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC, GetDC, ReleaseDC};
 
     /// Every pointer of every look at factors 1 to 4 is made by Windows from the bytes the core
@@ -489,20 +655,7 @@ mod tests {
                 for role in Role::ALL {
                     let p = sp::picture(set, role, factor);
                     let side = sp::canvas(&p);
-                    let bytes = if p.is_animated() { sp::ani_bytes(&p) } else { sp::resource_bytes(&p, 0) };
-                    // SAFETY: a buffer of the length given.
-                    let c = unsafe {
-                        CreateIconFromResourceEx(
-                            bytes.as_ptr(),
-                            bytes.len() as u32,
-                            0,
-                            0x0003_0000,
-                            side,
-                            side,
-                            LR_DEFAULTCOLOR,
-                        )
-                    };
-                    assert!(!c.is_null(), "{set:?} {role:?} x{factor}");
+                    let c = make_pointer(set, role, factor).unwrap_or_else(|e| panic!("{set:?} {role:?} x{factor}: {e}"));
                     // SAFETY: the pointer made above; its bitmaps deleted.
                     unsafe {
                         let mut info: ICONINFO = std::mem::zeroed();
@@ -510,11 +663,7 @@ mod tests {
                         assert_eq!((info.xHotspot as i32, info.yHotspot as i32), p.hot, "{set:?} {role:?} x{factor}");
                         let b = bitmap_info(info.hbmMask).unwrap();
                         assert_eq!(b.bmWidth, side, "{set:?} {role:?} x{factor}");
-                        assert_eq!(
-                            info.hbmColor.is_null(),
-                            p.is_one_bit(),
-                            "one bit stays one bit (inverted pixels kept)"
-                        );
+                        assert_eq!(info.hbmColor.is_null(), p.is_one_bit(), "one bit stays one bit (inverted pixels kept)");
                         for bm in [info.hbmMask, info.hbmColor] {
                             if !bm.is_null() {
                                 DeleteObject(bm);
@@ -564,70 +713,339 @@ mod tests {
         }
     }
 
-    /// Twenty rounds of making a look's fourteen pointers (as `apply` does, without handing them to
-    /// Windows: that would change the session's pointers) and destroying them, and twenty looks at the
-    /// arrow (`arrow_fingerprint`, whose bitmaps are deleted), leave no GDI or USER object behind.
+    /// An apply's Windows calls recorded, with a refusal or a failure where asked.
+    #[derive(Default)]
+    struct Fake {
+        calls: Vec<String>,
+        fail_make_at: Option<usize>,
+        refuse_at: Option<usize>,
+        made: usize,
+        handed: usize,
+        alive: Vec<usize>,
+    }
+
+    impl Session for Fake {
+        type Pointer = usize;
+        fn make(&mut self, _: Set, _: Role, _: i32) -> Result<usize, u32> {
+            if self.fail_make_at == Some(self.made) {
+                self.calls.push(format!("make {} failed", self.made));
+                return Err(8);
+            }
+            let p = self.made;
+            self.made += 1;
+            self.alive.push(p);
+            self.calls.push(format!("make {p}"));
+            Ok(p)
+        }
+        fn destroy(&mut self, p: usize) {
+            self.alive.retain(|&a| a != p);
+            self.calls.push(format!("destroy {p}"));
+        }
+        fn hand_over(&mut self, p: usize, _: Role) -> bool {
+            if self.refuse_at == Some(self.handed) {
+                self.calls.push(format!("refused {p}"));
+                return false;
+            }
+            self.handed += 1;
+            // Windows owns it now.
+            self.alive.retain(|&a| a != p);
+            self.calls.push(format!("hand {p}"));
+            true
+        }
+        fn mark(&mut self) {
+            self.calls.push("mark".into());
+        }
+    }
+
+    /// All or none, as calls: every pointer made before any is handed over; the mark before the
+    /// first; a failure to make destroys what was made and hands over nothing (no mark); a refusal
+    /// destroys itself and the rest; nothing made is ever left alive.
+    #[test]
+    fn an_apply_is_all_or_none() {
+        let mut ok = Fake::default();
+        assert_eq!(apply_with(&mut ok, (Set::Win98, 1)), Applied::Done);
+        assert_eq!(ok.calls[14], "mark");
+        assert!(ok.calls[..14].iter().all(|c| c.starts_with("make")) && ok.calls[15..].iter().all(|c| c.starts_with("hand")));
+        assert!(ok.alive.is_empty());
+        let mut not_made = Fake { fail_make_at: Some(6), ..Fake::default() };
+        assert_eq!(apply_with(&mut not_made, (Set::Win7, 2)), Applied::NotMade { index: 6, error: 8 });
+        assert!(!not_made.calls.iter().any(|c| c == "mark" || c.starts_with("hand")), "nothing handed, no mark");
+        assert_eq!(not_made.calls.iter().filter(|c| c.starts_with("destroy")).count(), 6);
+        assert!(not_made.alive.is_empty());
+        for at in [0, 5, 13] {
+            let mut refused = Fake { refuse_at: Some(at), ..Fake::default() };
+            assert_eq!(apply_with(&mut refused, (Set::Win2000, 3)), Applied::Refused { index: at });
+            let mark = refused.calls.iter().position(|c| c == "mark").unwrap();
+            let first_hand = refused.calls.iter().position(|c| c.starts_with("hand") || c.starts_with("refused")).unwrap();
+            assert!(mark < first_hand, "the mark before the first pointer goes on");
+            assert_eq!(refused.handed, at);
+            assert_eq!(refused.calls.iter().filter(|c| c.starts_with("destroy")).count(), 14 - at, "the refused one and the rest");
+            assert!(refused.alive.is_empty());
+        }
+    }
+
+    /// The rule and the apply together: a partial refusal rolled back with a reload (mark cleared); a
+    /// creation failure with the previous look's pointers on rolled back with a reload; with nothing
+    /// on, a creation failure asks Windows nothing.
+    #[test]
+    fn failures_are_rolled_back_with_a_reload() {
+        struct FakeMark(Cell<u32>);
+        impl Mark for FakeMark {
+            fn present(&self) -> bool {
+                self.0.get() > 0
+            }
+            fn add(&self) -> bool {
+                self.0.set(self.0.get() + 1);
+                true
+            }
+            fn delete_one(&self) -> bool {
+                self.0.set(self.0.get().saturating_sub(1));
+                true
+            }
+        }
+        let a = (Set::Win98, 1);
+        let b = (Set::Win2000, 1);
+        let seen = |now, want| Seen { now, want: Some(want), setting: None, decision: Decision::On, arrow: Arrow::NotLooked };
+        let to_outcome = |applied| match applied {
+            Applied::Done => Outcome::Done { arrow: Some(1) },
+            Applied::NotMade { .. } => Outcome::Unbuildable,
+            Applied::Refused { .. } => Outcome::Refused,
+        };
+        let mark = FakeMark(Cell::new(0));
+        let flag = AtomicBool::new(false);
+        let reloads = Cell::new(0);
+        let mut reload = || {
+            reloads.set(reloads.get() + 1);
+            true
+        };
+        // A partial refusal.
+        let mut r = Rule::new(false);
+        assert_eq!(r.step(seen(0, a)), Action::Apply(a, Kind::Fresh));
+        let mut refused = Fake { refuse_at: Some(4), ..Fake::default() };
+        let applied = apply_with(&mut refused, a);
+        rule::put_mark(&mark);
+        flag.store(true, Ordering::SeqCst);
+        assert_eq!(r.applied(to_outcome(applied), 0), Action::GiveBack(rule::Why::Refused));
+        assert_eq!(give_back_on(&mark, &flag, &mut reload), GaveBack::Done);
+        assert_eq!(reloads.get(), 1);
+        assert!(!mark.present() && !flag.load(Ordering::SeqCst));
+        // A look that cannot be made while the previous look's are on.
+        let mut r = Rule::new(false);
+        r.step(seen(0, a));
+        r.applied(Outcome::Done { arrow: Some(1) }, 0);
+        rule::put_mark(&mark);
+        flag.store(true, Ordering::SeqCst);
+        assert_eq!(r.step(seen(2_000, b)), Action::Apply(b, Kind::Fresh));
+        let mut not_made = Fake { fail_make_at: Some(3), ..Fake::default() };
+        assert_eq!(r.applied(to_outcome(apply_with(&mut not_made, b)), 2_000), Action::GiveBack(rule::Why::Unbuildable));
+        assert_eq!(give_back_on(&mark, &flag, &mut reload), GaveBack::Done);
+        assert_eq!(reloads.get(), 2);
+        // Nothing on: Windows is not asked.
+        let mut r = Rule::new(false);
+        r.step(seen(0, b));
+        let mut not_made = Fake { fail_make_at: Some(0), ..Fake::default() };
+        assert_eq!(r.applied(to_outcome(apply_with(&mut not_made, b)), 0), Action::Rest(Aside::Unbuildable));
+        assert_eq!(give_back_on(&mark, &flag, &mut reload), GaveBack::NothingOn);
+        assert_eq!(reloads.get(), 2);
+    }
+
+    /// Each end path's give-back, as calls recorded by a fake: with this process's pointers on (or
+    /// only the mark of a killed bar), one reload and the mark gone; with neither, Windows not asked;
+    /// a refused reload keeps the mark and the flag for the next path. And each end path in the code
+    /// goes through `give_back` (or `give_back_always`), the only place that reloads.
+    #[test]
+    fn every_end_path_gives_back_only_what_is_ours() {
+        struct Rec<'a>(&'a RefCell<Vec<&'static str>>, Cell<u32>);
+        impl Mark for Rec<'_> {
+            fn present(&self) -> bool {
+                self.1.get() > 0
+            }
+            fn add(&self) -> bool {
+                self.0.borrow_mut().push("add");
+                self.1.set(self.1.get() + 1);
+                true
+            }
+            fn delete_one(&self) -> bool {
+                self.0.borrow_mut().push("delete");
+                self.1.set(self.1.get() - 1);
+                true
+            }
+        }
+        for path in ["Exit", "Restart", "switching to Windows' taskbar", "the session may end", "a panic", "--restore", "restore-taskbar.exe"] {
+            for (known, marked) in [(true, true), (false, true), (true, false), (false, false)] {
+                let calls = RefCell::new(Vec::new());
+                let mark = Rec(&calls, Cell::new(u32::from(marked)));
+                let flag = AtomicBool::new(known);
+                let mut reload = || {
+                    calls.borrow_mut().push("reload");
+                    true
+                };
+                let out = give_back_on(&mark, &flag, &mut reload);
+                if known || marked {
+                    assert_eq!(out, GaveBack::Done, "{path}");
+                    assert_eq!(calls.borrow()[0], "reload", "{path}");
+                    assert!(!mark.present(), "{path}");
+                } else {
+                    assert_eq!(out, GaveBack::NothingOn, "{path}");
+                    assert!(calls.borrow().is_empty(), "{path}: Windows not asked");
+                }
+            }
+        }
+        let calls = RefCell::new(Vec::new());
+        let mark = Rec(&calls, Cell::new(1));
+        let flag = AtomicBool::new(true);
+        assert_eq!(give_back_on(&mark, &flag, &mut || false), GaveBack::Failed);
+        assert!(mark.present() && flag.load(Ordering::SeqCst), "kept for the next path");
+        // In the code: the end paths, and SPI_SETCURSORS only in `reload`.
+        let bar = include_str!("bar.rs");
+        let main = include_str!("main.rs");
+        let me = include_str!("pointers.rs");
+        let on_destroy = &bar[bar.find("fn on_destroy(").unwrap()..];
+        assert!(on_destroy[..on_destroy.find("\n}\n").unwrap()].contains("crate::pointers::give_back(\"the bar ends\")"));
+        let switch = &bar[bar.find("fn show_windows_taskbar(").unwrap()..];
+        assert!(switch[..switch.find("\n}\n").unwrap()].contains("crate::pointers::give_back(\"switched to Windows' taskbar\")"));
+        assert!(bar.contains("crate::pointers::give_back(\"the session may end\")"));
+        assert!(main.contains("pointers::give_back(\"a panic\")"));
+        let restore = &main[main.find("fn restore_command(").unwrap()..];
+        assert!(restore[..restore.find("\n}\n").unwrap()].contains("pointers::give_back_always()"));
+        assert_eq!(me.matches(&["SystemParametersInfoW(SPI_SET", "CURSORS, 0"].concat()).count(), 1, "one reload, in `reload`");
+        assert!(!bar.contains(&["SPI_SETCURSORS, 0", ","].concat()) && !main.contains("SPI_SETCURSORS"));
+    }
+
+    /// The real global atom table, under a name of this test's own: added once per "on" state,
+    /// found, taken away whole (two adds, two deletes).
+    #[test]
+    fn a_scratch_atom_is_added_once_and_cleared_whole() {
+        let name = format!("Bevel95.Test.PointersOn.{}.{}", std::process::id(), now());
+        let atom = Atom::named(&name);
+        assert!(!atom.present());
+        assert!(rule::put_mark(&atom) && atom.present());
+        assert!(rule::put_mark(&atom), "already there: not added again");
+        assert!(atom.add(), "a second reference (as a second copy could)");
+        assert_eq!(rule::clear_mark(&atom), 2, "every reference taken away");
+        assert!(!atom.present());
+        assert!(!Atom::named(rule::MARK).name.is_empty());
+    }
+
+    /// The handles test runs alone in a process of its own (the other tests of this program make
+    /// windows and pictures of their own beside it: the counts are the process's).
     #[test]
     fn making_pointers_and_looking_at_the_arrow_leak_nothing() {
-        use windows_sys::Win32::System::Threading::{
-            GR_GDIOBJECTS, GR_USEROBJECTS, GetCurrentProcess, GetGuiResources,
-        };
+        let me = std::env::current_exe().unwrap();
+        let out = bevel_winkit::quiet::command(me)
+            .args(["--ignored", "--exact", "pointers::tests::making_pointers_and_looking_at_the_arrow_leak_nothing_alone", "--test-threads=1"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains("1 passed"), "{text}{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// Makes real pointers; "hands over" by destroying them (as Windows would own and later destroy
+    /// them: nothing is handed to the session's roles), refusing from `refuse_at` on; fails to make
+    /// at `fail_at` without making anything.
+    struct LeakSession {
+        refuse_at: Option<usize>,
+        fail_at: Option<usize>,
+        made: usize,
+        handed: usize,
+    }
+
+    impl Session for LeakSession {
+        type Pointer = HCURSOR;
+        fn make(&mut self, set: Set, role: Role, factor: i32) -> Result<HCURSOR, u32> {
+            if self.fail_at == Some(self.made) {
+                return Err(8);
+            }
+            self.made += 1;
+            make_pointer(set, role, factor)
+        }
+        fn destroy(&mut self, p: HCURSOR) {
+            // SAFETY: made above.
+            unsafe { DestroyCursor(p) };
+        }
+        fn hand_over(&mut self, p: HCURSOR, _: Role) -> bool {
+            if self.refuse_at.is_some_and(|r| self.handed >= r) {
+                return false;
+            }
+            self.handed += 1;
+            // SAFETY: made above; destroyed as Windows would destroy what it took.
+            unsafe { DestroyCursor(p) };
+            true
+        }
+        fn mark(&mut self) {}
+    }
+
+    /// Twenty rounds of every way an apply can go (all made and taken, all made and one refused at
+    /// the start, the middle or the end, one that cannot be made in the middle: build all, then
+    /// destroy), for a one-bit look and Windows 7's coloured and animated one, and twenty looks at the
+    /// arrow (`arrow_fingerprint`, whose bitmaps are deleted), leave no GDI or USER object behind.
+    #[test]
+    #[ignore = "run alone by making_pointers_and_looking_at_the_arrow_leak_nothing"]
+    fn making_pointers_and_looking_at_the_arrow_leak_nothing_alone() {
+        use windows_sys::Win32::System::Threading::{GR_GDIOBJECTS, GR_USEROBJECTS, GetCurrentProcess, GetGuiResources};
         // SAFETY: plain queries on this process.
         let count = || unsafe {
             (GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS), GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS))
         };
+        let rows: [(Option<usize>, Option<usize>, Applied); 5] = [
+            (None, None, Applied::Done),
+            (Some(0), None, Applied::Refused { index: 0 }),
+            (Some(7), None, Applied::Refused { index: 7 }),
+            (Some(13), None, Applied::Refused { index: 13 }),
+            (None, Some(7), Applied::NotMade { index: 7, error: 8 }),
+        ];
         let round = || {
             for set in [Set::Win98, Set::Win7] {
-                let mut made = Vec::new();
-                for role in Role::ALL {
-                    let p = sp::picture(set, role, 2);
-                    let side = sp::canvas(&p);
-                    let bytes = if p.is_animated() { sp::ani_bytes(&p) } else { sp::resource_bytes(&p, 0) };
-                    // SAFETY: a buffer of the length given.
-                    made.push(unsafe {
-                        CreateIconFromResourceEx(
-                            bytes.as_ptr(),
-                            bytes.len() as u32,
-                            0,
-                            0x0003_0000,
-                            side,
-                            side,
-                            LR_DEFAULTCOLOR,
-                        )
-                    });
-                }
-                for c in made {
-                    // SAFETY: made above.
-                    unsafe { DestroyCursor(c) };
+                for (refuse_at, fail_at, expected) in rows {
+                    let mut s = LeakSession { refuse_at, fail_at, made: 0, handed: 0 };
+                    assert_eq!(apply_with(&mut s, (set, 2)), expected);
                 }
             }
             let _ = arrow_fingerprint();
             let _ = arrow_size();
         };
         round();
-        // The other tests of this program run beside this one and make windows and pictures of their
-        // own: the counts are the process's, so the best of three tries counts (a leak of one object
-        // a round shows as 20 in every try).
-        let mut seen = Vec::new();
-        for _ in 0..3 {
-            let before = count();
-            for _ in 0..20 {
-                round();
-            }
-            let after = count();
-            seen.push((before, after));
-            if after.0 <= before.0 + 2 && after.1 <= before.1 + 2 {
-                return;
-            }
+        let before = count();
+        for _ in 0..20 {
+            round();
         }
-        assert!(seen.is_empty(), "GDI and USER objects (before, after 20 rounds), three tries: {seen:?}");
+        let after = count();
+        // A leak of one object a round shows as 20 or more.
+        assert!(after.0 <= before.0 + 2 && after.1 <= before.1 + 2, "GDI and USER objects before {before:?}, after 20 rounds {after:?}");
     }
 
-    /// Reading the person's pointer settings writes nothing and gives an answer.
+    /// Could a reload of Windows' own pointers go unnoticed under the 7 look at factor 1, because
+    /// Windows 11's arrow is the same picture as 7's? Both fingerprints computed as the bar does, from
+    /// pointers made here and never handed to the session: the 7 look's arrow from the core's bytes,
+    /// Windows' own from its standard file read as data at Windows' pointer size. This PC only (its
+    /// Windows folder), so run by hand: `cargo test -p bevel95 -- --ignored sevens_arrow`.
+    #[test]
+    #[ignore = "reads this PC's Windows' own arrow file; run by hand"]
+    fn sevens_arrow_differs_from_windows_own() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IMAGE_CURSOR, LR_LOADFROMFILE, LoadImageW};
+        let seven = make_pointer(Set::Win7, Role::Arrow, 1).unwrap();
+        let file = wide(&format!("{}\\Cursors\\aero_arrow.cur", windows_dir()));
+        // SAFETY: a null-terminated path; the pointer made is destroyed below (never handed over).
+        let own = unsafe { LoadImageW(null_mut(), file.as_ptr(), IMAGE_CURSOR, 0, 0, LR_LOADFROMFILE | LR_DEFAULTCOLOR) } as HCURSOR;
+        assert!(!own.is_null(), "Windows' own arrow file read");
+        let (a, b) = (fingerprint_of(seven), fingerprint_of(own));
+        // SAFETY: both made here.
+        unsafe {
+            DestroyCursor(seven);
+            DestroyCursor(own);
+        }
+        println!("7's arrow at factor 1: {a:x?}; Windows' own arrow file: {b:x?}");
+        assert!(a.is_some() && b.is_some() && a != b, "a reload under the 7 look at factor 1 is seen");
+    }
+
+    /// Reading the person's pointer settings writes nothing and gives an answer; this PC's
+    /// registered schemes are read (an accessibility file of each is known).
     #[test]
     fn the_persons_settings_are_read() {
         let f = facts();
         let _ = f.accessibility || f.own_scheme;
         assert!(!windows_dir().is_empty());
+        let files = windows_files();
+        assert!(files.iter().all(|f| !f.contains('\\')));
     }
 }

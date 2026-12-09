@@ -124,8 +124,8 @@ fn main() {
             Step::RunProgram => ran = program.as_deref().map_or(Program::Missing, run_restore),
         }
     }
-    // The person's own mouse pointers back in any case (the bar's own exit and `--restore` do it too;
-    // a second time is harmless).
+    // The person's own mouse pointers back when the session's mark says Bevel95's may still be on (a
+    // bar that was killed); without the mark Windows is not asked (another program's stay).
     if real {
         restore::give_back_pointers();
     }

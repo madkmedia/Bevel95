@@ -34,6 +34,9 @@ windows-sys = { version = "=0.61.2", features = [
     "Win32_Security",
     # GetSystemDirectoryW: Windows' own explorer.exe.
     "Win32_System_SystemInformation",
+    # GlobalFindAtomW / GlobalDeleteAtom: the session's mark that Bevel95's mouse pointers may be on
+    # (`bevel_core::pointer_rule::MARK`; kernel32, already imported).
+    "Win32_System_DataExchange",
     # The locks, starting bevel95.exe --restore and waiting for it, a process's file name.
     "Win32_System_Threading",
     # A sharp message box on a screen above 100 %.

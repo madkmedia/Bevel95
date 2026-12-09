@@ -3349,13 +3349,21 @@ pub fn apply_properties(values: bevel_core::properties::Values) {
         // SAFETY: our own window.
         unsafe { InvalidateRect(bar, null(), 0) };
     }
-    // The look's mouse pointers (written only when the person changed the box): on or off at once.
+    // The look's mouse pointers (written only when the setting changed; a choice that is the
+    // default on this PC leaves it absent: the review of 2026-12-08, 6): on or off at once. Ticked
+    // again by the person (unticked and ticked): the bar tries afresh, also after it stepped aside.
     let pointers = values.pointers.setting;
-    if pointers.is_some() && pointers != crate::pointers::setting() {
-        save_setting("pointers", if pointers == Some(true) { "yes" } else { "no" });
+    if pointers != crate::pointers::setting() {
+        match pointers {
+            Some(on) => save_setting("pointers", if on { "yes" } else { "no" }),
+            None => forget_setting("pointers"),
+        }
         crate::pointers::set_setting(pointers);
-        sync_pointers();
     }
+    if values.pointers.retry {
+        crate::pointers::retry();
+    }
+    sync_pointers();
     let thick = values.seven_thick;
     if with_app(|app| std::mem::replace(&mut app.seven_thick_lines, thick) != thick).unwrap_or(false) {
         save_setting("seven_thick_lines", if thick { "yes" } else { "no" });
@@ -4256,6 +4264,17 @@ fn save_setting(key: &str, value: &str) {
         && !state_file::already_logged(&e)
     {
         log(&format!("could not save {key} to {}: {e}", crate::log::path_kind(&path)));
+    }
+}
+
+/// Takes one setting's line out of settings.txt (its default decides again), keeping everything
+/// else in the file as it was.
+fn forget_setting(key: &str) {
+    let path = data_dir().join("settings.txt");
+    if let Err(e) = change_settings(&path, |text| config::without_setting(text, key))
+        && !state_file::already_logged(&e)
+    {
+        log(&format!("could not take {key} out of {}: {e}", crate::log::path_kind(&path)));
     }
 }
 

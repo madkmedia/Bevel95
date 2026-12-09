@@ -8,12 +8,14 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use bevel_core::pointer_rule;
 use bevel_core::taskbar_record::{self as record, AUTOHIDE, Places, RECORD_LOCK, RECORD_WAIT, Restored, Taskbar};
 use bevel_core::taskbar_report::{self as report, Known, LOOK_PAUSE, LOOKS, Outcome, View};
 
 use crate::decide::Mode;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, WAIT_ABANDONED, WAIT_OBJECT_0};
+use windows_sys::Win32::System::DataExchange::{GlobalDeleteAtom, GlobalFindAtomW};
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, ReleaseMutex,
     WaitForSingleObject,
@@ -240,12 +242,48 @@ fn broadcast_taskbar_created() {
     }
 }
 
-/// Puts the person's own mouse pointers back (decisions.md, "The look's mouse pointers"): Windows
-/// reloads them from the person's settings (`SPI_SETCURSORS`, nothing written, no message sent).
-/// Harmless when Bevel95's pointers were never on: the same pointers come back.
+/// Puts the person's own mouse pointers back (decisions.md, "The look's mouse pointers") ONLY when
+/// the session's mark says Bevel95's may be on (a bar that was killed left them): Windows reloads
+/// them from the person's settings (`SPI_SETCURSORS`, nothing written, no message sent), then the
+/// mark goes. With no mark Windows is not asked: a reload would wipe another program's pointers.
 pub fn give_back_pointers() {
-    // SAFETY: a plain request with no buffer.
-    unsafe { SystemParametersInfoW(SPI_SETCURSORS, 0, null_mut(), 0) };
+    let _ = pointer_rule::give_back_with(&SessionMark::new(), false, &mut || {
+        // SAFETY: a plain request with no buffer.
+        unsafe { SystemParametersInfoW(SPI_SETCURSORS, 0, null_mut(), 0) != 0 }
+    });
+}
+
+/// The session's mark (a global atom, `pointer_rule::MARK`): only looked for and taken away here.
+struct SessionMark {
+    name: Vec<u16>,
+}
+
+impl SessionMark {
+    fn new() -> SessionMark {
+        SessionMark { name: wide(pointer_rule::MARK) }
+    }
+}
+
+impl pointer_rule::Mark for SessionMark {
+    fn present(&self) -> bool {
+        // SAFETY: a null-terminated name.
+        unsafe { GlobalFindAtomW(self.name.as_ptr()) != 0 }
+    }
+    /// Never added by this program.
+    fn add(&self) -> bool {
+        false
+    }
+    fn delete_one(&self) -> bool {
+        // SAFETY: a null-terminated name; the atom just found.
+        unsafe {
+            let atom = GlobalFindAtomW(self.name.as_ptr());
+            if atom == 0 {
+                return false;
+            }
+            GlobalDeleteAtom(atom);
+        }
+        true
+    }
 }
 
 /// The file of the program that owns window `hwnd`.

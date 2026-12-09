@@ -555,25 +555,101 @@ const STANDARD_FILES: [(&str, &str); 17] = [
     ("Person", "aero_person.cur"),
 ];
 
-/// Whether the values under HKCU\Control Panel\Cursors (`values`: name, text) are a scheme of the
-/// person's own: any role whose value is neither empty nor Windows' standard file in Windows'
-/// own Cursors folder (`windows_dir`, e.g. "C:\Windows"; "%SystemRoot%" counts as it). Values
-/// that are not roles (the scheme's name, Scheme Source, CursorBaseSize, ...) do not count.
-pub fn own_scheme(values: &[(String, String)], windows_dir: &str) -> bool {
-    let folder = format!("{}\\cursors\\", windows_dir.trim_end_matches('\\')).to_ascii_lowercase();
-    values.iter().any(|(name, value)| {
-        let Some((_, standard)) = STANDARD_FILES.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) else {
-            return false;
-        };
-        let v = value.trim().to_ascii_lowercase();
-        if v.is_empty() {
-            return false;
+/// What the person's pointer scheme is (the values under HKCU\Control Panel\Cursors).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scheme {
+    /// Windows' standard pointers (every role its standard file, or empty: user32's own).
+    Standard,
+    /// One of Windows' own accessibility pointer sets chosen in the old Mouse Properties (its large,
+    /// extra large, black, inverted or magnified schemes), or the per-user files Windows 11 writes
+    /// for a coloured or sized pointer: never touched, whatever the setting says.
+    Accessibility,
+    /// A scheme of the person's own (any other file).
+    Own,
+}
+
+/// A path as stored, lower case, with `%SystemRoot%` or `%windir%` at its start written out as
+/// Windows' folder (`windows_dir`): an expanded and an unexpanded path compare alike.
+pub fn normal_path(value: &str, windows_dir: &str) -> String {
+    let v = value.trim().to_ascii_lowercase();
+    let dir = windows_dir.trim_end_matches('\\').to_ascii_lowercase();
+    for var in ["%systemroot%", "%windir%"] {
+        if let Some(rest) = v.strip_prefix(var) {
+            return format!("{dir}{rest}");
         }
-        let v =
-            v.replacen("%systemroot%\\", &format!("{}\\", windows_dir.trim_end_matches('\\').to_ascii_lowercase()), 1);
-        let standard_path = format!("{folder}{standard}");
-        standard.is_empty() || v != standard_path
-    })
+    }
+    v
+}
+
+/// The file names (lower case) in Windows' own Cursors folder that Windows' registered pointer
+/// schemes name, other than the standard ones: `schemes` are the values under HKLM\SOFTWARE\
+/// Microsoft\Windows\CurrentVersion\Control Panel\Cursors\Schemes as stored (each a list of paths
+/// separated by commas; read, never written). On Windows 10 and 11 every such scheme is an
+/// accessibility one (read on this PC 2026-12-08: Magnified, Windows Aero L and XL, Windows Black,
+/// Inverted and Standard each in large and extra large; "Windows Aero" is the standard).
+pub fn windows_scheme_files(schemes: &[String], windows_dir: &str) -> Vec<String> {
+    let folder = format!("{}\\cursors\\", windows_dir.trim_end_matches('\\').to_ascii_lowercase());
+    let mut out: Vec<String> = Vec::new();
+    for scheme in schemes {
+        for part in scheme.split(',') {
+            let p = normal_path(part, windows_dir);
+            let Some(name) = p.strip_prefix(&folder) else { continue };
+            if name.is_empty() || name.contains('\\') || STANDARD_FILES.iter().any(|(_, f)| *f == name) {
+                continue;
+            }
+            if !out.iter().any(|n| n == name) {
+                out.push(name.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Windows' accessibility pointer files by their names as Windows 10 and 11 name them (read on this
+/// PC's registry 2026-12-08; the fallback when the registered schemes cannot be read): the stems'
+/// endings of the large, extra large, black and inverted sets, and the magnified set's own names.
+fn named_like_accessibility(name: &str) -> bool {
+    let Some((stem, ext)) = name.rsplit_once('.') else { return false };
+    if ext != "cur" && ext != "ani" {
+        return false;
+    }
+    const ENDINGS: [&str; 9] = ["_l", "_xl", "_m", "_r", "_rl", "_rm", "_i", "_il", "_im"];
+    const MAGNIFIED: [&str; 13] =
+        ["larrow", "lappstrt", "lwait", "lcross", "libeam", "lnodrop", "lns", "lwe", "lnwse", "lnesw", "lmove", "lpin", "lperson"];
+    ENDINGS.iter().any(|e| stem.ends_with(e)) || MAGNIFIED.contains(&stem)
+}
+
+/// What the values under HKCU\Control Panel\Cursors (`values`: name, text as stored) are: roles only
+/// (the scheme's name, Scheme Source, CursorBaseSize, ... do not count). A role whose file is one of
+/// Windows' accessibility sets (in `windows_files`, from `windows_scheme_files`, or named as those
+/// are) or a per-user generated pointer makes it `Accessibility`, which wins; any other file, a
+/// scheme of the person's own; else Windows' standard. `windows_dir`: e.g. "C:\Windows".
+pub fn scheme(values: &[(String, String)], windows_dir: &str, windows_files: &[String]) -> Scheme {
+    let folder = format!("{}\\cursors\\", windows_dir.trim_end_matches('\\').to_ascii_lowercase());
+    let mut own = false;
+    for (name, value) in values {
+        let Some((_, standard)) = STANDARD_FILES.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) else {
+            continue;
+        };
+        let v = normal_path(value, windows_dir);
+        if v.is_empty() {
+            continue;
+        }
+        // Windows 11's own coloured or sized pointers: files it writes for the person.
+        if v.contains("\\appdata\\local\\microsoft\\windows\\cursors\\") || v.starts_with("%localappdata%\\microsoft\\windows\\cursors\\") {
+            return Scheme::Accessibility;
+        }
+        if let Some(file) = v.strip_prefix(&folder) {
+            if windows_files.iter().any(|f| f == file) || named_like_accessibility(file) {
+                return Scheme::Accessibility;
+            }
+            if !standard.is_empty() && file == *standard {
+                continue;
+            }
+        }
+        own = true;
+    }
+    if own { Scheme::Own } else { Scheme::Standard }
 }
 
 #[cfg(test)]
@@ -703,19 +779,63 @@ mod tests {
             ("UpArrow", "C:\\Windows\\cursors\\aero_up.cur"),
             ("Wait", "C:\\Windows\\cursors\\aero_busy.ani"),
         ]);
-        assert!(!own_scheme(&standard, win));
-        assert!(!own_scheme(&[], win), "no values: user32's own");
-        assert!(!own_scheme(&s(&[("Arrow", "%SystemRoot%\\cursors\\aero_arrow.cur"), ("IBeam", "")]), win));
-        assert!(!own_scheme(&s(&[("arrow", "c:\\windows\\Cursors\\AERO_ARROW.CUR")]), "C:\\Windows\\"));
-        // Windows' large scheme, an inverted one, a downloaded set, an I-beam of one's own.
-        assert!(own_scheme(&s(&[("Arrow", "C:\\Windows\\cursors\\aero_arrow_l.cur")]), win));
-        assert!(own_scheme(&s(&[("Arrow", "%SystemRoot%\\cursors\\arrow_rl.cur")]), win));
-        assert!(own_scheme(&s(&[("Arrow", "D:\\Pointers\\aero_arrow.cur")]), win));
-        assert!(own_scheme(&s(&[("IBeam", "C:\\Windows\\cursors\\beam_r.cur")]), win));
-        assert!(own_scheme(
-            &s(&[("Hand", "C:\\Users\\x\\AppData\\Local\\Microsoft\\Windows\\Cursors\\hand_eoa.cur")]),
-            win
-        ));
+        let none: &[String] = &[];
+        assert_eq!(scheme(&standard, win, none), Scheme::Standard);
+        assert_eq!(scheme(&[], win, none), Scheme::Standard, "no values: user32's own");
+        // %SystemRoot%, %windir% and the expanded path compare alike.
+        assert_eq!(scheme(&s(&[("Arrow", "%SystemRoot%\\cursors\\aero_arrow.cur"), ("IBeam", "")]), win, none), Scheme::Standard);
+        assert_eq!(scheme(&s(&[("Arrow", "%windir%\\Cursors\\aero_arrow.cur")]), win, none), Scheme::Standard);
+        assert_eq!(scheme(&s(&[("arrow", "c:\\windows\\Cursors\\AERO_ARROW.CUR")]), "C:\\Windows\\", none), Scheme::Standard);
+        // A downloaded set, an I-beam of one's own: the person's.
+        assert_eq!(scheme(&s(&[("Arrow", "D:\\Pointers\\aero_arrow.cur")]), win, none), Scheme::Own);
+        assert_eq!(scheme(&s(&[("IBeam", "C:\\Windows\\cursors\\my_beam.cur")]), win, none), Scheme::Own);
+        assert_eq!(scheme(&s(&[("Crosshair", "%windir%\\cursors\\cross.cur")]), win, none), Scheme::Own);
+        // Windows' own accessibility sets, by the names this Windows gives them (read from the
+        // registered schemes, and by their pattern when those cannot be read).
+        for file in ["aero_arrow_l.cur", "aero_busy_xl.ani", "arrow_rl.cur", "beam_r.cur", "arrow_im.cur", "help_m.cur", "larrow.cur", "lnodrop.cur"] {
+            for dir in ["C:\\Windows\\cursors\\", "%SystemRoot%\\cursors\\", "%windir%\\Cursors\\"] {
+                let v = s(&[("Arrow", "C:\\Windows\\cursors\\aero_arrow.cur"), ("IBeam", &format!("{dir}{file}"))]);
+                assert_eq!(scheme(&v, win, none), Scheme::Accessibility, "{dir}{file}");
+            }
+        }
+        // Accessibility wins over a file of one's own beside it.
+        let mixed = s(&[("Arrow", "D:\\Pointers\\a.cur"), ("Hand", "%SystemRoot%\\cursors\\aero_link_i.cur")]);
+        assert_eq!(scheme(&mixed, win, none), Scheme::Accessibility);
+        // Windows 11's generated coloured or sized pointers.
+        assert_eq!(
+            scheme(&s(&[("Hand", "C:\\Users\\x\\AppData\\Local\\Microsoft\\Windows\\Cursors\\hand_eoa.cur")]), win, none),
+            Scheme::Accessibility
+        );
+        assert_eq!(scheme(&s(&[("Arrow", "%LOCALAPPDATA%\\Microsoft\\Windows\\Cursors\\arrow_eoa.cur")]), win, none), Scheme::Accessibility);
+        // A registered scheme's file of a name the pattern does not know counts by the registry.
+        let registered = windows_scheme_files(&["%SystemRoot%\\cursors\\odd.cur,,%SystemRoot%\\cursors\\aero_arrow.cur,@main.cpl,-1".to_string()], win);
+        assert_eq!(registered, vec!["odd.cur".to_string()], "the standard files are not among them");
+        assert_eq!(scheme(&s(&[("Arrow", "C:\\Windows\\cursors\\odd.cur")]), win, &registered), Scheme::Accessibility);
+        assert_eq!(scheme(&s(&[("Arrow", "C:\\Windows\\cursors\\odd.cur")]), win, none), Scheme::Own);
+    }
+
+    /// This PC's registered schemes (read 2026-12-08, HKLM ... Control Panel\Cursors\Schemes, two of
+    /// them abridged): every file but the standard ones is an accessibility one, and the pattern
+    /// knows each of them too.
+    #[test]
+    fn this_pcs_registered_schemes_are_accessibility_sets() {
+        let win = "C:\\Windows";
+        let schemes = [
+            "%SystemRoot%\\cursors\\larrow.cur,,%SystemRoot%\\cursors\\lappstrt.cur,%SystemRoot%\\cursors\\lwait.cur,%SystemRoot%\\cursors\\lcross.cur,%SystemRoot%\\cursors\\libeam.cur,,%SystemRoot%\\cursors\\lnodrop.cur,%SystemRoot%\\cursors\\lns.cur,%SystemRoot%\\cursors\\lwe.cur,%SystemRoot%\\cursors\\lnwse.cur,%SystemRoot%\\cursors\\lnesw.cur,%SystemRoot%\\cursors\\lmove.cur,,,%SystemRoot%\\cursors\\lpin.cur,%SystemRoot%\\cursors\\lperson.cur,@%systemroot%\\system32\\main.cpl,-1007",
+            "%SystemRoot%\\cursors\\aero_arrow.cur,%SystemRoot%\\cursors\\aero_helpsel.cur,%SystemRoot%\\cursors\\aero_working.ani,%SystemRoot%\\cursors\\aero_busy.ani,,,%SystemRoot%\\cursors\\aero_pen.cur,%SystemRoot%\\cursors\\aero_unavail.cur,%SystemRoot%\\cursors\\aero_ns.cur,%SystemRoot%\\cursors\\aero_ew.cur,%SystemRoot%\\cursors\\aero_nwse.cur,%SystemRoot%\\cursors\\aero_nesw.cur,%SystemRoot%\\cursors\\aero_move.cur,%SystemRoot%\\cursors\\aero_up.cur,%SystemRoot%\\cursors\\aero_link.cur,%SystemRoot%\\cursors\\aero_pin.cur,%SystemRoot%\\cursors\\aero_person.cur,@%systemroot%\\system32\\main.cpl,-1020",
+            "%SystemRoot%\\cursors\\aero_arrow_xl.cur,%SystemRoot%\\cursors\\aero_helpsel_xl.cur,%SystemRoot%\\cursors\\aero_working_xl.ani,%SystemRoot%\\cursors\\aero_busy_xl.ani",
+            "%SystemRoot%\\cursors\\arrow_r.cur,%SystemRoot%\\cursors\\help_r.cur,%SystemRoot%\\cursors\\wait_r.cur,%SystemRoot%\\cursors\\busy_r.cur,%SystemRoot%\\cursors\\cross_r.cur,%SystemRoot%\\cursors\\beam_r.cur,%SystemRoot%\\cursors\\size4_r.cur",
+            "%SystemRoot%\\cursors\\arrow_il.cur,%SystemRoot%\\cursors\\aero_link_il.cur,%SystemRoot%\\cursors\\person_im.cur,%SystemRoot%\\cursors\\up_l.cur,%SystemRoot%\\cursors\\size1_m.cur,%SystemRoot%\\cursors\\no_rm.cur",
+        ]
+        .map(String::from);
+        let files = windows_scheme_files(&schemes, win);
+        assert!(!files.is_empty() && !files.iter().any(|f| f.starts_with("aero_") && !f.contains("_xl") && !f.contains("_i")));
+        for f in &files {
+            assert!(named_like_accessibility(f), "{f}");
+        }
+        for (_, standard) in STANDARD_FILES {
+            assert!(standard.is_empty() || !named_like_accessibility(standard), "{standard}");
+        }
     }
 
     #[test]

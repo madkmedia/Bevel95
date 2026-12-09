@@ -637,9 +637,33 @@ pub fn with_setting(text: &str, key: &str, value: &str) -> String {
     lines.join("\n") + "\n"
 }
 
+/// `text` without its `key` lines (the setting absent again: its default decides); every other
+/// line, comments included, kept as it was.
+pub fn without_setting(text: &str, key: &str) -> String {
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|line| {
+            let setting = line.split('#').next().unwrap_or("");
+            !setting.split_once('=').is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case(key))
+        })
+        .collect();
+    kept.join("\n") + "\n"
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_setting_can_be_made_absent_again() {
+        let text = with_setting(DEFAULT_FILE, "pointers", "no");
+        assert_eq!(parse(&text).0.pointers, Some(false));
+        let back = without_setting(&text, "pointers");
+        assert_eq!(parse(&back).0.pointers, None);
+        assert_eq!(back, without_setting(DEFAULT_FILE, "pointers"), "the comment about it stays");
+        assert!(back.contains("pointers = yes or no"), "comments are kept");
+        assert_eq!(without_setting(&back, "pointers"), back, "nothing to take: unchanged");
+    }
 
     /// Windows 2000's "Scroll the Programs menu" is read from settings.txt and written back (the
     /// review of brief 91, 14).

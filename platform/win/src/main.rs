@@ -561,8 +561,9 @@ fn restore_command() -> u32 {
     }
     let taskbar = explorer::restore_checked();
     tray::broadcast_taskbar_created();
-    // The person's own mouse pointers (the bar's own exit gave them back already; a second time is
-    // harmless, and a bar ended by force could not).
+    // The person's own mouse pointers, only when the session's mark says Bevel95's may be on (the
+    // bar's own exit gave them back already and took the mark; a bar ended by force could not). With
+    // no mark Windows is not asked: another program's pointers stay as they are.
     pointers::give_back_always();
     log::log(&format!("--restore: done; Windows' taskbar: {}", bevel_core::taskbar_report::words(taskbar)));
     0

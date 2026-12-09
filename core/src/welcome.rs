@@ -65,7 +65,7 @@ impl Default for Answers {
             windows_key: defaults.windows_key,
             start_with_windows: false,
             update_check: defaults.update_check,
-            pointers: properties::PointerChoice { setting: defaults.pointers, facts: Default::default() },
+            pointers: properties::PointerChoice::new(defaults.pointers, Default::default()),
         }
     }
 }
@@ -83,10 +83,11 @@ impl Answers {
         };
         let text = config::with_setting(&text, "desktop", if self.desktop { "yes" } else { "no" });
         let text = config::with_setting(&text, "update_check", if self.update_check { "yes" } else { "no" });
-        // Only a box the person changed writes its line (untouched, the default decides).
+        // Only a choice that differs from what the default gives on this PC writes its line; one
+        // that is the default leaves the setting absent (the review of 2026-12-08, 6).
         let text = match self.pointers.setting {
             Some(on) => config::with_setting(&text, "pointers", if on { "yes" } else { "no" }),
-            None => text,
+            None => config::without_setting(&text, "pointers"),
         };
         config::with_setting(&text, "windows_key", self.windows_key.setting())
     }
@@ -625,9 +626,10 @@ impl WelcomeWindow {
             }
             Part::StartWithWindows => a.start_with_windows = !a.start_with_windows,
             Part::UpdateCheck => a.update_check = !a.update_check,
-            // Previewed at once (the bar puts the look's pointers on or off); saved at OK.
+            // Previewed at once (the bar puts the look's pointers on or off); saved at OK. Back at
+            // what the default gives here: absent again (`PointerChoice::flip`).
             Part::Pointers if enabled => {
-                a.pointers.setting = Some(!a.pointers.on());
+                a.pointers.flip();
                 return vec![Effect::Activate(Part::Pointers)];
             }
             _ => {}
@@ -1066,15 +1068,27 @@ mod tests {
         assert!(w.welcome.answers.settings(config::DEFAULT_FILE).contains("pointers = no"));
         w.welcome.focus = Part::Pointers;
         assert_eq!(c.key(&mut w, Key::Space, Mods::default()), vec![Effect::Activate(Part::Pointers)]);
-        assert_eq!(w.welcome.answers.pointers.setting, Some(true));
+        // Ticked again: what the default gives on this PC anyway, so absent again, no line (the
+        // review of 2026-12-08, 6), and a `pointers = no` the file had is taken away.
+        assert_eq!(w.welcome.answers.pointers.setting, None);
+        assert!(w.welcome.answers.pointers.on());
+        let had = config::with_setting(config::DEFAULT_FILE, "pointers", "no");
+        assert!(!w.welcome.answers.settings(&had).contains("\npointers ="));
         assert_eq!(c.access(&mut w, 'p'), vec![Effect::Activate(Part::Pointers)]);
         assert_eq!(w.welcome.answers.pointers.setting, Some(false));
-        let access = Answers { pointers: properties::PointerChoice { setting: None, facts: Facts { accessibility: true, own_scheme: false } }, ..Answers::default() };
+        let access = Answers { pointers: properties::PointerChoice::new(None, Facts { accessibility: true, own_scheme: false }), ..Answers::default() };
         let mut w = WelcomeWindow::new(Welcome::new(access, Scale::whole(1)), &f);
         assert!(!w.welcome.enabled(Part::Pointers) && !w.tab_stops().contains(&Part::Pointers));
         assert!(c.access(&mut w, 'p').is_empty() && w.welcome.answers.pointers.setting.is_none());
-        let own = properties::PointerChoice { setting: None, facts: Facts { accessibility: false, own_scheme: true } };
+        // A scheme of the person's own: unticked; ticked, their yes; unticked again, absent.
+        let own = properties::PointerChoice::new(None, Facts { accessibility: false, own_scheme: true });
         assert!(!own.on());
+        let mut w = WelcomeWindow::new(Welcome::new(Answers { pointers: own, ..Answers::default() }, Scale::whole(1)), &f);
+        assert_eq!(c.access(&mut w, 'p'), vec![Effect::Activate(Part::Pointers)]);
+        assert_eq!(w.welcome.answers.pointers.setting, Some(true));
+        assert!(w.welcome.answers.settings(config::DEFAULT_FILE).contains("pointers = yes"));
+        assert_eq!(c.access(&mut w, 'p'), vec![Effect::Activate(Part::Pointers)]);
+        assert_eq!(w.welcome.answers.pointers.setting, None);
         assert!(ITS_KEYS.contains(&"pointers"), "the trial's X puts its line back");
     }
 

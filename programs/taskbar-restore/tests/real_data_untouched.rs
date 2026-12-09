@@ -53,6 +53,14 @@ fn the_watch_mode_starts_nothing_and_shows_nothing() {
         }
     }
     assert!(watch.contains("OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, w.bar_pid)"));
+    // The mouse pointers (the review of 2026-12-08, 5): Windows' own are reloaded only through the
+    // session's mark (looked for and taken away, never added here), in one place.
+    assert_eq!(restore.matches("SPI_SETCURSORS, 0").count(), 1);
+    assert!(restore.contains("pointer_rule::give_back_with(&SessionMark::new(), false"));
+    assert!(!restore.contains("GlobalAddAtom"));
+    for (name, code) in [("watch.rs", watch), ("decide.rs", decide), ("main.rs", include_str!("../src/main.rs"))] {
+        assert!(!code.contains("SPI_SETCURSORS"), "{name} reloads the pointers only through restore.rs");
+    }
     // main.rs holds the person's mode only: the watch is one call.
     let main = include_str!("../src/main.rs");
     assert!(main.contains("Start::Watch(w) => std::process::exit(watch::run(mode, &w, dir.as_deref(), &local))"));
