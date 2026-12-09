@@ -737,7 +737,7 @@ impl Desktop {
                 // A file whose picture cannot be had: the look's plain one, never an empty place.
                 _ => crate::file_kinds::plain(self.era, theme.depth, true)?,
             },
-            Picture::Kind(k) => crate::file_kinds::picture(self.era, theme.depth, *k, &item.id, true)?,
+            Picture::Kind(k) => crate::file_kinds::picture_or_plain(self.era, theme.depth, *k, &item.id, true)?,
         };
         let mut icon = icon;
         if item.shortcut {

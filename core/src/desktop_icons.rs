@@ -2775,7 +2775,7 @@ impl Desktop {
             Picture::Own(icon) => icon.as_ref().map(|icon| crate::icon_style::shown(theme, icon).map_or_else(|| icon.clone(), |old| (*old).clone())),
             Picture::Shell(p) => p.large.as_ref().map(|icon| crate::icon_style::shown(theme, icon).map_or_else(|| icon.clone(), |old| (*old).clone())),
             // Selected, as the shell's pictures are (the plain average with the selection color).
-            Picture::Kind(k) => crate::file_kinds::picture(self.era, theme.depth, *k, &item.id, false),
+            Picture::Kind(k) => crate::file_kinds::picture_or_plain(self.era, theme.depth, *k, &item.id, false),
             _ => None,
         };
         let mut icon = match &item.picture {
@@ -2844,7 +2844,15 @@ impl Desktop {
             Picture::Art(Art::ControlPanel) => XpIcon::ControlPanel,
             Picture::Art(Art::Drive(k)) => xp_icons::drive(*k),
             Picture::Art(Art::Printers) => XpIcon::Printers,
-            Picture::Kind(k) => xp_icons::for_file(&item.id, *k == crate::file_kinds::Kind::Program)?,
+            // A kind XP's look does not know: XP's picture for an unknown file; a program's ending:
+            // XP's program picture (never nothing, 2026-12-09).
+            Picture::Kind(k) => xp_icons::for_file(&item.id, *k == crate::file_kinds::Kind::Program).or_else(|| {
+                match crate::file_kinds::ending_of_id(&item.id).and_then(|e| crate::file_kinds::known(Era::Win2000, &e)) {
+                    None => Some(XpIcon::Unknown),
+                    Some((_, crate::file_kinds::Shown::Program)) => Some(XpIcon::Program),
+                    Some(_) => None,
+                }
+            })?,
             _ => return None,
         };
         Some(xp_icons::icon(what, n))

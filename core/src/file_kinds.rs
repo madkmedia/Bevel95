@@ -145,6 +145,22 @@ pub fn ending_of_id(id: &str) -> Option<String> {
     ending(file_name_of(id))
 }
 
+/// `picture`, never nothing for a file (2026-12-09, the person's "sure on 14 xp"): a kind the look
+/// does not know shows the plain picture for an unknown file; a program's ending asked for by its
+/// kind shows the look's program picture.
+pub fn picture_or_plain(era: Era, depth: Depth, kind: Kind, id: &str, small: bool) -> Option<Icon> {
+    picture(era, depth, kind, id, small).or_else(|| {
+        if kind != Kind::Ending {
+            return None;
+        }
+        match ending_of_id(id).and_then(|e| known(era, &e)) {
+            None => plain(era, depth, small),
+            Some((_, Shown::Program)) => named(era, depth, PROGRAM, small),
+            Some(_) => None,
+        }
+    })
+}
+
 fn table(era: Era) -> &'static [(&'static str, &'static str, Shown)] {
     match era {
         Era::Win95 => tables::WIN95,
@@ -329,6 +345,13 @@ mod tests {
                 assert!(picture(era, depth, Kind::Ending, "C:\\x\\bevel95-test.com.txt", false).is_some());
                 for small in [false, true] {
                     assert!(plain(era, depth, small).is_some(), "{era:?} {depth:?}: the plain picture");
+                    for id in ["C:\\x\\a.qqqz", "C:\\x\\noext", "C:\\x\\a.", "::recycle-bin C:\\$Recycle.Bin\\S\\$R1.qqqz|1"] {
+                        assert_eq!(picture_or_plain(era, depth, Kind::Ending, id, small), plain(era, depth, small), "{id}: never nothing");
+                    }
+                    let text = "C:\\x\\a.txt";
+                    assert_eq!(picture_or_plain(era, depth, Kind::Ending, text, small), picture(era, depth, Kind::Ending, text, small));
+                    let exe = "C:\\x\\Setup.exe";
+                    assert_eq!(picture_or_plain(era, depth, Kind::Ending, exe, small), picture(era, depth, Kind::Program, exe, small), "a program's");
                 }
             }
         }
