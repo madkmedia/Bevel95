@@ -70,7 +70,7 @@ Additional FAQs:
   - Bevel95 is not yet "signed" (because that costs money). When you start it, a blue box labled **Windows protected your PC** ("Unknown publisher") may appear. Click **More info**, then **Run anyway**. On a PC with **Smart App Control** switched on, Windows blocks unsigned programs outright: Bevel95 cannot run there unless Smart App Control is off.
 
 **Why does my anti-virus software warn about Bevel95?** 
-- Anti-virus scans should not detect Bevel95 as a virus (test it yourself using VirusTotal before you install), but because Bevel95 does things like hide your taskbar (so it can show a classic one instead), your anti-virus sofware might think it's trying to take over your system (a few users have reported this). In those cases, you will have explicitly ignore/allow Bevel95 in your AV software.
+- Some anti-virus programs warn about Bevel95. None of them has found an actual virus in it. Their warnings carry names like "Generic" or "Suspicious", which means the program guessed from what the file looks like, not from what it does. Bevel95 gets these guesses because it is new, small, and replaces your taskbar, which is something anti-virus programs are wary of. Each release is reported to the anti-virus makers, which should eventually lead them to stop flagging it. If yours blocks Bevel95, you will have to explicitly allow it in your AV software, or simply don't install it until they stop falsely flagging it in the future when the program is less new. Bevel95 is open source, so anyone can read exactly what it does.
 
 # Other things to know
 
