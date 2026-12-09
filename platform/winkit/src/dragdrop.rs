@@ -293,9 +293,20 @@ unsafe extern "system" fn target_drop(this: *mut Target, data: *mut c_void, stat
     unsafe {
         let t = &*this;
         t.offered.set(*effect);
+        // The files are asked for again now, as Explorer does at the drop (GitHub issue 34): a
+        // source may hand over only at the drop what exists only then. 7-Zip's File Manager
+        // offers an empty placeholder folder while an item of an archive is dragged and extracts
+        // the item at the first request after the button is let go, giving its real path.
+        if !data.is_null() {
+            let entered = t.files.borrow().clone().unwrap_or_default();
+            let at_drop = files_at_drop(entered.0, read_files(data));
+            *t.files.borrow_mut() = Some((at_drop, entered.1));
+        }
         let over = t.over(state, pt);
         // How a copy or move started by this drop tells when it is done (`drop_job`).
-        WAY.with(|w| *w.borrow_mut() = Some(way_of(data, over.own.is_some())));
+        let way = way_of(data, over.own.is_some());
+        let answered_after = matches!(way, Way::Wait);
+        WAY.with(|w| *w.borrow_mut() = Some(way));
         let done = allowed((t.handler)(t.hwnd, Phase::Drop, &over), *effect);
         // Taken whatever it is, so no way is left for a later copy outside a drop (XP's task
         // pane's Move and Copy; checked for the review of 2026-11-30, 11).
@@ -305,12 +316,78 @@ unsafe extern "system" fn target_drop(this: *mut Target, data: *mut c_void, stat
         wait_for_drop_jobs();
         t.files.borrow_mut().take();
         // A move carried out here is reported as nothing: the source must not delete anything.
-        *effect = match done {
-            Some(Effect::Move) | None => DROPEFFECT_NONE,
-            e => effect_bits(e),
-        };
+        let told = told_for(done);
+        // Another program's data object is also told on itself, as Explorer tells it (the
+        // documented "Performed DropEffect", the reliable answer, and "Logical Performed
+        // DropEffect", what was done): only once the work is done (a source that can wait is
+        // told by EndOperation instead), and never a move, so nothing is deleted by the source.
+        if answered_after && !data.is_null() && let Some(e) = done {
+            tell_performed(data, told, effect_bits(Some(e)));
+        }
+        *effect = told;
     }
     S_OK
+}
+
+/// What the source is told a drop did (`done`): a copy or a shortcut as itself; a move carried
+/// out here, or nothing done, as DROPEFFECT_NONE (the shell's "optimized move": the source deletes
+/// nothing).
+fn told_for(done: Option<Effect>) -> u32 {
+    match done {
+        Some(Effect::Move) | None => DROPEFFECT_NONE,
+        e => effect_bits(e),
+    }
+}
+
+/// The files of a drop: what the source gives at the drop (`at_drop`, asked for again then, as
+/// Explorer asks), whatever it gave while the drag went on (`entered`). A source that gave files
+/// then and none now drops nothing (the "no" sign, nothing done). Logged when they differ (their
+/// number only: no names from outside Bevel95 go into the log).
+fn files_at_drop(entered: Vec<String>, at_drop: Vec<String>) -> Vec<String> {
+    if entered != at_drop {
+        log(&format!(
+            "drag and drop: the source gave other files at the drop than while dragging ({} then, {} now); the drop takes those of the drop",
+            entered.len(),
+            at_drop.len()
+        ));
+    }
+    at_drop
+}
+
+/// Tells `data` what the drop did, as Explorer does after a drop: "Performed DropEffect"
+/// (`performed`: what the source must act on) and "Logical Performed DropEffect" (`logical`: the
+/// operation as the person sees it). A source that takes neither is not asked again.
+unsafe fn tell_performed(data: *mut c_void, performed: u32, logical: u32) {
+    for (name, value) in [("Performed DropEffect", performed), ("Logical Performed DropEffect", logical)] {
+        // SAFETY: a live data object; the block is the object's once SetData takes it (release
+        // TRUE), else freed here.
+        unsafe {
+            let block = windows_sys::Win32::System::Memory::GlobalAlloc(windows_sys::Win32::System::Memory::GMEM_MOVEABLE, 4);
+            if block.is_null() {
+                return;
+            }
+            let p = windows_sys::Win32::System::Memory::GlobalLock(block) as *mut u32;
+            if p.is_null() {
+                windows_sys::Win32::Foundation::GlobalFree(block);
+                return;
+            }
+            *p = value;
+            windows_sys::Win32::System::Memory::GlobalUnlock(block);
+            let mut medium = STGMEDIUM { tymed: TYMED_HGLOBAL as u32, ..Default::default() };
+            medium.u.hGlobal = block;
+            let format = FORMATETC { cfFormat: registered(name), ptd: null_mut(), dwAspect: DVASPECT_CONTENT, lindex: -1, tymed: TYMED_HGLOBAL as u32 };
+            if method::<SetData>(data, SET_DATA)(data, &format, &medium, 1) < 0 {
+                windows_sys::Win32::Foundation::GlobalFree(block);
+            }
+        }
+    }
+}
+
+/// A clipboard format registered by name (the shell's own names are registered formats too).
+fn registered(name: &str) -> u16 {
+    let w = wide(name);
+    // SAFETY: a valid null-terminated name.
+    unsafe { windows_sys::Win32::System::DataExchange::RegisterClipboardFormatW(w.as_ptr()) as u16 }
 }
 
 /// For live tests (`folders.exe`'s test drop): a drop of `files` from another program that
@@ -1095,6 +1172,7 @@ fn is_ours(hwnd: HWND) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     /// A drop from another program (no mark of Bevel95's own, no word that it can wait) answers
     /// only once its copy is done, so a source that deletes its file the moment its drag call
@@ -1150,6 +1228,224 @@ mod tests {
             assert!(matches!(way_of(data, false), Way::Now), "marked: Bevel95's own");
             release(data);
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // A source as 7-Zip's File Manager drags an item out of an archive (GitHub issue 34; its
+    // protocol read in its public source and recorded live, `private/probes/sevenzip-drop`): its
+    // data object offers CF_HDROP alone; while the button is down the files are an empty
+    // placeholder folder of its own in the temporary folder; at the first request after the
+    // button is let go it extracts the item into that folder and gives the item's own path; it
+    // takes what the target tells it by SetData; after its drag call it removes the folder.
+    #[repr(C)]
+    struct FakeVtbl {
+        qi: unsafe extern "system" fn(*mut Fake, *const GUID, *mut *mut c_void) -> HRESULT,
+        add_ref: unsafe extern "system" fn(*mut Fake) -> u32,
+        release: unsafe extern "system" fn(*mut Fake) -> u32,
+        get_data: unsafe extern "system" fn(*mut Fake, *const FORMATETC, *mut STGMEDIUM) -> HRESULT,
+        get_data_here: unsafe extern "system" fn(*mut Fake) -> HRESULT,
+        query_get_data: unsafe extern "system" fn(*mut Fake, *const FORMATETC) -> HRESULT,
+        canonical: unsafe extern "system" fn(*mut Fake) -> HRESULT,
+        set_data: unsafe extern "system" fn(*mut Fake, *const FORMATETC, *mut STGMEDIUM, windows_sys::core::BOOL) -> HRESULT,
+        enum_formats: unsafe extern "system" fn(*mut Fake) -> HRESULT,
+        advise: unsafe extern "system" fn(*mut Fake) -> HRESULT,
+        unadvise: unsafe extern "system" fn(*mut Fake) -> HRESULT,
+        enum_advise: unsafe extern "system" fn(*mut Fake) -> HRESULT,
+    }
+
+    #[repr(C)]
+    struct Fake {
+        vtbl: *const FakeVtbl,
+        /// The placeholder folder (empty while dragging).
+        folder: PathBuf,
+        /// The button is let go: the next request extracts.
+        released: Cell<bool>,
+        /// Gives nothing at the drop (a source whose files went away).
+        nothing_at_drop: bool,
+        extracted: Cell<bool>,
+        /// What the target told by SetData: (format, value).
+        told: RefCell<Vec<(u16, u32)>>,
+    }
+
+    const ITEM: &str = "Bevel95 test inner.txt";
+
+    unsafe extern "system" fn fake_qi(this: *mut Fake, iid: *const GUID, out: *mut *mut c_void) -> HRESULT {
+        // SAFETY: test object; `out` valid.
+        unsafe {
+            if guid_eq(&*iid, &IID_UNKNOWN) || guid_eq(&*iid, &IID_DATA_OBJECT) {
+                *out = this.cast();
+                S_OK
+            } else {
+                *out = null_mut();
+                E_NOINTERFACE
+            }
+        }
+    }
+    unsafe extern "system" fn fake_ref(_: *mut Fake) -> u32 {
+        1
+    }
+    unsafe extern "system" fn fake_not(_: *mut Fake) -> HRESULT {
+        windows_sys::Win32::Foundation::E_NOTIMPL
+    }
+    unsafe extern "system" fn fake_get(this: *mut Fake, f: *const FORMATETC, m: *mut STGMEDIUM) -> HRESULT {
+        // SAFETY: test object and valid pointers from the caller.
+        unsafe {
+            let t = &*this;
+            if (*f).cfFormat != CF_HDROP {
+                return DV_E_FORMATETC;
+            }
+            let path = if t.released.get() {
+                if t.nothing_at_drop {
+                    return DV_E_FORMATETC;
+                }
+                if !t.extracted.get() {
+                    std::fs::write(t.folder.join(ITEM), b"A file inside the test archive.").unwrap();
+                    t.extracted.set(true);
+                }
+                t.folder.join(ITEM)
+            } else {
+                t.folder.clone()
+            };
+            let header = size_of::<windows_sys::Win32::UI::Shell::DROPFILES>();
+            let mut bytes = vec![0u8; header];
+            let files = windows_sys::Win32::UI::Shell::DROPFILES { pFiles: header as u32, fWide: 1, ..Default::default() };
+            std::ptr::copy_nonoverlapping((&files as *const windows_sys::Win32::UI::Shell::DROPFILES).cast::<u8>(), bytes.as_mut_ptr(), header);
+            let mut list = wide(&path.to_string_lossy());
+            list.push(0);
+            bytes.extend(list.iter().flat_map(|c| c.to_le_bytes()));
+            let block = windows_sys::Win32::System::Memory::GlobalAlloc(windows_sys::Win32::System::Memory::GMEM_MOVEABLE, bytes.len());
+            let p = windows_sys::Win32::System::Memory::GlobalLock(block) as *mut u8;
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+            windows_sys::Win32::System::Memory::GlobalUnlock(block);
+            *m = STGMEDIUM { tymed: TYMED_HGLOBAL as u32, ..Default::default() };
+            (*m).u.hGlobal = block;
+            S_OK
+        }
+    }
+    unsafe extern "system" fn fake_query(_: *mut Fake, f: *const FORMATETC) -> HRESULT {
+        // SAFETY: a valid format from the caller.
+        if unsafe { (*f).cfFormat } == CF_HDROP { S_OK } else { DV_E_FORMATETC }
+    }
+    unsafe extern "system" fn fake_set(this: *mut Fake, f: *const FORMATETC, m: *mut STGMEDIUM, release_it: windows_sys::core::BOOL) -> HRESULT {
+        // SAFETY: test object; the medium the caller gave, released here as asked.
+        unsafe {
+            let p = windows_sys::Win32::System::Memory::GlobalLock((*m).u.hGlobal) as *const u32;
+            (*this).told.borrow_mut().push(((*f).cfFormat, *p));
+            windows_sys::Win32::System::Memory::GlobalUnlock((*m).u.hGlobal);
+            if release_it != 0 {
+                ReleaseStgMedium(m);
+            }
+            S_OK
+        }
+    }
+
+    static FAKE_VTBL: FakeVtbl = FakeVtbl {
+        qi: fake_qi,
+        add_ref: fake_ref,
+        release: fake_ref,
+        get_data: fake_get,
+        get_data_here: fake_not,
+        query_get_data: fake_query,
+        canonical: fake_not,
+        set_data: fake_set,
+        enum_formats: fake_not,
+        advise: fake_not,
+        unadvise: fake_not,
+        enum_advise: fake_not,
+    };
+
+    thread_local! {
+        /// What the window's handler saw at each step, and what it does at the drop.
+        static SEEN: RefCell<Vec<(Phase, Vec<String>)>> = const { RefCell::new(Vec::new()) };
+        static DOES: Cell<Option<Effect>> = const { Cell::new(None) };
+    }
+
+    fn recording_handler(_: HWND, phase: Phase, over: &Over) -> Option<Effect> {
+        SEEN.with(|s| s.borrow_mut().push((phase, over.files.clone())));
+        if over.files.is_empty() { None } else { DOES.with(Cell::get) }
+    }
+
+    /// What one drag saw: the handler's steps with their files, the drop's answer, what the source
+    /// was told by SetData, and whether the source extracted.
+    type Dragged = (Vec<(Phase, Vec<String>)>, u32, Vec<(u16, u32)>, bool);
+
+    /// One drag of the 7-Zip-like source over a window: DragEnter, DragOver, then (the button let
+    /// go) Drop.
+    fn drag_from_archive(folder: &Path, does: Option<Effect>, nothing_at_drop: bool) -> Dragged {
+        let mut fake = Fake {
+            vtbl: &FAKE_VTBL,
+            folder: folder.to_path_buf(),
+            released: Cell::new(false),
+            nothing_at_drop,
+            extracted: Cell::new(false),
+            told: RefCell::new(Vec::new()),
+        };
+        let mut target = Target {
+            vtbl: &TARGET_VTBL,
+            refs: AtomicU32::new(1),
+            hwnd: null_mut(),
+            handler: recording_handler,
+            files: RefCell::new(None),
+            offered: Cell::new(0),
+        };
+        SEEN.with(|s| s.borrow_mut().clear());
+        DOES.with(|d| d.set(does));
+        let offered = DROPEFFECT_MOVE | DROPEFFECT_COPY; // as 7-Zip offers (since its 18.04)
+        let pt = POINTL { x: 0, y: 0 };
+        // SAFETY: both objects live on this stack for the calls and are never released by COM.
+        let answer = unsafe {
+            let data: *mut c_void = (&mut fake as *mut Fake).cast();
+            let this: *mut Target = &mut target;
+            let mut e = offered;
+            target_enter(this, data, MK_LBUTTON, pt, &mut e);
+            let mut e = offered;
+            target_over(this, MK_LBUTTON, pt, &mut e);
+            assert!(!fake.extracted.get(), "nothing is extracted while the button is down");
+            fake.released.set(true);
+            let mut e = offered;
+            target_drop(this, data, 0, pt, &mut e);
+            e
+        };
+        let seen = SEEN.with(|s| s.borrow().clone());
+        let told = fake.told.borrow().clone();
+        (seen, answer, told, fake.extracted.get())
+    }
+
+    /// GitHub issue 34: a file dragged out of an archive in 7-Zip's File Manager arrived as an
+    /// empty temporary folder, because the drop used the files read at DragEnter (7-Zip's
+    /// placeholder). Now the files are asked for again at the drop, as Explorer asks: the handler
+    /// gets the extracted item; the source is told what was done; a move is never told as one.
+    #[test]
+    fn a_drop_takes_the_files_the_source_gives_at_the_drop() {
+        let dir = crate::undo::tests::scratch("drop from archive");
+        let folder = dir.join("7zE0123ABCD");
+        let item = folder.join(ITEM).to_string_lossy().into_owned();
+        let placeholder = folder.to_string_lossy().into_owned();
+        let performed = registered("Performed DropEffect");
+        let logical = registered("Logical Performed DropEffect");
+        for (does, answer, told) in [
+            (Effect::Move, DROPEFFECT_NONE, vec![(performed, DROPEFFECT_NONE), (logical, DROPEFFECT_MOVE)]),
+            (Effect::Copy, DROPEFFECT_COPY, vec![(performed, DROPEFFECT_COPY), (logical, DROPEFFECT_COPY)]),
+        ] {
+            let _ = std::fs::remove_dir_all(&folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            let (seen, got, said, extracted) = drag_from_archive(&folder, Some(does), false);
+            assert_eq!(seen[0], (Phase::Enter, vec![placeholder.clone()]), "while dragging: the placeholder");
+            assert_eq!(seen[1], (Phase::Over, vec![placeholder.clone()]));
+            assert_eq!(seen[2], (Phase::Drop, vec![item.clone()]), "at the drop: the extracted item, not its folder");
+            assert!(extracted, "the drop's request made the source extract");
+            assert_eq!(got, answer, "{does:?}: the drop's answer");
+            assert_eq!(said, told, "{does:?}: what the source was told on its data object");
+        }
+        // A source that gives nothing at the drop: nothing is dropped, nothing told.
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let (seen, got, said, _) = drag_from_archive(&folder, Some(Effect::Copy), true);
+        assert_eq!(seen[2], (Phase::Drop, Vec::<String>::new()));
+        assert_eq!(got, DROPEFFECT_NONE);
+        assert!(said.is_empty(), "nothing done: nothing told");
+        assert_eq!(files_at_drop(vec!["a".into()], vec!["b".into()]), vec!["b".to_string()]);
+        assert_eq!(told_for(Some(Effect::Link)), DROPEFFECT_LINK);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -642,7 +642,11 @@ pub fn possible(step: &Step) -> bool {
 /// `possible`, with `proof` and `identity` reading what an item is like now.
 fn possible_with(step: &Step, proof: impl Fn(&str) -> Option<Proof>, identity: impl Fn(&str) -> Option<Identity>) -> bool {
     let places = match step {
-        Step::Move(moved) => !moved.is_empty() && moved.iter().all(|m| exists(&m.now) && !exists(&m.was)),
+        // Back into its old folder only while that folder is still there: Windows' machinery
+        // would make the folder anew (or, for one item, take the folder's path for the item's
+        // new name). A program's temporary folder that the program removed after the drop (7-Zip
+        // gives an archive's item from one, GitHub issue 34) is such a folder.
+        Step::Move(moved) => !moved.is_empty() && moved.iter().all(|m| exists(&m.now) && !exists(&m.was) && parent_of(&m.was).is_some_and(|d| d.is_dir())),
         Step::Rename(m) => exists(&m.now) && (!exists(&m.was) || m.now.eq_ignore_ascii_case(&m.was)),
         Step::Copy(made) => made.iter().any(|m| exists(&m.path)),
         Step::Delete(was, ..) => !was.is_empty() && was.iter().all(|p| !exists(p)),
@@ -1132,6 +1136,26 @@ pub(crate) mod tests {
     /// operation left there. A file renamed, then replaced by another program with another file of
     /// the same name: Undo refuses. Unswapped, it is renamed back. A step without a proof (an older
     /// undo.txt) is refused although the names fit.
+    #[test]
+    fn undo_move_never_makes_a_vanished_folder_anew() {
+        // GitHub issue 34: a file moved out of a program's temporary folder (7-Zip's "7zE..."),
+        // which the program removed after the drop. Undo Move would make the folder anew (or move
+        // the file to the folder's path as its new name): refused, nothing changes.
+        let dir = scratch3("vanished folder");
+        let s = |p: &Path| p.to_string_lossy().into_owned();
+        let temp = dir.join("7zE0123ABCD");
+        std::fs::create_dir_all(&temp).unwrap();
+        let (was, now) = (temp.join("Bevel95 test inner.txt"), dir.join("Bevel95 test inner.txt"));
+        std::fs::write(&was, b"extracted").unwrap();
+        std::fs::rename(&was, &now).unwrap();
+        let mv = Step::Move(vec![Moved::proven(s(&now), s(&was), proof_of, identity_of)]);
+        assert!(possible(&mv), "its old folder still there: it can go back");
+        std::fs::remove_dir(&temp).unwrap();
+        assert!(!possible(&mv), "its old folder gone: refused");
+        assert!(now.exists() && !temp.exists(), "nothing changed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn undo_refuses_an_item_swapped_since() {
         let dir = scratch3("swapped since");
