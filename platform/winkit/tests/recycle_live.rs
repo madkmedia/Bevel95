@@ -50,6 +50,51 @@ fn ours<'a>(items: &'a [recycle::BinItem], dir: &Path) -> Vec<&'a recycle::BinIt
     items.iter().filter(|i| i.origin.to_lowercase() == d && i.name.starts_with("Bevel95 test same")).collect()
 }
 
+/// 2026-12-09 (a person's Recycle Bin window in the 2000 look: a "<site>.com.txt" with no picture):
+/// a test file of that form goes into the Recycle Bin; the window's picture for it, decided from
+/// its id as the painters decide it (`file_kinds::picture`, XP's `xp_icons::for_file`), is its
+/// kind's, in every look. Before, the id's Date Deleted (after a `|`) was read as part of the
+/// ending and no picture came. Only this test's own item is touched; it is deleted for good singly,
+/// Windows' count one fewer.
+#[test]
+#[ignore = "uses this PC's Recycle Bin (own test files only)"]
+fn a_file_in_the_recycle_bin_has_its_kinds_picture() {
+    use bevel_core::file_kinds::{Kind, picture};
+    use bevel_core::theme::{Depth, Era};
+    let root = scratch().join("Bevel95 test picture");
+    let name = "bevel95-test.com.txt";
+    let mine = |items: &[recycle::BinItem]| -> Vec<recycle::BinItem> {
+        let d = root.to_string_lossy().to_lowercase();
+        items.iter().filter(|i| i.origin.to_lowercase() == d && i.name.starts_with("bevel95-test.com")).cloned().collect()
+    };
+    for left in mine(&recycle::read().unwrap()) {
+        println!("an earlier run's test item removed");
+        assert!(matches!(recycle::delete_for_good(&[left.id], 0), Outcome::Done(_)));
+    }
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join(name), b"a text file named like a web site").unwrap();
+    to_bin(&root.join(name));
+    let found = mine(&recycle::read().unwrap());
+    assert_eq!(found.len(), 1, "the test file found once by its folder");
+    let item = &found[0];
+    assert_eq!(item.extension, "txt", "the last ending only");
+    assert!(recycle::deleted_of(&item.id).is_some(), "its id carries its Date Deleted");
+    for era in Era::ALL {
+        for small in [false, true] {
+            let shown = picture(era, Depth::TrueColor, Kind::Ending, &item.id, small);
+            assert!(shown.is_some(), "{era:?}: a picture, never an empty place");
+            assert_eq!(shown, picture(era, Depth::TrueColor, Kind::Ending, "C:\\x\\a.txt", small), "{era:?}: the text file's");
+        }
+    }
+    assert_eq!(bevel_core::xp_icons::for_file(&item.id, false), Some(bevel_core::xp_icons::XpIcon::Text), "XP's window: XP's text picture");
+    let before = recycle::query().expect("Windows reports the Recycle Bin");
+    assert!(matches!(recycle::delete_for_good(std::slice::from_ref(&item.id), 0), Outcome::Done(_)));
+    let after = recycle::query().expect("Windows reports the Recycle Bin");
+    assert_eq!(before.0 - after.0, 1, "exactly our one item fewer");
+    assert!(mine(&recycle::read().unwrap()).is_empty());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 #[ignore = "uses this PC's Recycle Bin (own test files only)"]
 fn test_files_go_into_the_recycle_bin_and_come_out_by_their_identity() {

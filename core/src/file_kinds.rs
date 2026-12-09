@@ -120,9 +120,29 @@ pub fn ending(file_name: &str) -> Option<String> {
     (!e.is_empty() && !e.contains(' ')).then(|| e.to_ascii_lowercase())
 }
 
-/// The last part of a path (an item's id), or the whole of it.
+/// The last part of a path (an item's id), or the whole of it. A Recycle Bin item's id carries its
+/// Date Deleted after a `|` (never in a path: `winkit::recycle::id_of`), which is no part of its
+/// name: until 2026-12-09 it was read as part of the ending ("txt|1339..."), no kind matched, and
+/// every file of a kind with the look's own picture showed no picture in the Recycle Bin's window.
 fn file_name_of(id: &str) -> &str {
+    let id = id.split('|').next().unwrap_or(id);
     id.rsplit(['\\', '/']).next().unwrap_or(id)
+}
+
+/// The look's plain picture for a file of no known kind (shell32's group 1 in all three Windows,
+/// "unknown file type"): what a file shows whenever its own or its kind's picture cannot be had,
+/// never an empty place (2026-12-09).
+pub const UNKNOWN: &str = "shell32-1";
+
+/// `UNKNOWN`'s picture in `era` at `depth`.
+pub fn plain(era: Era, depth: Depth, small: bool) -> Option<Icon> {
+    named(era, depth, UNKNOWN, small)
+}
+
+/// The ending of an item's id (`id`: its path, or a Recycle Bin item's id): the last one of its
+/// name only, never anything after the Recycle Bin's `|` mark.
+pub fn ending_of_id(id: &str) -> Option<String> {
+    ending(file_name_of(id))
 }
 
 fn table(era: Era) -> &'static [(&'static str, &'static str, Shown)] {
@@ -281,6 +301,41 @@ mod tests {
         }
         assert_eq!(file_name_of("C:\\L\\a.txt"), "a.txt");
         assert_eq!(file_name_of("a.txt"), "a.txt");
+    }
+
+    /// 2026-12-09 (a person's Recycle Bin window in the 2000 look: a text file with no picture):
+    /// the kind is decided by the last ending only, a program's own picture is asked for only when
+    /// the last ending is a program's, a Recycle Bin item's id (its Date Deleted after a `|`) gives
+    /// its kind's picture, and a file whose kind cannot be had has the plain picture to fall back on.
+    #[test]
+    fn the_last_ending_decides_and_a_picture_is_always_there() {
+        use crate::theme::Depth;
+        for era in ERAS {
+            let text = decide(era, "x.txt");
+            for name in ["a.exe.txt", "bevel95-test.com.txt", "x.lnk.txt", "a.com.txt"] {
+                assert_eq!(decide(era, name), text, "{era:?} {name}: a text file, never a program");
+            }
+            assert_eq!(decide(era, "setup.com.zip"), decide(era, "x.zip"));
+            assert_eq!(decide(era, "a.txt.exe").picture, Choice::OwnOrProgram, "the last ending a program's");
+            for name in ["a.", "noext", "a.exe."] {
+                assert_eq!(decide(era, name).picture, Choice::Today, "{name}: no ending");
+            }
+            for depth in [Depth::TrueColor, Depth::TwoFiftySix, Depth::Sixteen] {
+                // A Recycle Bin item: the shell's parsing name of its own file, which keeps the
+                // original's last ending, and its Date Deleted.
+                let bin = "::recycle-bin C:\\$Recycle.Bin\\S-1-5-21\\$RAB12CD.txt|133981234567890000";
+                assert_eq!(picture(era, depth, Kind::Ending, bin, false), picture(era, depth, Kind::Ending, "C:\\x\\a.txt", false));
+                assert!(picture(era, depth, Kind::Ending, bin, true).is_some(), "{era:?} {depth:?}: its kind's picture");
+                assert!(picture(era, depth, Kind::Ending, "C:\\x\\bevel95-test.com.txt", false).is_some());
+                for small in [false, true] {
+                    assert!(plain(era, depth, small).is_some(), "{era:?} {depth:?}: the plain picture");
+                }
+            }
+        }
+        assert_eq!(file_name_of("::recycle-bin C:\\$Recycle.Bin\\S\\$R1.txt|1"), "$R1.txt");
+        assert_eq!(ending_of_id("::recycle-bin C:\\$Recycle.Bin\\S\\$R1.TXT|133"), Some("txt".to_string()));
+        assert_eq!(crate::xp_icons::for_file("::recycle-bin C:\\$Recycle.Bin\\S\\$R1.txt|133", false), Some(crate::xp_icons::XpIcon::Text), "XP's window too");
+        assert_eq!(file_name_of("C:\\x\\a.txt"), "a.txt");
     }
 
     #[test]

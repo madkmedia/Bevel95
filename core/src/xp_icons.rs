@@ -226,7 +226,9 @@ pub fn for_file(name: &str, program: bool) -> Option<XpIcon> {
     if program {
         return Some(XpIcon::Program);
     }
-    let ending = crate::file_kinds::ending(name)?;
+    // The last ending of the name only (a Recycle Bin item's id carries its Date Deleted after a
+    // `|`: `file_kinds::ending_of_id`).
+    let ending = crate::file_kinds::ending_of_id(name)?;
     if ending == "txt" {
         return Some(XpIcon::Text);
     }

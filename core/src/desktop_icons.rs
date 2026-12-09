@@ -2769,26 +2769,23 @@ impl Desktop {
             return Some(if selected { tiles::tinted(&icon, highlight) } else { icon });
         }
         let art = |a: Art| desktop_art::picture(self.era, a, selected, highlight);
+        let tint = |icon: Icon| if selected { desktop_art::selected(&icon, highlight) } else { icon };
+        let file_picture = match &item.picture {
+            // Today's live pictures, in the old style where it applies (`icon_style`).
+            Picture::Own(icon) => icon.as_ref().map(|icon| crate::icon_style::shown(theme, icon).map_or_else(|| icon.clone(), |old| (*old).clone())),
+            Picture::Shell(p) => p.large.as_ref().map(|icon| crate::icon_style::shown(theme, icon).map_or_else(|| icon.clone(), |old| (*old).clone())),
+            // Selected, as the shell's pictures are (the plain average with the selection color).
+            Picture::Kind(k) => crate::file_kinds::picture(self.era, theme.depth, *k, &item.id, false),
+            _ => None,
+        };
         let mut icon = match &item.picture {
             Picture::System(s) => system_picture(self.era, *s, self.recycle_full, selected, highlight)?,
             Picture::Folder => art(Art::Folder)?,
             Picture::Art(a) => art(*a)?,
-            // Today's live pictures, in the old style where it applies (`icon_style`).
-            Picture::Own(icon) => {
-                let icon = icon.as_ref()?;
-                let icon = crate::icon_style::shown(theme, icon).map_or_else(|| icon.clone(), |old| (*old).clone());
-                if selected { desktop_art::selected(&icon, highlight) } else { icon }
-            }
-            Picture::Shell(p) => {
-                let icon = p.large.as_ref()?;
-                let icon = crate::icon_style::shown(theme, icon).map_or_else(|| icon.clone(), |old| (*old).clone());
-                if selected { desktop_art::selected(&icon, highlight) } else { icon }
-            }
-            // Selected, as the shell's pictures are (the plain average with the selection color).
-            Picture::Kind(k) => {
-                let icon = crate::file_kinds::picture(self.era, theme.depth, *k, &item.id, false)?;
-                if selected { desktop_art::selected(&icon, highlight) } else { icon }
-            }
+            Picture::Kind(_) => tint(file_picture?),
+            // A file whose own picture cannot be had shows the look's plain picture for an
+            // unknown file, never an empty place (2026-12-09).
+            Picture::Own(_) | Picture::Shell(_) => tint(file_picture.or_else(|| crate::file_kinds::plain(self.era, theme.depth, false))?),
         };
         if item.shortcut {
             // XP's window: XP's own arrow (shell32 30).

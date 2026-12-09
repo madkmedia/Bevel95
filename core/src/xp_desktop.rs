@@ -314,8 +314,9 @@ pub fn picture(d: &Desktop, i: usize, large: bool) -> Option<Icon> {
         Shown::System(System::WindowsExplorer | System::OutlookExpress) => None,
         Shown::Folder => own(FOLDER),
         _ if large => None,
-        Shown::Own(icon) => icon.clone(),
-        Shown::Shell(p) => p.large.clone(),
+        // A file whose picture cannot be had: the plain one for an unknown file, never nothing.
+        Shown::Own(icon) => icon.clone().or_else(|| crate::file_kinds::plain(Era::Win2000, crate::theme::Depth::TrueColor, false)),
+        Shown::Shell(p) => p.large.clone().or_else(|| crate::file_kinds::plain(Era::Win2000, crate::theme::Depth::TrueColor, false)),
         Shown::Kind(kind) => crate::file_kinds::picture(Era::Win2000, crate::theme::Depth::TrueColor, *kind, &item.id, false),
         Shown::Art(a) => crate::desktop_art::picture(Era::Win2000, *a, false, SELECTED),
     };
