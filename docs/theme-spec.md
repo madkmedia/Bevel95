@@ -2287,6 +2287,19 @@ the top-left half are treated as a scaled fallback (including 60, 72, 96 and 128
 Large artwork and centred padding are retained. The 48px list keeps its existing 32px
 corner cutoff. The rule does not crop or enlarge an icon's contents.
 
+## XP's and 7's Start menu: the account's own picture (2026-12-09, `platform/win/src/account_picture.rs`)
+
+- The user tile shows the signed-in account's own picture, as XP and 7 show the account's picture there: the file
+  Windows 10 and 11 name in HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\<SID>, value
+  Image96 (else the next larger, else the largest smaller), read on a thread of its own at the bar's start and
+  looked at again at each opening (a changed picture shows at the next one).
+- Its centre square (a wider picture loses its sides, a taller one its top and bottom), each pixel the average of
+  what it covers (`Icon::square`): 7's at 48, 60, 72 or 96 (3/4 of the 64, 80, 96 or 128 frame, an eighth in,
+  under the frame's glass, as the stock picture); XP's at 48, at 9,9 in its 62 square frame, as the stock one.
+- No picture (none set, its file gone or unreadable): the stock ones as before, 7's flower and XP's chess.
+- Not measured: how XP and 7 themselves shrink a picture chosen at another size (both stored it already fitted:
+  XP at 48, 7 at 128); the area average is Bevel95's.
+
 ## XP's and 7's notification pictures (2026-12-03)
 
 From the owner's own XP SP3 and 7 SP1 files (their 32-bit images, straight alpha; decisions.md, "XP's and

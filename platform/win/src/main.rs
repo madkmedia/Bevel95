@@ -62,6 +62,7 @@ mod orb_cap;
 mod quick_launch;
 mod remove_window;
 mod setup_close;
+mod account_picture;
 mod seven_store;
 mod start_failure;
 mod start_menu;
