@@ -2551,3 +2551,21 @@ number (halfway up), the hot spot in the middle of its block; 7's 48-pixel pictu
 
 The 95 to XP pointers are black, white, see-through and inverted (the I-beam and the cross invert the screen); 7's
 I-beam and cross too; 7's others have alpha. The pictures side by side: `core/tests/golden/pointers-*.png`.
+
+## Windows Vista Basic's taskbar (measured 2026-12-09 on the Vista Reference PC, 800x600, 96 DPI; `core::vista`, `core/tests/vista_pc.rs`)
+
+| Part | Value |
+|---|---|
+| Bar | 30 rows; the theme's 1x30 picture (TaskBar part 1) repeated across, no fades; rows 545454, B4B5B5, a gradient 8B8C8C..48494A, 1B1D1F..17191A, last 131415 |
+| Orb | the theme's picture at x 0, 8 rows above the bar (Windows' own window); its part inside the bar x 0..59 |
+| Start button (for pointing) | x 0..53 |
+| Quick Launch | locked: buttons 23 wide over the bar's height from x 62; icon 3 in, 7 down; hot and pressed: TaskBar::Toolbar part 1 (6 states of 29, margins 6, 6, 15, 13); the task buttons from x 160 whatever the icons; the chevron 17 wide ending 2 before x 160 |
+| Task button | TaskBand::Toolbar part 1 (134x29, 6 states: normal, hot, pressed, -, front, front hot), margins 5, 5, 15, 13, laid over the bar's 30 rows from its top (rows by Windows' row rule, columns from the source column under each one's centre); its first and last columns see-through |
+| Task widths | 151 while there is room; else the room shared, the columns left over one each to the last buttons (471 columns: five of 94, 94, 94, 94, 95; four of 117, 118, 118, 118); 41 at least (the icon alone, no label), then pages with the arrows 17 wide before the notification area |
+| Button content | icon 16x16 10 in and 7 down; label 30 in, white Segoe UI 9 pt ClearType, capitals rows 10..18; cut short with "..." to 14 before the picture's right edge; pressed and in front: icon and label 1 right and 1 down |
+| Group | label "10 Notepad" (Vista's count bold); a white arrow of 7, 5, 3, 1 columns on rows 13..16, its right column 5 before the picture's right edge |
+| Notification area | no picture of its own; the arrow for hidden icons (19x20, 3 states) at its left edge, 5 down; icons 18 apart, 7 down, from 2 in (20 after the arrow); the system's icons (network, speaker) after a gap of 10 |
+| Clock | one line, white Segoe UI 9 pt ClearType, capitals rows 10..18, ending 13 before the screen's edge; its part the widest time and 18 |
+| Popup menus | Windows 7's at 100% (border 3, gutter 28, entries 22, separators 8) with Vista's own entry under the pointer (13x21, margins 6, 6, 4, 4), separator (144x6) and check background; unavailable letters 808080; shortcut texts end 9 before the edge |
+| Group list | dark (TaskBandGroupMenu part 0, margins 2, 3, 2, 3); entries 26 apart, no room above or below; icon 12 in, centred; letters 7 after it, white; 25 right of the longest name |
+| Tooltip | Tooltip part 1 (margins 4), the letters' width and 13, 20 high, letters 575757 6 in |
