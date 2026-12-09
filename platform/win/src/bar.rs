@@ -4357,6 +4357,11 @@ pub fn repaint() {
     }
 }
 
+/// Whether Bevel95's bar hides itself (its own auto-hide setting).
+pub fn auto_hides() -> bool {
+    with_app(|app| app.options.auto_hide).unwrap_or(false)
+}
+
 /// Whether a new tooltip of the icon with `key` changes what the bar draws: only under the XP style,
 /// and only for an icon hidden at the last paint (it becomes active again and may come back, or
 /// take the round arrow away). Under the other styles, and for an icon on the bar, nothing.
