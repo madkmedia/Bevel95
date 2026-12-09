@@ -1716,20 +1716,41 @@ fn desktop_drop(hwnd: HWND, phase: bevel_winkit::dragdrop::Phase, over: &bevel_w
     if let Some(o) = &over.own {
         dragged.extend(o.others.iter().cloned());
     }
+    let dest_at = |st: &State, target: Option<usize>| match target {
+        Some(i) => st.view.items.get(i).map_or(Dest::Refuse, dest_of),
+        None => crate::desktop_items::desktop_folder().map_or(Dest::Refuse, Dest::Folder),
+    };
+    // Before the source is asked for its files again at the drop: whether the place shown (the
+    // icon drawn selected, else the desktop's own folder) takes anything it offers (the review of
+    // 2026-12-09, 3). Nothing changes here.
+    if phase == Phase::Takes {
+        let shown = with_state_value(hwnd, |st, _| ((st.view.drop_hover, dest_at(st, st.view.drop_hover)), Vec::new()));
+        let (hover, dest) = shown?;
+        if own.is_some() && hover.is_none() {
+            return over.offers().moves.then_some(Effect::Move);
+        }
+        return bevel_winkit::dragdrop::takes(&dest, over.offers());
+    }
     let found = with_state_value(hwnd, |st, font| {
         let s = st.look.scale;
         let (x, y) = (s.old(over.x), s.old(over.y));
+        // Where the last step of the drag showed it would drop (read before the drop clears it).
+        let shown = st.view.drop_hover;
         let target = if phase == Phase::Leave { None } else { st.view.drop_target(font, x, y, &dragged) };
         let hover = if phase == Phase::Drop { None } else { target };
         let dirty = st.view.update(font, |v| v.drop_hover = hover).1;
-        let dest = match target {
-            Some(i) => dest_of(&st.view.items[i]),
-            None => crate::desktop_items::desktop_folder().map_or(Dest::Refuse, Dest::Folder),
-        };
-        ((x, y, target, dest, st.view.era, st.look.scale), dirty)
+        let dest = dest_at(st, target);
+        ((x, y, target, shown, dest, st.view.era, st.look.scale), dirty)
     });
-    let (x, y, target, dest, era, scale) = found?;
+    let (x, y, target, shown, dest, era, scale) = found?;
     if phase == Phase::Leave {
+        return None;
+    }
+    // The place the person saw highlighted is the one the drop uses (the review of 2026-12-09, 5):
+    // if the files given at the drop make it another (an icon that is now one of the dragged
+    // items), the drop is refused, never sent to the Desktop folder instead.
+    if phase == Phase::Drop && target != shown {
+        log("desktop: the files given at the drop do not fit the place shown; nothing done");
         return None;
     }
     // The desktop's own icons dropped on the desktop itself: they move there.

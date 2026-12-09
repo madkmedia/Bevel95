@@ -42,7 +42,7 @@ use windows_sys::Win32::System::Ole::{
 };
 use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows_sys::Win32::UI::Shell::{
-    CSIDL_DESKTOP, DragQueryFileW, HDROP, ILClone, ILCreateFromPathW, ILFindLastID, ILFree, ILIsEqual, ILRemoveLastID,
+    CSIDL_DESKTOP, ILClone, ILCreateFromPathW, ILFindLastID, ILFree, ILIsEqual, ILRemoveLastID,
     SHCreateDataObject, SHGetFolderLocation,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -135,6 +135,12 @@ pub enum Phase {
     Enter,
     Over,
     Leave,
+    /// Asked once at the drop, before the source is asked for its files again (the review of
+    /// 2026-12-09, finding 3): whether the place the window last showed takes files at all from a
+    /// source offering `Over::offered` (`takes`), whatever files come. `None`: the drop cannot act
+    /// there, and the source is not asked (a slow source would hold the window for nothing). The
+    /// handler changes nothing for it.
+    Takes,
     Drop,
 }
 
@@ -292,51 +298,62 @@ unsafe extern "system" fn target_drop(this: *mut Target, data: *mut c_void, stat
     // SAFETY: as above.
     unsafe {
         let t = &*this;
-        t.offered.set(*effect);
+        let offered = *effect;
+        t.offered.set(offered);
         // The files are asked for again now, as Explorer does at the drop (GitHub issue 34): a
         // source may hand over only at the drop what exists only then. 7-Zip's File Manager
         // offers an empty placeholder folder while an item of an archive is dragged and extracts
-        // the item at the first request after the button is let go, giving its real path.
+        // the item at the first request after the button is let go, giving its real path. The
+        // request is a call into the source's process and waits for it (as in Explorer), so it
+        // is made only when a drop here could act at all (the review of 2026-12-09, 3); a
+        // right-button drop always asks, its menu needs the true list.
         if !data.is_null() {
-            let entered = t.files.borrow().clone().unwrap_or_default();
-            let at_drop = files_at_drop(entered.0, read_files(data));
-            *t.files.borrow_mut() = Some((at_drop, entered.1));
+            let (entered, right) = t.files.borrow().clone().unwrap_or_default();
+            let asks = right || (t.handler)(t.hwnd, Phase::Takes, &t.over(state, pt)).is_some();
+            let at_drop = if asks {
+                files_at_drop(entered, read_files(data))
+            } else {
+                log("drag and drop: the place shown takes nothing the source offers; the source was not asked for its files again");
+                Vec::new()
+            };
+            *t.files.borrow_mut() = Some((at_drop, right));
         }
         let over = t.over(state, pt);
         // How a copy or move started by this drop tells when it is done (`drop_job`).
         let way = way_of(data, over.own.is_some());
         let answered_after = matches!(way, Way::Wait);
         WAY.with(|w| *w.borrow_mut() = Some(way));
-        let done = allowed((t.handler)(t.hwnd, Phase::Drop, &over), *effect);
+        let _ = allowed((t.handler)(t.hwnd, Phase::Drop, &over), offered);
         // Taken whatever it is, so no way is left for a later copy outside a drop (XP's task
         // pane's Move and Copy; checked for the review of 2026-11-30, 11).
         if let Some(Way::Later(cap)) = WAY.with(|w| w.borrow_mut().take()) {
             release(cap); // nothing was copied or moved: the source is not asked to wait
         }
-        wait_for_drop_jobs();
+        let finished = wait_for_drop_jobs();
         t.files.borrow_mut().take();
-        // A move carried out here is reported as nothing: the source must not delete anything.
-        let told = told_for(done);
+        // What the source is told is what happened (the review of 2026-12-09, 6): a copy only
+        // once it really finished, whole; a move carried out here as nothing (the shell's
+        // "optimized move": the source deletes nothing); a failed or cancelled operation, a
+        // shortcut, a Recycle Bin drop, a question still waiting, a drop answered before its work
+        // is done (Bevel95's own drags; a source that can wait, told by EndOperation instead):
+        // nothing.
+        let told = if answered_after { told_of(finished) & offered } else { DROPEFFECT_NONE };
         // Another program's data object is also told on itself, as Explorer tells it (the
         // documented "Performed DropEffect", the reliable answer, and "Logical Performed
-        // DropEffect", what was done): only once the work is done (a source that can wait is
-        // told by EndOperation instead), and never a move, so nothing is deleted by the source.
-        if answered_after && !data.is_null() && let Some(e) = done {
-            tell_performed(data, told, effect_bits(Some(e)));
+        // DropEffect", what was done): only what finished, never a move as performed.
+        if answered_after && finished != DROPEFFECT_NONE && !data.is_null() {
+            tell_performed(data, told, finished);
         }
         *effect = told;
     }
     S_OK
 }
 
-/// What the source is told a drop did (`done`): a copy or a shortcut as itself; a move carried
-/// out here, or nothing done, as DROPEFFECT_NONE (the shell's "optimized move": the source deletes
-/// nothing).
-fn told_for(done: Option<Effect>) -> u32 {
-    match done {
-        Some(Effect::Move) | None => DROPEFFECT_NONE,
-        e => effect_bits(e),
-    }
+/// What the source is told for an operation that `finished` (DROPEFFECT_MOVE or _COPY: what was
+/// wholly done; NONE: nothing finished): a copy as itself; a move done here, or nothing, as
+/// DROPEFFECT_NONE (the shell's "optimized move": the source deletes nothing).
+fn told_of(finished: u32) -> u32 {
+    if finished == DROPEFFECT_COPY { DROPEFFECT_COPY } else { DROPEFFECT_NONE }
 }
 
 /// The files of a drop: what the source gives at the drop (`at_drop`, asked for again then, as
@@ -431,19 +448,154 @@ unsafe fn read_files(data: *mut c_void) -> Vec<String> {
             }
             return Vec::new();
         }
-        let mut out = Vec::new();
-        if medium.tymed == TYMED_HGLOBAL as u32 {
-            let drop = medium.u.hGlobal as HDROP;
-            let n = DragQueryFileW(drop, u32::MAX, null_mut(), 0);
-            for i in 0..n {
-                let len = DragQueryFileW(drop, i, null_mut(), 0) as usize;
-                let mut buf = vec![0u16; len + 1];
-                DragQueryFileW(drop, i, buf.as_mut_ptr(), buf.len() as u32);
-                out.push(String::from_utf16_lossy(&buf[..len]));
-            }
-        }
+        let out = if medium.tymed == TYMED_HGLOBAL as u32 { files_of_block(medium.u.hGlobal) } else { Vec::new() };
         ReleaseStgMedium(&mut medium);
         out
+    }
+}
+
+/// At most this many names in one dropped list, and this many characters in one name (Windows'
+/// longest path): a list beyond either is refused whole (the review of 2026-12-09, finding 4).
+const MOST_FILES: usize = 100_000;
+const LONGEST_NAME: usize = 32_767;
+/// The DROPFILES header: pFiles (4 bytes), pt (8), fNC (4), fWide (4).
+const DROPFILES_HEADER: usize = 20;
+
+/// The file names of a CF_HDROP block (a drop's, or the clipboard's), read by our own bounded
+/// reader instead of DragQueryFileW, which trusts the block (the review of 2026-12-09, finding 4):
+/// the block's own size (GlobalSize), the list's start inside it, wide or ANSI as the block says,
+/// every name ending inside the block, the list's ending, at most `MOST_FILES` names of at most
+/// `LONGEST_NAME` characters, in one pass. A block that breaks a bound gives no files at all (the
+/// drop is refused) and one log line of numbers.
+pub(crate) unsafe fn files_of_block(block: windows_sys::Win32::Foundation::HGLOBAL) -> Vec<String> {
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    if block.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: a memory block the caller holds; read only within the size Windows gives for it,
+    // while it is locked.
+    unsafe {
+        let size = GlobalSize(block);
+        let p = GlobalLock(block) as *const u8;
+        if p.is_null() || size == 0 {
+            if !p.is_null() {
+                GlobalUnlock(block);
+            }
+            log(&format!("drag and drop: a dropped file list could not be read (size {size})"));
+            return Vec::new();
+        }
+        let bytes = std::slice::from_raw_parts(p, size);
+        let parsed = parse_drop_list(bytes, ansi_text);
+        GlobalUnlock(block);
+        match parsed {
+            Ok(files) => files,
+            Err(broken) => {
+                log(&format!(
+                    "drag and drop: a dropped file list broke a bound (case {}, {} bytes, list at {}, wide {}, {} names read); no files taken",
+                    broken.case as u8, size, broken.at, u8::from(broken.wide), broken.names
+                ));
+                Vec::new()
+            }
+        }
+    }
+}
+
+/// Which bound a dropped file list broke (numbers only go to the log).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Bound {
+    /// Shorter than the DROPFILES header.
+    Header = 1,
+    /// The list starts inside the header or beyond the block's end.
+    Start = 2,
+    /// A name, or the list, does not end inside the block.
+    Ending = 3,
+    /// More than `MOST_FILES` names.
+    TooMany = 4,
+    /// A name longer than `LONGEST_NAME` characters.
+    TooLong = 5,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Broken {
+    case: Bound,
+    at: usize,
+    wide: bool,
+    names: usize,
+}
+
+/// The names in a CF_HDROP block's bytes (`block`: the whole block, header first), or the bound
+/// it broke. `ansi` turns an ANSI name (the system's code page) into text. Linear in the block's
+/// size; nothing outside `block` is read. An empty list (its ending first) is no names.
+fn parse_drop_list(block: &[u8], ansi: impl Fn(&[u8]) -> String) -> Result<Vec<String>, Broken> {
+    let mut broken = Broken { case: Bound::Header, at: 0, wide: false, names: 0 };
+    if block.len() < DROPFILES_HEADER {
+        return Err(broken);
+    }
+    let word = |at: usize| u32::from_le_bytes([block[at], block[at + 1], block[at + 2], block[at + 3]]);
+    let start = word(0) as usize;
+    broken.at = start;
+    broken.wide = word(16) != 0;
+    if start < DROPFILES_HEADER || start > block.len() {
+        broken.case = Bound::Start;
+        return Err(broken);
+    }
+    let list = &block[start..];
+    let mut out = Vec::new();
+    // Each name as the units between its start and its ending zero; the list's ending is an
+    // empty name. A wide list counts whole two-byte units only: an odd last byte is never read.
+    let unit_size = if broken.wide { 2 } else { 1 };
+    let units = list.len() / unit_size;
+    let unit = |i: usize| if broken.wide { u16::from_le_bytes([list[2 * i], list[2 * i + 1]]) } else { u16::from(list[i]) };
+    let mut from = 0;
+    let mut i = 0;
+    loop {
+        if i >= units {
+            broken.case = Bound::Ending;
+            broken.names = out.len();
+            return Err(broken);
+        }
+        if unit(i) == 0 {
+            if i == from {
+                return Ok(out);
+            }
+            if out.len() == MOST_FILES {
+                broken.case = Bound::TooMany;
+                broken.names = out.len();
+                return Err(broken);
+            }
+            let name = if broken.wide {
+                let wide: Vec<u16> = (from..i).map(unit).collect();
+                String::from_utf16_lossy(&wide)
+            } else {
+                ansi(&list[from..i])
+            };
+            out.push(name);
+            from = i + 1;
+        } else if i - from >= LONGEST_NAME {
+            broken.case = Bound::TooLong;
+            broken.names = out.len();
+            return Err(broken);
+        }
+        i += 1;
+    }
+}
+
+/// An ANSI name (the system's code page, as an ANSI CF_HDROP has it) as text.
+fn ansi_text(bytes: &[u8]) -> String {
+    use windows_sys::Win32::Globalization::{CP_ACP, MultiByteToWideChar};
+    if bytes.is_empty() {
+        return String::new();
+    }
+    let len = bytes.len().min(i32::MAX as usize) as i32;
+    // SAFETY: a byte slice of the length given; the buffer of the length Windows asked for.
+    unsafe {
+        let n = MultiByteToWideChar(CP_ACP, 0, bytes.as_ptr(), len, null_mut(), 0);
+        if n <= 0 {
+            return String::from_utf8_lossy(bytes).into_owned();
+        }
+        let mut buf = vec![0u16; n as usize];
+        let n = MultiByteToWideChar(CP_ACP, 0, bytes.as_ptr(), len, buf.as_mut_ptr(), n);
+        String::from_utf16_lossy(&buf[..n.max(0) as usize])
     }
 }
 
@@ -484,12 +636,23 @@ enum Way {
     Later(*mut c_void),
 }
 
+/// What a drop's job wholly finished (DROPEFFECT_MOVE or _COPY; NONE: nothing, or not wholly),
+/// set by the job's thread before it signals.
+type Finished = std::sync::Arc<AtomicU32>;
+
 thread_local! {
     static WAY: RefCell<Option<Way>> = const { RefCell::new(None) };
-    /// The events of the jobs this drop waits for, and sources to tell afterwards (if telling
-    /// them from the job's thread could not be arranged).
-    static WAITS: RefCell<Vec<HANDLE>> = const { RefCell::new(Vec::new()) };
-    static END_AFTER: RefCell<Vec<(*mut c_void, u32)>> = const { RefCell::new(Vec::new()) };
+    /// The events of the jobs this drop waits for with what each finished, and sources to tell
+    /// afterwards (if telling them from the job's thread could not be arranged).
+    static WAITS: RefCell<Vec<(HANDLE, Finished)>> = const { RefCell::new(Vec::new()) };
+    static END_AFTER: RefCell<Vec<(*mut c_void, Finished)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// What a source that can wait is told by EndOperation for what `finished`: its result (S_OK
+/// only when something wholly finished) and the effect (`told_of`).
+fn end_of(finished: u32) -> (HRESULT, u32) {
+    let hr = if finished == DROPEFFECT_NONE { windows_sys::Win32::Foundation::E_FAIL } else { S_OK };
+    (hr, told_of(finished))
 }
 
 /// The format that marks a drag of Bevel95's own (between its two programs): what it drags stays
@@ -552,36 +715,55 @@ unsafe fn way_of(data: *mut c_void, own: bool) -> Way {
 }
 
 /// What a copy or move started by a drop does when it is done (`drop_job`): kept by the job's
-/// thread and dropped at its end, also when it unwinds.
-pub struct DropJob(Finish);
+/// thread and dropped at its end, also when it unwinds. The job says what it wholly finished
+/// (`finished`) before; a job that unwinds or fails finished nothing.
+pub struct DropJob {
+    finish: Finish,
+    finished: Option<Effect>,
+}
 
 enum Finish {
     Nothing,
-    /// Sets the event the drop waits for.
-    Signal(HANDLE),
-    /// Tells the source (its capability, marshaled to the job's thread) what was done.
-    End(*mut c_void, u32),
+    /// Notes what finished and sets the event the drop waits for.
+    Signal(HANDLE, Finished),
+    /// Tells the source (its capability, marshaled to the job's thread) what finished.
+    End(*mut c_void),
 }
 
 // SAFETY: an event handle may be set from any thread; the stream is made to be unmarshaled on
 // another thread, once.
 unsafe impl Send for DropJob {}
 
+impl DropJob {
+    /// The job wholly did `effect` (every item moved or copied as planned, Windows' machinery
+    /// reporting no error and nothing cancelled): only then is the source told a copy.
+    pub(crate) fn finished(&mut self, effect: Effect) {
+        self.finished = Some(effect);
+    }
+}
+
 impl Drop for DropJob {
     fn drop(&mut self) {
+        let finished = match self.finished {
+            Some(Effect::Move) => DROPEFFECT_MOVE,
+            Some(Effect::Copy) => DROPEFFECT_COPY,
+            _ => DROPEFFECT_NONE,
+        };
         // SAFETY: our own event (closed by the drop's thread only after it is set); the stream
         // from `CoMarshalInterThreadInterfaceInStream`, used once.
         unsafe {
-            match self.0 {
+            match &self.finish {
                 Finish::Nothing => {}
-                Finish::Signal(event) => {
-                    windows_sys::Win32::System::Threading::SetEvent(event);
+                Finish::Signal(event, out) => {
+                    out.store(finished, Ordering::SeqCst);
+                    windows_sys::Win32::System::Threading::SetEvent(*event);
                 }
-                Finish::End(stream, told) => {
+                Finish::End(stream) => {
                     let mut cap: *mut c_void = null_mut();
-                    let hr = windows_sys::Win32::System::Com::StructuredStorage::CoGetInterfaceAndReleaseStream(stream, &IID_ASYNC, &mut cap);
+                    let hr = windows_sys::Win32::System::Com::StructuredStorage::CoGetInterfaceAndReleaseStream(*stream, &IID_ASYNC, &mut cap);
                     if hr >= 0 && !cap.is_null() {
-                        method::<EndOperation>(cap, END_OPERATION)(cap, S_OK, null_mut(), told);
+                        let (result, told) = end_of(finished);
+                        method::<EndOperation>(cap, END_OPERATION)(cap, result, null_mut(), told);
                         release(cap);
                     } else {
                         log(&format!("drag and drop: the source could not be told the drop is done (0x{hr:08X})"));
@@ -593,22 +775,24 @@ impl Drop for DropJob {
 }
 
 /// For `file_ops::drop_files`, on the window's thread while it carries out a drop: how its copy
-/// or move must tell when it is done (`told`: the DROPEFFECT the source is told). Outside a drop
-/// (Paste, a test's own message), or for a drag of Bevel95's own, nothing.
-pub(crate) fn drop_job(told: u32) -> DropJob {
+/// or move must tell when it is done. Outside a drop (Paste, XP's task pane, a test's own
+/// message), or for a drag of Bevel95's own, nothing.
+pub(crate) fn drop_job() -> DropJob {
+    let job = |finish| DropJob { finish, finished: None };
     let way = WAY.with(|w| w.borrow_mut().take());
     // SAFETY: plain calls; the capability is ours (from `way_of`) and released here.
     unsafe {
         match way {
-            None | Some(Way::Now) => DropJob(Finish::Nothing),
+            None | Some(Way::Now) => job(Finish::Nothing),
             Some(Way::Wait) => {
                 let event = windows_sys::Win32::System::Threading::CreateEventW(null(), 1, 0, null());
                 if event.is_null() {
                     log_win32("CreateEventW (a drop that waits for its copy)");
-                    return DropJob(Finish::Nothing);
+                    return job(Finish::Nothing);
                 }
-                WAITS.with(|w| w.borrow_mut().push(event));
-                DropJob(Finish::Signal(event))
+                let out = Finished::default();
+                WAITS.with(|w| w.borrow_mut().push((event, out.clone())));
+                job(Finish::Signal(event, out))
             }
             Some(Way::Later(cap)) => {
                 method::<StartOperation>(cap, START_OPERATION)(cap, null_mut());
@@ -616,17 +800,18 @@ pub(crate) fn drop_job(told: u32) -> DropJob {
                 let hr = windows_sys::Win32::System::Com::Marshal::CoMarshalInterThreadInterfaceInStream(&IID_ASYNC, cap, &mut stream);
                 if hr >= 0 && !stream.is_null() {
                     release(cap);
-                    return DropJob(Finish::End(stream, told));
+                    return job(Finish::End(stream));
                 }
                 // Not to be told from the job's thread: the drop waits, then tells it here.
                 log(&format!("drag and drop: the source's wait could not be passed on (0x{hr:08X}); the drop waits instead"));
-                END_AFTER.with(|e| e.borrow_mut().push((cap, told)));
+                let out = Finished::default();
+                END_AFTER.with(|e| e.borrow_mut().push((cap, out.clone())));
                 let event = windows_sys::Win32::System::Threading::CreateEventW(null(), 1, 0, null());
                 if event.is_null() {
-                    return DropJob(Finish::Nothing);
+                    return job(Finish::Nothing);
                 }
-                WAITS.with(|w| w.borrow_mut().push(event));
-                DropJob(Finish::Signal(event))
+                WAITS.with(|w| w.borrow_mut().push((event, out.clone())));
+                job(Finish::Signal(event, out))
             }
         }
     }
@@ -634,16 +819,17 @@ pub(crate) fn drop_job(told: u32) -> DropJob {
 
 /// After a drop's handler: waits for the jobs it started that must be done before the drop
 /// answers (`Way::Wait`), handling the thread's messages meanwhile so the windows keep painting
-/// and answering (Windows' progress window runs on the job's thread).
-fn wait_for_drop_jobs() {
+/// and answering (Windows' progress window runs on the job's thread). Returns what they wholly
+/// finished (DROPEFFECT_MOVE or _COPY when every job finished that; else NONE).
+fn wait_for_drop_jobs() -> u32 {
     let waits = WAITS.with(|w| std::mem::take(&mut *w.borrow_mut()));
     let started = std::time::Instant::now();
     let mut quit = None;
-    for event in &waits {
+    for (event, _) in &waits {
         // SAFETY: our own events, waited for and closed here; the thread's messages handled.
         unsafe {
             loop {
-                let r = MsgWaitForMultipleObjects(1, event, 0, u32::MAX, QS_ALLINPUT);
+                let r = MsgWaitForMultipleObjects(1, event as *const HANDLE, 0, u32::MAX, QS_ALLINPUT);
                 if r == WAIT_OBJECT_0 {
                     break;
                 }
@@ -664,20 +850,30 @@ fn wait_for_drop_jobs() {
             windows_sys::Win32::Foundation::CloseHandle(*event);
         }
     }
-    for (cap, told) in END_AFTER.with(|e| std::mem::take(&mut *e.borrow_mut())) {
+    for (cap, out) in END_AFTER.with(|e| std::mem::take(&mut *e.borrow_mut())) {
+        let (result, told) = end_of(out.load(Ordering::SeqCst));
         // SAFETY: our reference of the source's capability, used and released once.
         unsafe {
-            method::<EndOperation>(cap, END_OPERATION)(cap, S_OK, null_mut(), told);
+            method::<EndOperation>(cap, END_OPERATION)(cap, result, null_mut(), told);
             release(cap);
         }
     }
+    let all: Vec<u32> = waits.iter().map(|(_, out)| out.load(Ordering::SeqCst)).collect();
+    let finished = match all.first() {
+        Some(&first) if all.iter().all(|&f| f == first) => first,
+        _ => DROPEFFECT_NONE,
+    };
     if !waits.is_empty() {
-        log(&format!("drag and drop: a drop from another program answered once its work was done ({} ms)", started.elapsed().as_millis()));
+        log(&format!(
+            "drag and drop: a drop from another program answered once its work was done ({} ms; finished {finished})",
+            started.elapsed().as_millis()
+        ));
     }
     if let Some(code) = quit {
         // SAFETY: the WM_QUIT taken meanwhile goes back for the thread's own loop.
         unsafe { PostQuitMessage(code) };
     }
+    finished
 }
 
 /// `hwnd` takes dragged files from now on; `handler` hears every step. Logged if Windows refuses.
@@ -746,7 +942,24 @@ pub fn drop_effect(era: Era, dest: &Dest, over: &Over) -> Option<Effect> {
     if *dest == Dest::RecycleBin && over.files.iter().any(|f| drag::in_recycle_bin(f)) {
         return None;
     }
-    drag::narrow(effect_for(era, dest, &over.files, over.keys), over.offers(), *dest == Dest::RecycleBin)
+    match dest {
+        // The look's wish within what is offered, a default that is not offered falling back to
+        // what is, and the checks made on the effect chosen (`drag::folder_drop`; the review of
+        // 2026-12-09, finding 1).
+        Dest::Folder(dir) => drag::folder_drop(era, over.keys, &over.files, &dir.to_string_lossy(), over.offers()),
+        _ => drag::narrow(effect_for(era, dest, &over.files, over.keys), over.offers(), *dest == Dest::RecycleBin),
+    }
+}
+
+/// Whether a drop on `dest` could act at all from a source offering `offered`, whatever files it
+/// gives (`Phase::Takes`): a folder takes anything offered; the Recycle Bin only a move; a place
+/// that takes no files nothing.
+pub fn takes(dest: &Dest, offered: Offered) -> Option<Effect> {
+    match dest {
+        Dest::Refuse => None,
+        Dest::RecycleBin => offered.moves.then_some(Effect::Move),
+        Dest::Folder(_) => [Effect::Move, Effect::Copy, Effect::Link].into_iter().find(|&e| offered.has(e)),
+    }
 }
 
 /// What the right button's menu offers for a drop into `dest` (`only_move`: an icon moved about
@@ -1187,22 +1400,27 @@ mod tests {
         std::fs::write(&src, vec![7u8; 1 << 20]).unwrap();
         // SAFETY: no data object: a source of another program that says nothing.
         WAY.with(|w| *w.borrow_mut() = Some(unsafe { way_of(null_mut(), false) }));
-        let job = drop_job(DROPEFFECT_COPY);
+        let mut job = drop_job();
         let (s, d) = (src.clone(), dst.clone());
         std::thread::spawn(move || {
-            let _job = job;
             std::thread::sleep(std::time::Duration::from_millis(300));
             std::fs::copy(&s, &d).unwrap();
+            job.finished(Effect::Copy);
         });
         let started = std::time::Instant::now();
-        wait_for_drop_jobs();
+        assert_eq!(wait_for_drop_jobs(), DROPEFFECT_COPY, "what the job wholly finished");
         assert!(started.elapsed() >= std::time::Duration::from_millis(250), "the drop waited for its copy");
         std::fs::remove_file(&src).unwrap(); // the source, the moment the drop answered
         assert_eq!(std::fs::metadata(&dst).map(|m| m.len()).ok(), Some(1 << 20), "the copy is whole");
+        // A job that fails (or unwinds) finished nothing.
+        // SAFETY: as above.
+        WAY.with(|w| *w.borrow_mut() = Some(unsafe { way_of(null_mut(), false) }));
+        drop(drop_job());
+        assert_eq!(wait_for_drop_jobs(), DROPEFFECT_NONE);
         // A drag of Bevel95's own: nothing waits.
         // SAFETY: as above.
         WAY.with(|w| *w.borrow_mut() = Some(unsafe { way_of(null_mut(), true) }));
-        assert!(matches!(drop_job(DROPEFFECT_COPY).0, Finish::Nothing));
+        assert!(matches!(drop_job().finish, Finish::Nothing));
         assert!(WAITS.with(|w| w.borrow().is_empty()));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1260,11 +1478,20 @@ mod tests {
         folder: PathBuf,
         /// The button is let go: the next request extracts.
         released: Cell<bool>,
-        /// Gives nothing at the drop (a source whose files went away).
-        nothing_at_drop: bool,
+        /// What GetData answers at the drop instead of the files (a source whose files went away:
+        /// DV_E_FORMATETC; any other error).
+        error_at_drop: Option<HRESULT>,
+        /// Requests made after the button was let go.
+        asked: Cell<u32>,
         extracted: Cell<bool>,
+        /// The extracted item's name.
+        item: &'static str,
         /// What the target told by SetData: (format, value).
         told: RefCell<Vec<(u16, u32)>>,
+        /// SetData fails (the block stays the target's to free).
+        set_fails: bool,
+        /// Says it can wait (IDataObjectAsyncCapability, async mode on).
+        cap: FakeCap,
     }
 
     const ITEM: &str = "Bevel95 test inner.txt";
@@ -1274,6 +1501,9 @@ mod tests {
         unsafe {
             if guid_eq(&*iid, &IID_UNKNOWN) || guid_eq(&*iid, &IID_DATA_OBJECT) {
                 *out = this.cast();
+                S_OK
+            } else if guid_eq(&*iid, &IID_ASYNC) && (*this).cap.on {
+                *out = (&raw mut (*this).cap).cast();
                 S_OK
             } else {
                 *out = null_mut();
@@ -1294,25 +1524,20 @@ mod tests {
             if (*f).cfFormat != CF_HDROP {
                 return DV_E_FORMATETC;
             }
-            let path = if t.released.get() {
-                if t.nothing_at_drop {
-                    return DV_E_FORMATETC;
+            let paths: Vec<String> = if t.released.get() {
+                t.asked.set(t.asked.get() + 1);
+                if let Some(hr) = t.error_at_drop {
+                    return hr;
                 }
                 if !t.extracted.get() {
-                    std::fs::write(t.folder.join(ITEM), b"A file inside the test archive.").unwrap();
+                    std::fs::write(t.folder.join(t.item), b"A file inside the test archive.").unwrap();
                     t.extracted.set(true);
                 }
-                t.folder.join(ITEM)
+                vec![t.folder.join(t.item).to_string_lossy().into_owned()]
             } else {
-                t.folder.clone()
+                vec![t.folder.to_string_lossy().into_owned()]
             };
-            let header = size_of::<windows_sys::Win32::UI::Shell::DROPFILES>();
-            let mut bytes = vec![0u8; header];
-            let files = windows_sys::Win32::UI::Shell::DROPFILES { pFiles: header as u32, fWide: 1, ..Default::default() };
-            std::ptr::copy_nonoverlapping((&files as *const windows_sys::Win32::UI::Shell::DROPFILES).cast::<u8>(), bytes.as_mut_ptr(), header);
-            let mut list = wide(&path.to_string_lossy());
-            list.push(0);
-            bytes.extend(list.iter().flat_map(|c| c.to_le_bytes()));
+            let bytes = drop_block(&paths);
             let block = windows_sys::Win32::System::Memory::GlobalAlloc(windows_sys::Win32::System::Memory::GMEM_MOVEABLE, bytes.len());
             let p = windows_sys::Win32::System::Memory::GlobalLock(block) as *mut u8;
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
@@ -1332,6 +1557,10 @@ mod tests {
             let p = windows_sys::Win32::System::Memory::GlobalLock((*m).u.hGlobal) as *const u32;
             (*this).told.borrow_mut().push(((*f).cfFormat, *p));
             windows_sys::Win32::System::Memory::GlobalUnlock((*m).u.hGlobal);
+            if (*this).set_fails {
+                // Refused: the medium stays the caller's (it frees it).
+                return windows_sys::Win32::Foundation::E_FAIL;
+            }
             if release_it != 0 {
                 ReleaseStgMedium(m);
             }
@@ -1354,32 +1583,185 @@ mod tests {
         enum_advise: fake_not,
     };
 
+    /// A CF_HDROP block of `paths` (wide), as a source builds it.
+    fn drop_block(paths: &[String]) -> Vec<u8> {
+        let mut bytes = header(DROPFILES_HEADER as u32, true);
+        for p in paths {
+            bytes.extend(wide(p).iter().flat_map(|c| c.to_le_bytes()));
+        }
+        bytes.extend([0, 0]);
+        bytes
+    }
+
+    /// A DROPFILES header: the list at `at`, wide or not.
+    fn header(at: u32, wide: bool) -> Vec<u8> {
+        let mut h = vec![0u8; DROPFILES_HEADER];
+        h[0..4].copy_from_slice(&at.to_le_bytes());
+        h[16..20].copy_from_slice(&u32::from(wide).to_le_bytes());
+        h
+    }
+
+    /// The source's IDataObjectAsyncCapability (a source that says it can wait).
+    #[repr(C)]
+    struct FakeCapVtbl {
+        qi: unsafe extern "system" fn(*mut FakeCap, *const GUID, *mut *mut c_void) -> HRESULT,
+        add_ref: unsafe extern "system" fn(*mut FakeCap) -> u32,
+        release: unsafe extern "system" fn(*mut FakeCap) -> u32,
+        set_async_mode: unsafe extern "system" fn(*mut FakeCap, windows_sys::core::BOOL) -> HRESULT,
+        get_async_mode: unsafe extern "system" fn(*mut FakeCap, *mut windows_sys::core::BOOL) -> HRESULT,
+        start: unsafe extern "system" fn(*mut FakeCap, *mut c_void) -> HRESULT,
+        in_operation: unsafe extern "system" fn(*mut FakeCap, *mut windows_sys::core::BOOL) -> HRESULT,
+        end: unsafe extern "system" fn(*mut FakeCap, HRESULT, *mut c_void, u32) -> HRESULT,
+    }
+
+    #[repr(C)]
+    struct FakeCap {
+        vtbl: *const FakeCapVtbl,
+        on: bool,
+        started: Cell<bool>,
+        /// EndOperation's calls: (result, effect).
+        ended: RefCell<Vec<(HRESULT, u32)>>,
+    }
+
+    unsafe extern "system" fn cap_qi(this: *mut FakeCap, iid: *const GUID, out: *mut *mut c_void) -> HRESULT {
+        // SAFETY: test object; `out` valid.
+        unsafe {
+            if guid_eq(&*iid, &IID_UNKNOWN) || guid_eq(&*iid, &IID_ASYNC) {
+                *out = this.cast();
+                S_OK
+            } else {
+                *out = null_mut();
+                E_NOINTERFACE
+            }
+        }
+    }
+    unsafe extern "system" fn cap_ref(_: *mut FakeCap) -> u32 {
+        1
+    }
+    unsafe extern "system" fn cap_set_mode(_: *mut FakeCap, _: windows_sys::core::BOOL) -> HRESULT {
+        S_OK
+    }
+    unsafe extern "system" fn cap_get_mode(_: *mut FakeCap, on: *mut windows_sys::core::BOOL) -> HRESULT {
+        // SAFETY: a valid out-pointer.
+        unsafe { *on = 1 };
+        S_OK
+    }
+    unsafe extern "system" fn cap_start(this: *mut FakeCap, _: *mut c_void) -> HRESULT {
+        // SAFETY: test object.
+        unsafe { (*this).started.set(true) };
+        S_OK
+    }
+    unsafe extern "system" fn cap_in(_: *mut FakeCap, on: *mut windows_sys::core::BOOL) -> HRESULT {
+        // SAFETY: a valid out-pointer.
+        unsafe { *on = 1 };
+        S_OK
+    }
+    unsafe extern "system" fn cap_end(this: *mut FakeCap, hr: HRESULT, _: *mut c_void, effect: u32) -> HRESULT {
+        // SAFETY: test object.
+        unsafe { (*this).ended.borrow_mut().push((hr, effect)) };
+        S_OK
+    }
+
+    static CAP_VTBL: FakeCapVtbl = FakeCapVtbl {
+        qi: cap_qi,
+        add_ref: cap_ref,
+        release: cap_ref,
+        set_async_mode: cap_set_mode,
+        get_async_mode: cap_get_mode,
+        start: cap_start,
+        in_operation: cap_in,
+        end: cap_end,
+    };
+
     thread_local! {
         /// What the window's handler saw at each step, and what it does at the drop.
         static SEEN: RefCell<Vec<(Phase, Vec<String>)>> = const { RefCell::new(Vec::new()) };
         static DOES: Cell<Option<Effect>> = const { Cell::new(None) };
+        /// A handler that decides as the real ones do: the look and the place shown.
+        static DECIDE: RefCell<Option<(Era, Dest)>> = const { RefCell::new(None) };
+        /// What it decided at the drop.
+        static DECIDED: Cell<Option<Effect>> = const { Cell::new(None) };
+        /// Its job finishes what it decided (else it fails).
+        static FINISHES: Cell<bool> = const { Cell::new(true) };
     }
 
+    /// The window's part in the tests: records every step; decides as the real handlers do
+    /// (`takes` for the place, `drop_effect` from the list it is given) when `DECIDE` is set,
+    /// else does `DOES`; at the drop starts its job as `file_ops::drop_files` does (not for a
+    /// shortcut), which wholly finishes or fails (`FINISHES`).
     fn recording_handler(_: HWND, phase: Phase, over: &Over) -> Option<Effect> {
         SEEN.with(|s| s.borrow_mut().push((phase, over.files.clone())));
-        if over.files.is_empty() { None } else { DOES.with(Cell::get) }
+        let decided = match DECIDE.with(|d| d.borrow().clone()) {
+            Some((_, dest)) if phase == Phase::Takes => takes(&dest, over.offers()),
+            Some((era, dest)) => drop_effect(era, &dest, over),
+            None if over.files.is_empty() => None,
+            None => DOES.with(Cell::get),
+        };
+        if phase == Phase::Drop {
+            DECIDED.with(|d| d.set(decided));
+            if let Some(e) = decided.filter(|&e| e != Effect::Link) {
+                let mut job = drop_job();
+                if FINISHES.with(Cell::get) {
+                    job.finished(e);
+                }
+            }
+        }
+        decided
+    }
+
+    /// How a test drag goes.
+    struct Drag {
+        does: Option<Effect>,
+        error_at_drop: Option<HRESULT>,
+        item: &'static str,
+        set_fails: bool,
+        can_wait: bool,
+        right: bool,
+        offered: u32,
+    }
+
+    impl Default for Drag {
+        fn default() -> Drag {
+            // As 7-Zip offers (since its 18.04): a move and a copy.
+            Drag { does: None, error_at_drop: None, item: ITEM, set_fails: false, can_wait: false, right: false, offered: DROPEFFECT_MOVE | DROPEFFECT_COPY }
+        }
     }
 
     /// What one drag saw: the handler's steps with their files, the drop's answer, what the source
-    /// was told by SetData, and whether the source extracted.
-    type Dragged = (Vec<(Phase, Vec<String>)>, u32, Vec<(u16, u32)>, bool);
+    /// was told by SetData, whether the source was asked again at the drop, and what a source
+    /// that can wait was told (started, EndOperation's calls).
+    struct Seen {
+        steps: Vec<(Phase, Vec<String>)>,
+        answer: u32,
+        told: Vec<(u16, u32)>,
+        asked: bool,
+        started: bool,
+        ended: Vec<(HRESULT, u32)>,
+    }
+
+    impl Seen {
+        fn at(&self, phase: Phase) -> Option<Vec<String>> {
+            self.steps.iter().find(|(p, _)| *p == phase).map(|(_, f)| f.clone())
+        }
+    }
 
     /// One drag of the 7-Zip-like source over a window: DragEnter, DragOver, then (the button let
     /// go) Drop.
-    fn drag_from_archive(folder: &Path, does: Option<Effect>, nothing_at_drop: bool) -> Dragged {
-        let mut fake = Fake {
+    fn drag_from_archive(folder: &Path, how: Drag) -> Seen {
+        init();
+        // Leaked: COM may keep a reference of the capability for a moment after the drop.
+        let fake: &'static mut Fake = Box::leak(Box::new(Fake {
             vtbl: &FAKE_VTBL,
             folder: folder.to_path_buf(),
             released: Cell::new(false),
-            nothing_at_drop,
+            error_at_drop: how.error_at_drop,
+            asked: Cell::new(0),
             extracted: Cell::new(false),
+            item: how.item,
             told: RefCell::new(Vec::new()),
-        };
+            set_fails: how.set_fails,
+            cap: FakeCap { vtbl: &CAP_VTBL, on: how.can_wait, started: Cell::new(false), ended: RefCell::new(Vec::new()) },
+        }));
         let mut target = Target {
             vtbl: &TARGET_VTBL,
             refs: AtomicU32::new(1),
@@ -1389,32 +1771,42 @@ mod tests {
             offered: Cell::new(0),
         };
         SEEN.with(|s| s.borrow_mut().clear());
-        DOES.with(|d| d.set(does));
-        let offered = DROPEFFECT_MOVE | DROPEFFECT_COPY; // as 7-Zip offers (since its 18.04)
+        DOES.with(|d| d.set(how.does));
+        DECIDED.with(|d| d.set(None));
+        let offered = how.offered;
+        let button = if how.right { MK_RBUTTON } else { MK_LBUTTON };
         let pt = POINTL { x: 0, y: 0 };
-        // SAFETY: both objects live on this stack for the calls and are never released by COM.
+        // SAFETY: the target lives on this stack for the calls; the source is leaked; neither is
+        // released by COM.
         let answer = unsafe {
-            let data: *mut c_void = (&mut fake as *mut Fake).cast();
+            let data: *mut c_void = (fake as *mut Fake).cast();
             let this: *mut Target = &mut target;
             let mut e = offered;
-            target_enter(this, data, MK_LBUTTON, pt, &mut e);
+            target_enter(this, data, button, pt, &mut e);
             let mut e = offered;
-            target_over(this, MK_LBUTTON, pt, &mut e);
+            target_over(this, button, pt, &mut e);
             assert!(!fake.extracted.get(), "nothing is extracted while the button is down");
             fake.released.set(true);
             let mut e = offered;
             target_drop(this, data, 0, pt, &mut e);
             e
         };
-        let seen = SEEN.with(|s| s.borrow().clone());
-        let told = fake.told.borrow().clone();
-        (seen, answer, told, fake.extracted.get())
+        Seen {
+            steps: SEEN.with(|s| s.borrow().clone()),
+            answer,
+            told: fake.told.borrow().clone(),
+            asked: fake.asked.get() > 0,
+            started: fake.cap.started.get(),
+            ended: fake.cap.ended.borrow().clone(),
+        }
     }
 
     /// GitHub issue 34: a file dragged out of an archive in 7-Zip's File Manager arrived as an
     /// empty temporary folder, because the drop used the files read at DragEnter (7-Zip's
     /// placeholder). Now the files are asked for again at the drop, as Explorer asks: the handler
-    /// gets the extracted item; the source is told what was done; a move is never told as one.
+    /// gets the extracted item; the source is told what really finished (the review of
+    /// 2026-12-09, 6): a copy as a copy only once its job wholly finished, a move never as one,
+    /// a failed job, a shortcut or nothing done as nothing.
     #[test]
     fn a_drop_takes_the_files_the_source_gives_at_the_drop() {
         let dir = crate::undo::tests::scratch("drop from archive");
@@ -1423,30 +1815,205 @@ mod tests {
         let placeholder = folder.to_string_lossy().into_owned();
         let performed = registered("Performed DropEffect");
         let logical = registered("Logical Performed DropEffect");
-        for (does, answer, told) in [
-            (Effect::Move, DROPEFFECT_NONE, vec![(performed, DROPEFFECT_NONE), (logical, DROPEFFECT_MOVE)]),
-            (Effect::Copy, DROPEFFECT_COPY, vec![(performed, DROPEFFECT_COPY), (logical, DROPEFFECT_COPY)]),
-        ] {
+        let fresh = || {
             let _ = std::fs::remove_dir_all(&folder);
             std::fs::create_dir_all(&folder).unwrap();
-            let (seen, got, said, extracted) = drag_from_archive(&folder, Some(does), false);
-            assert_eq!(seen[0], (Phase::Enter, vec![placeholder.clone()]), "while dragging: the placeholder");
-            assert_eq!(seen[1], (Phase::Over, vec![placeholder.clone()]));
-            assert_eq!(seen[2], (Phase::Drop, vec![item.clone()]), "at the drop: the extracted item, not its folder");
-            assert!(extracted, "the drop's request made the source extract");
-            assert_eq!(got, answer, "{does:?}: the drop's answer");
-            assert_eq!(said, told, "{does:?}: what the source was told on its data object");
+        };
+        for (does, finishes, answer, told) in [
+            (Effect::Move, true, DROPEFFECT_NONE, vec![(performed, DROPEFFECT_NONE), (logical, DROPEFFECT_MOVE)]),
+            (Effect::Copy, true, DROPEFFECT_COPY, vec![(performed, DROPEFFECT_COPY), (logical, DROPEFFECT_COPY)]),
+            (Effect::Copy, false, DROPEFFECT_NONE, vec![]),
+            (Effect::Move, false, DROPEFFECT_NONE, vec![]),
+            (Effect::Link, true, DROPEFFECT_NONE, vec![]),
+        ] {
+            fresh();
+            FINISHES.with(|f| f.set(finishes));
+            let seen = drag_from_archive(&folder, Drag { does: Some(does), offered: DROPEFFECT_MOVE | DROPEFFECT_COPY | DROPEFFECT_LINK, ..Drag::default() });
+            assert_eq!(seen.at(Phase::Enter), Some(vec![placeholder.clone()]), "while dragging: the placeholder");
+            assert_eq!(seen.at(Phase::Over), Some(vec![placeholder.clone()]));
+            assert_eq!(seen.at(Phase::Drop), Some(vec![item.clone()]), "at the drop: the extracted item, not its folder");
+            assert!(seen.asked, "the drop's request made the source extract");
+            assert_eq!(seen.answer, answer, "{does:?} finished {finishes}: the drop's answer");
+            assert_eq!(seen.told, told, "{does:?} finished {finishes}: what the source was told on its data object");
         }
-        // A source that gives nothing at the drop: nothing is dropped, nothing told.
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(&folder).unwrap();
-        let (seen, got, said, _) = drag_from_archive(&folder, Some(Effect::Copy), true);
-        assert_eq!(seen[2], (Phase::Drop, Vec::<String>::new()));
-        assert_eq!(got, DROPEFFECT_NONE);
-        assert!(said.is_empty(), "nothing done: nothing told");
+        FINISHES.with(|f| f.set(true));
+        // A source that gives nothing at the drop (its files gone), or fails with another error:
+        // nothing is dropped, nothing told.
+        for hr in [DV_E_FORMATETC, windows_sys::Win32::Foundation::E_UNEXPECTED] {
+            fresh();
+            let seen = drag_from_archive(&folder, Drag { does: Some(Effect::Copy), error_at_drop: Some(hr), ..Drag::default() });
+            assert_eq!(seen.at(Phase::Drop), Some(Vec::new()), "0x{hr:08X}");
+            assert_eq!(seen.answer, DROPEFFECT_NONE);
+            assert!(seen.told.is_empty(), "nothing done: nothing told");
+        }
+        // SetData refused by the source: the copy is still answered as a copy, and nothing breaks
+        // (the block stays ours and is freed).
+        fresh();
+        let seen = drag_from_archive(&folder, Drag { does: Some(Effect::Copy), set_fails: true, ..Drag::default() });
+        assert_eq!(seen.answer, DROPEFFECT_COPY);
+        assert_eq!(seen.told.len(), 2, "both were offered");
+        // A source that says it can wait: the drop answers at once with nothing, and the source is
+        // told by EndOperation what finished (a copy as a copy; a failure as E_FAIL and nothing),
+        // never on its data object.
+        for (finishes, ended) in [(true, (S_OK, DROPEFFECT_COPY)), (false, (windows_sys::Win32::Foundation::E_FAIL, DROPEFFECT_NONE))] {
+            fresh();
+            FINISHES.with(|f| f.set(finishes));
+            let seen = drag_from_archive(&folder, Drag { does: Some(Effect::Copy), can_wait: true, ..Drag::default() });
+            assert!(seen.started, "told when the work starts");
+            assert_eq!(seen.ended, [ended], "finished {finishes}");
+            assert_eq!(seen.answer, DROPEFFECT_NONE, "answered before its work is done: nothing");
+            assert!(seen.told.is_empty());
+        }
+        FINISHES.with(|f| f.set(true));
         assert_eq!(files_at_drop(vec!["a".into()], vec!["b".into()]), vec!["b".to_string()]);
-        assert_eq!(told_for(Some(Effect::Link)), DROPEFFECT_LINK);
+        assert_eq!((told_of(DROPEFFECT_MOVE), told_of(DROPEFFECT_COPY), told_of(DROPEFFECT_LINK)), (DROPEFFECT_NONE, DROPEFFECT_COPY, DROPEFFECT_NONE));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The review of 2026-12-09, findings 3 and 8: the decision at the drop is made again from the
+    /// list given then, as the real handlers make it (`takes`, `drop_effect`): the target folder
+    /// itself and its parent refused, another drive copied, a program in 98 copied (no shortcut
+    /// offered), a Recycle Bin's item onto the Recycle Bin refused. A place that takes nothing the
+    /// source offers does not ask the source again; a right-button drop always asks.
+    #[test]
+    fn the_drop_decides_again_from_the_list_given_at_the_drop() {
+        let dir = crate::undo::tests::scratch("drop decides");
+        let folder = dir.join("7zE0123ABCD");
+        let fresh = || {
+            let _ = std::fs::remove_dir_all(&folder);
+            std::fs::create_dir_all(&folder).unwrap();
+        };
+        let decide = |era: Era, dest: Dest, item: &'static str, how: Drag| {
+            fresh();
+            DECIDE.with(|d| *d.borrow_mut() = Some((era, dest)));
+            let seen = drag_from_archive(&folder, Drag { item, ..how });
+            DECIDE.with(|d| d.borrow_mut().take());
+            (seen, DECIDED.with(Cell::get))
+        };
+        let inside = |name: &str| Dest::Folder(folder.join(name));
+        // The target is the dragged item itself, or below it.
+        std::fs::create_dir_all(&folder).unwrap();
+        let (_, done) = decide(Era::Win98, inside("Bevel95 test sub"), "Bevel95 test sub", Drag::default());
+        assert_eq!(done, None, "a folder into itself");
+        let (_, done) = decide(Era::Win98, Dest::Folder(folder.clone()), "Bevel95 test x.txt", Drag::default());
+        assert_eq!(done, None, "a move into the folder it lies in");
+        let (_, done) = decide(Era::Win98, Dest::Folder(dir.clone()), "Bevel95 test x.txt", Drag::default());
+        assert_eq!(done, Some(Effect::Move), "into its parent: a move on the same drive");
+        // Another drive: a copy.
+        let other = if drag::drive_of(&dir.to_string_lossy()) == "z:" { "Y:\\Bevel95 test" } else { "Z:\\Bevel95 test" };
+        let (_, done) = decide(Era::Win98, Dest::Folder(PathBuf::from(other)), "Bevel95 test x.txt", Drag::default());
+        assert_eq!(done, Some(Effect::Copy));
+        // A program in 95 and 98 (its default a shortcut, not offered): copied; in 2000 moved.
+        for (era, want) in [(Era::Win95, Effect::Copy), (Era::Win98, Effect::Copy), (Era::Win2000, Effect::Move)] {
+            let (seen, done) = decide(era, Dest::Folder(dir.clone()), "Bevel95 test tool.exe", Drag::default());
+            assert_eq!(done, Some(want), "{era:?}");
+            assert_eq!(seen.answer, if want == Effect::Copy { DROPEFFECT_COPY } else { DROPEFFECT_NONE });
+        }
+        // Onto the Recycle Bin: an item of a Recycle Bin refused; an offered move taken.
+        let bin_item = over(&["C:\\$Recycle.Bin\\S-1-5-21\\$R0123.txt"], DROPEFFECT_MOVE | DROPEFFECT_COPY);
+        assert_eq!(drop_effect(Era::Win98, &Dest::RecycleBin, &bin_item), None);
+        let (_, done) = decide(Era::Win2000, Dest::RecycleBin, "Bevel95 test x.txt", Drag::default());
+        assert_eq!(done, Some(Effect::Move));
+        // A place that takes nothing offered: the source is not asked again, nothing done.
+        let (seen, done) = decide(Era::Win98, Dest::RecycleBin, "Bevel95 test x.txt", Drag { offered: DROPEFFECT_COPY, ..Drag::default() });
+        assert!(!seen.asked && done.is_none() && seen.answer == DROPEFFECT_NONE, "the Recycle Bin and a copy-only source");
+        let (seen, done) = decide(Era::Win98, Dest::Refuse, "Bevel95 test x.txt", Drag::default());
+        assert!(!seen.asked && done.is_none(), "a place that takes no files");
+        assert_eq!(seen.at(Phase::Drop), Some(Vec::new()));
+        // A right-button drop asks all the same (its menu needs the true list).
+        let (seen, _) = decide(Era::Win98, Dest::Refuse, "Bevel95 test x.txt", Drag { right: true, ..Drag::default() });
+        assert!(seen.asked);
+        assert!(seen.at(Phase::Takes).is_none(), "not even asked whether the place takes anything");
+        assert!(takes(&Dest::Folder(dir.clone()), offered_of(DROPEFFECT_LINK)).is_some());
+        assert!(takes(&Dest::Folder(dir.clone()), offered_of(0)).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The review of 2026-12-09, finding 4: a dropped list is read by our own bounded reader.
+    #[test]
+    fn a_dropped_list_is_read_within_its_bounds() {
+        let ansi = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        let names = vec!["C:\\a\\one.txt".to_string(), "C:\\b\\two.txt".to_string()];
+        // Well formed, wide and ANSI.
+        assert_eq!(parse_drop_list(&drop_block(&names), ansi), Ok(names.clone()));
+        let mut a = header(20, false);
+        a.extend(b"C:\\a\\one.txt\0C:\\b\\two.txt\0\0");
+        assert_eq!(parse_drop_list(&a, ansi), Ok(names.clone()));
+        assert_eq!(parse_drop_list(&a, ansi_text), Ok(names.clone()), "the system's code page");
+        // A block longer than its list (GlobalAlloc rounds up): what follows the ending is not read.
+        let mut long = drop_block(&names);
+        long.extend([0x41, 0, 0x42]);
+        assert_eq!(parse_drop_list(&long, ansi), Ok(names.clone()));
+        // Zero entries: no files (the drop refused), not an error.
+        let mut empty = header(20, true);
+        empty.extend([0, 0, 0, 0]);
+        assert_eq!(parse_drop_list(&empty, ansi), Ok(vec![]));
+        let case = |r: Result<Vec<String>, Broken>| r.err().map(|b| b.case);
+        // Shorter than its header; the list starting inside the header or beyond the end.
+        assert_eq!(case(parse_drop_list(&[0; 19], ansi)), Some(Bound::Header));
+        let mut beyond = drop_block(&names);
+        let len = beyond.len() as u32;
+        beyond[0..4].copy_from_slice(&(len + 1).to_le_bytes());
+        assert_eq!(case(parse_drop_list(&beyond, ansi)), Some(Bound::Start));
+        beyond[0..4].copy_from_slice(&len.to_le_bytes());
+        assert_eq!(case(parse_drop_list(&beyond, ansi)), Some(Bound::Ending), "an empty list region has no ending");
+        beyond[0..4].copy_from_slice(&8u32.to_le_bytes());
+        assert_eq!(case(parse_drop_list(&beyond, ansi)), Some(Bound::Start));
+        // No ending: a name running to the end; a list without its last zero.
+        let mut open = header(20, true);
+        open.extend(wide("C:\\a").iter().take(4).flat_map(|c| c.to_le_bytes()));
+        assert_eq!(case(parse_drop_list(&open, ansi)), Some(Bound::Ending));
+        let mut no_double = drop_block(&names);
+        no_double.truncate(no_double.len() - 2);
+        assert_eq!(case(parse_drop_list(&no_double, ansi)), Some(Bound::Ending));
+        // An odd byte count: the last half unit is never read as part of a name or the ending.
+        let mut odd = drop_block(&names);
+        odd.truncate(odd.len() - 1);
+        assert_eq!(case(parse_drop_list(&odd, ansi)), Some(Bound::Ending));
+        let mut odd_after = drop_block(&names);
+        odd_after.push(7);
+        assert_eq!(parse_drop_list(&odd_after, ansi), Ok(names.clone()));
+        // The cap on the number of names: exactly the most is taken, one more refused.
+        let many = |n: usize| {
+            let mut b = header(20, false);
+            for _ in 0..n {
+                b.extend(b"a\0");
+            }
+            b.push(0);
+            b
+        };
+        assert_eq!(parse_drop_list(&many(MOST_FILES), ansi).map(|v| v.len()), Ok(MOST_FILES));
+        let too_many = parse_drop_list(&many(MOST_FILES + 1), ansi).unwrap_err();
+        assert_eq!((too_many.case, too_many.names), (Bound::TooMany, MOST_FILES));
+        // The cap on one name's length.
+        let mut b = header(20, false);
+        b.extend(vec![b'a'; LONGEST_NAME]);
+        b.extend([0, 0]);
+        assert_eq!(parse_drop_list(&b, ansi).map(|v| v[0].len()), Ok(LONGEST_NAME));
+        let mut b = header(20, false);
+        b.extend(vec![b'a'; LONGEST_NAME + 1]);
+        b.extend([0, 0]);
+        assert_eq!(case(parse_drop_list(&b, ansi)), Some(Bound::TooLong));
+        // Through a real memory block, as a drop gives it: the same names; a broken one none.
+        // SAFETY: blocks made and freed here.
+        unsafe {
+            use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
+            for bytes in [drop_block(&names), no_double.clone()] {
+                let block = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len());
+                let p = GlobalLock(block) as *mut u8;
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+                GlobalUnlock(block);
+                let got = files_of_block(block);
+                // GlobalAlloc may round the size up: the zeros that follow end a list without its
+                // last zero; a block of exactly its size gives nothing for it.
+                if bytes.len() == no_double.len() && GlobalSize(block) == bytes.len() {
+                    assert!(got.is_empty());
+                } else {
+                    assert_eq!(got, names);
+                }
+                windows_sys::Win32::Foundation::GlobalFree(block);
+            }
+        }
     }
 
     fn over(files: &[&str], offered: u32) -> Over {

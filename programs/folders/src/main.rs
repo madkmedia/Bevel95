@@ -3213,6 +3213,9 @@ fn folder_drop(hwnd: HWND, phase: bevel_winkit::dragdrop::Phase, over: &bevel_wi
         })
         .flatten();
         if let Some(tab) = on_row {
+            if phase == Phase::Takes {
+                return None;
+            }
             kit::update::<FolderHost>(|h| {
                 h.form.show_drop(DropAt::Nowhere);
             });
@@ -3248,8 +3251,10 @@ fn folder_drop(hwnd: HWND, phase: bevel_winkit::dragdrop::Phase, over: &bevel_wi
         if let Some(own) = &over.own {
             dragged.extend(own.others.iter().cloned());
         }
-        let (at, era, here, small_free) = kit::with::<FolderHost, _>(|h| {
+        let (at, shown, era, here, small_free) = kit::with::<FolderHost, _>(|h| {
             let at = h.form.drop_at(x, y, &dragged);
+            // Where the last step of the drag showed it would drop (read before the drop changes it).
+            let shown = h.form.shown_drop(x, y);
             let here = match &h.shows {
                 Shows::Folder(p) => Dest::Folder(p.clone()),
                 Shows::Desktop => shell::desktop_folder().map_or(Dest::Refuse, Dest::Folder),
@@ -3258,15 +3263,37 @@ fn folder_drop(hwnd: HWND, phase: bevel_winkit::dragdrop::Phase, over: &bevel_wi
                 // way: Windows' file machinery with Undo), whatever item they are over.
                 Shows::RecycleBin => Dest::RecycleBin,
             };
-            (at, h.form.era, here, h.form.view.mode().arranged_freely())
+            (at, shown, h.form.era, here, h.form.view.mode().arranged_freely())
         })?;
-        let dest = kit::with::<FolderHost, _>(|h| match at {
-            DropAt::Item(_) if h.shows == Shows::RecycleBin => Dest::RecycleBin,
-            DropAt::Item(i) => dest_of_item(&h.form.view.items[i]),
-            DropAt::Row(i) => dest_of_node(h.form.tree.nodes[i].kind, &h.form.tree.nodes[i].id),
-            DropAt::Here => here.clone(),
-            DropAt::Nowhere => Dest::Refuse,
-        })?;
+        let dest_at = |at: DropAt| {
+            kit::with::<FolderHost, _>(|h| match at {
+                DropAt::Item(_) if h.shows == Shows::RecycleBin => Dest::RecycleBin,
+                DropAt::Item(i) => h.form.view.items.get(i).map_or(Dest::Refuse, dest_of_item),
+                DropAt::Row(i) => h.form.tree.nodes.get(i).map_or(Dest::Refuse, |n| dest_of_node(n.kind, &n.id)),
+                DropAt::Here => here.clone(),
+                DropAt::Nowhere => Dest::Refuse,
+            })
+        };
+        // Before the source is asked for its files again at the drop: whether the place shown
+        // takes anything it offers (the review of 2026-12-09, 3). Nothing changes here.
+        if phase == Phase::Takes {
+            if own.is_some() && shown == DropAt::Here {
+                return over.offers().moves.then_some(Effect::Move);
+            }
+            return bevel_winkit::dragdrop::takes(&dest_at(shown)?, over.offers());
+        }
+        // The place the person saw highlighted is the one the drop uses (the review of 2026-12-09,
+        // 5): if the files given at the drop make it another (an icon that is now one of the
+        // dragged items), the drop is refused, never sent to the window's own folder instead.
+        if phase == Phase::Drop && at != shown {
+            log("folders: the files given at the drop do not fit the place shown; nothing done");
+            HOVER.with(|h| h.borrow_mut().remove(&(hwnd as isize)));
+            kit::update::<FolderHost>(|h| {
+                h.form.show_drop(DropAt::Nowhere);
+            });
+            return None;
+        }
+        let dest = dest_at(at)?;
         // Dropped in its own window, in its own folder: the icons only move (Large and Small
         // Icons, as on the Reference PCs); in List and Details nothing happens.
         let reposition = own.is_some()

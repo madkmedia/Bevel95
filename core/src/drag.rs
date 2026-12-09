@@ -146,6 +146,50 @@ pub fn drop_acts(effect: Effect, sources: &[String], dest: &str) -> bool {
     !into_itself(sources, dest) && !(effect == Effect::Move && all_in(sources, dest))
 }
 
+/// What a drop into a folder carries out, within what the source offers (the review of
+/// 2026-12-09, finding 1): the look's wish (`effect`: the keys, else the look's default) when it
+/// is offered. When it is not, a wish that was the look's own default (no keys) falls back to what
+/// the source does offer, in Explorer's order of preference: a copy if offered, else a move; so a
+/// program file (.exe) out of a source that offers only a move and a copy, whose default in 95 and
+/// 98 is a shortcut, is copied instead of dropping nothing. A shortcut asked for by the keys
+/// (Ctrl+Shift) is never turned into something else (the "no" sign); a copy or a move asked for by
+/// a key falls back as before (`narrow`). `None`: nothing offered that a folder takes.
+pub fn folder_effect(era: Era, keys: Keys, same_drive: bool, all_programs: bool, offered: Offered) -> Option<Effect> {
+    let wish = effect(era, keys, same_drive, all_programs);
+    if offered.has(wish) {
+        return Some(wish);
+    }
+    if wish == Effect::Link && keys.ctrl && keys.shift {
+        return None;
+    }
+    [Effect::Copy, Effect::Move].into_iter().find(|&e| offered.has(e))
+}
+
+/// The whole decision for a drop of `sources` into the folder `dest` (`folder_effect`, then the
+/// checks of `drop_acts` on the effect actually chosen: never into itself, a move never into the
+/// folder they already lie in). Made again at the drop from the list the source gives then.
+pub fn folder_drop(era: Era, keys: Keys, sources: &[String], dest: &str, offered: Offered) -> Option<Effect> {
+    if sources.is_empty() {
+        return None;
+    }
+    let same_drive = sources.iter().all(|f| drive_of(f) == drive_of(dest));
+    let programs = sources.iter().all(|f| is_program(f));
+    let e = folder_effect(era, keys, same_drive, programs, offered)?;
+    drop_acts(e, sources, dest).then_some(e)
+}
+
+/// Whether a step of Undo would put something back into a temporary folder (the review of
+/// 2026-12-09, findings 2 and 7): an item moved out of one (a Move whose item's old place lies
+/// inside one), or sent to the Recycle Bin from one (a Delete). `in_temp` says whether a whole
+/// path's folder lies in one of the temporary folders (the platform asks Windows).
+pub fn back_into_temp(step: &Step, in_temp: impl Fn(&str) -> bool) -> bool {
+    match step {
+        Step::Move(moved) => moved.iter().any(|m| in_temp(&m.was)),
+        Step::Delete(was, ..) => was.iter().any(|p| in_temp(p)),
+        Step::Rename(_) | Step::Copy(_) => false,
+    }
+}
+
 /// The right-button drag's menu: (the menu, what each row does; `None` for the separator and
 /// Cancel). `default` is drawn bold. 95 and 98: Move Here, Copy Here, Create Shortcut(s) Here,
 /// a line, Cancel; 2000 the same with Copy Here first. Only the entries in `offered` show (a drop
@@ -696,6 +740,17 @@ pub fn undo_failed(era: Era, step: &Step) -> (String, String) {
     }
 }
 
+/// The message when Undo refuses to put an item back into a temporary folder (`back_into_temp`):
+/// (title, text). The title is the look's own for a move that cannot be taken back
+/// (`undo_failed`); the words are Bevel95's own (PROVISIONAL: the Reference PCs had no such case).
+pub fn undo_from_temp(era: Era) -> (String, String) {
+    let title = if era == Era::Win2000 { "Error Moving File or Folder" } else { "Error Moving File" };
+    (title.into(), UNDO_FROM_TEMP.into())
+}
+
+/// `undo_from_temp`'s words (PROVISIONAL).
+pub const UNDO_FROM_TEMP: &str = "This item came from a temporary folder that the other program has removed or will remove, so it cannot be moved back. Delete it here if you do not want it.";
+
 /// The message when Undo Copy leaves copies that were changed after they were made: (title,
 /// text), in the pattern of `undo_failed` (Bevel95's own words, PROVISIONAL: the Reference PCs
 /// deleted a changed copy).
@@ -862,6 +917,108 @@ mod tests {
         assert_eq!(menu_effects(copy_only, false), [Copy]);
         assert!(menu_effects(copy_only, true).is_empty(), "the Recycle Bin offers nothing for a copy-only source");
         assert_eq!(menu_effects(Offered { copy: true, link: true, moves: false }, false), [Copy, Link]);
+    }
+
+    /// The review of 2026-12-09, finding 1: a program file out of a source that offers only a move
+    /// and a copy (7-Zip) in the 95 or 98 look, whose default there is a shortcut, dropped nothing;
+    /// now the look's default falls back to what is offered (a copy, else a move). Every look and
+    /// every offered set, for a program and an ordinary file, on the same drive and another.
+    #[test]
+    fn the_looks_default_falls_back_to_what_the_source_offers() {
+        use Effect::{Copy, Link, Move};
+        let offer = |bits: u8| Offered { moves: bits & 1 != 0, copy: bits & 2 != 0, link: bits & 4 != 0 };
+        let none = Keys::default();
+        // A program in 95 and 98 (the default a shortcut), by offered set M, C, MC, L, ML, CL, MCL.
+        #[rustfmt::skip]
+        let program_9x: [(u8, Option<Effect>); 8] = [
+            (0, None), (1, Some(Move)), (2, Some(Copy)), (3, Some(Copy)),
+            (4, Some(Link)), (5, Some(Link)), (6, Some(Link)), (7, Some(Link)),
+        ];
+        for era in [Era::Win95, Era::Win98] {
+            for same_drive in [true, false] {
+                for (bits, want) in program_9x {
+                    assert_eq!(folder_effect(era, none, same_drive, true, offer(bits)), want, "{era:?} a program, offered {bits}");
+                }
+            }
+        }
+        // 2000 moved a program like any file; an ordinary file in every look: the same drive's
+        // default a move, another drive's a copy, falling back to a copy, else a move; never a
+        // shortcut that was not wished for.
+        #[rustfmt::skip]
+        let same: [(u8, Option<Effect>); 8] = [
+            (0, None), (1, Some(Move)), (2, Some(Copy)), (3, Some(Move)),
+            (4, None), (5, Some(Move)), (6, Some(Copy)), (7, Some(Move)),
+        ];
+        #[rustfmt::skip]
+        let other: [(u8, Option<Effect>); 8] = [
+            (0, None), (1, Some(Move)), (2, Some(Copy)), (3, Some(Copy)),
+            (4, None), (5, Some(Move)), (6, Some(Copy)), (7, Some(Copy)),
+        ];
+        for era in Era::ALL {
+            for (bits, want) in same {
+                assert_eq!(folder_effect(era, none, true, false, offer(bits)), want, "{era:?} a file, same drive, offered {bits}");
+                if era == Era::Win2000 {
+                    assert_eq!(folder_effect(era, none, true, true, offer(bits)), want, "2000 a program, same drive, offered {bits}");
+                }
+            }
+            for (bits, want) in other {
+                assert_eq!(folder_effect(era, none, false, false, offer(bits)), want, "{era:?} a file, another drive, offered {bits}");
+                if era == Era::Win2000 {
+                    assert_eq!(folder_effect(era, none, false, true, offer(bits)), want, "2000 a program, another drive, offered {bits}");
+                }
+            }
+            // A shortcut asked for by Ctrl+Shift is never something else; a copy or move asked
+            // for by a key falls back as `narrow` always did.
+            let link_keys = Keys { ctrl: true, shift: true };
+            assert_eq!(folder_effect(era, link_keys, true, true, offer(3)), None);
+            assert_eq!(folder_effect(era, link_keys, true, false, offer(7)), Some(Link));
+            assert_eq!(folder_effect(era, Keys { ctrl: true, shift: false }, true, false, offer(1)), Some(Move));
+            assert_eq!(folder_effect(era, Keys { ctrl: false, shift: true }, true, false, offer(2)), Some(Copy));
+            // Whatever is done is offered.
+            for bits in 0..8 {
+                for keys in [none, link_keys, Keys { ctrl: true, shift: false }, Keys { ctrl: false, shift: true }] {
+                    for (same_drive, programs) in [(true, true), (true, false), (false, true), (false, false)] {
+                        let done = folder_effect(era, keys, same_drive, programs, offer(bits));
+                        assert!(done.is_none_or(|e| offer(bits).has(e)));
+                        let wish = effect(era, keys, same_drive, programs);
+                        let keyed_link = wish == Link && keys.ctrl && keys.shift;
+                        let refused = bits == 0 || (bits == 4 && wish != Link) || (keyed_link && bits & 4 == 0);
+                        assert_eq!(done.is_none(), refused, "{era:?} {keys:?} offered {bits}");
+                    }
+                }
+            }
+        }
+        // The whole decision, with the checks made on the effect chosen: a program out of 7-Zip's
+        // temporary folder (move and copy offered) into a folder: a copy in 98, a move in 2000; a
+        // folder into itself or below itself refused; the fallback's move into the folder the
+        // files already lie in refused, its copy there allowed.
+        let mc = offer(3);
+        let exe = vec!["C:\\Temp\\7zE0123ABCD\\Bevel95 test tool.exe".to_string()];
+        assert_eq!(folder_drop(Era::Win98, none, &exe, "C:\\Bevel95 test", mc), Some(Copy));
+        assert_eq!(folder_drop(Era::Win95, none, &exe, "D:\\Bevel95 test", mc), Some(Copy));
+        assert_eq!(folder_drop(Era::Win2000, none, &exe, "C:\\Bevel95 test", mc), Some(Move));
+        assert_eq!(folder_drop(Era::Win98, none, &exe, "C:\\Temp\\7zE0123ABCD", mc), Some(Copy), "a copy beside it");
+        assert_eq!(folder_drop(Era::Win98, none, &exe, "C:\\Temp\\7zE0123ABCD", offer(1)), None, "a move to where it is");
+        let folder = vec!["C:\\Bevel95 test\\A".to_string()];
+        assert_eq!(folder_drop(Era::Win98, none, &folder, "C:\\Bevel95 test\\A", mc), None);
+        assert_eq!(folder_drop(Era::Win98, none, &folder, "C:\\Bevel95 test\\A\\B", mc), None);
+        assert_eq!(folder_drop(Era::Win98, none, &[], "C:\\Bevel95 test", mc), None);
+    }
+
+    /// The review of 2026-12-09, findings 2 and 7: Undo never puts an item back into a temporary
+    /// folder: a move out of one, or a delete from one; renames and copies are not concerned.
+    #[test]
+    fn undo_knows_a_step_that_would_go_back_into_a_temporary_folder() {
+        let temp = |p: &str| p.to_lowercase().starts_with("c:\\temp\\");
+        let mv = |was: &str| Moved { now: "C:\\Bevel95 test\\a.txt".into(), was: was.into(), proof: None, identity: None };
+        assert!(back_into_temp(&Step::Move(vec![mv("C:\\Temp\\7zE0123ABCD\\a.txt")]), temp));
+        assert!(back_into_temp(&Step::Move(vec![mv("C:\\Other\\a.txt"), mv("C:\\TEMP\\x\\b.txt")]), temp), "one of several");
+        assert!(!back_into_temp(&Step::Move(vec![mv("C:\\Other\\a.txt")]), temp));
+        assert!(back_into_temp(&Step::Delete(vec!["C:\\Temp\\a.txt".into()], 0, 0), temp));
+        assert!(!back_into_temp(&Step::Delete(vec!["C:\\Other\\a.txt".into()], 0, 0), temp));
+        assert!(!back_into_temp(&Step::Rename(mv("C:\\Temp\\b.txt")), temp));
+        assert_eq!(undo_from_temp(Era::Win2000).0, "Error Moving File or Folder");
+        assert_eq!(undo_from_temp(Era::Win98), ("Error Moving File".to_string(), UNDO_FROM_TEMP.to_string()));
     }
 
     #[test]

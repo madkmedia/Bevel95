@@ -694,6 +694,23 @@ impl FolderWindow {
         changed
     }
 
+    /// Where the drag over (x, y) was last shown to drop (`show_drop`): the icon or row drawn
+    /// selected, else the folder shown when the point is in the icons' area, else nowhere. Read at
+    /// the drop, before anything else changes it: the place the person saw highlighted is the one a
+    /// drop may use (the review of 2026-12-09, finding 5).
+    pub fn shown_drop(&self, x: i32, y: i32) -> DropAt {
+        if let Some(i) = self.view.drop_hover {
+            return DropAt::Item(i);
+        }
+        if let Some(i) = self.tree.drop_row {
+            return DropAt::Row(i);
+        }
+        match self.hit(x, y) {
+            Some(Part::List) => DropAt::Here,
+            _ => DropAt::Nowhere,
+        }
+    }
+
     /// A closed row of the tree opens while a drag rests on it (2000: after about a second; the
     /// platform keeps the time). True if it opened.
     pub fn open_drop_row(&mut self, i: usize) -> bool {

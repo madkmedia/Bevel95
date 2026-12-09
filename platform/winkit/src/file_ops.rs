@@ -37,11 +37,11 @@ use windows_sys::Win32::System::DataExchange::{
     OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows_sys::Win32::System::Ole::{CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_NONE};
+use windows_sys::Win32::System::Ole::CF_HDROP;
 use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows_sys::Win32::UI::Shell::{
-    ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR_PROGID, AssocQueryStringW, DROPFILES, DragQueryFileW, FO_COPY, FO_DELETE, FO_MOVE, FO_RENAME, FOF_ALLOWUNDO, FOF_MULTIDESTFILES,
-    FOF_NOCONFIRMATION, FOF_RENAMEONCOLLISION, FOF_WANTNUKEWARNING, HDROP, ILClone, ILFindLastID, ILFree, ILRemoveLastID,
+    ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR_PROGID, AssocQueryStringW, DROPFILES, FO_COPY, FO_DELETE, FO_MOVE, FO_RENAME, FOF_ALLOWUNDO, FOF_MULTIDESTFILES,
+    FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_RENAMEONCOLLISION, FOF_WANTNUKEWARNING, ILClone, ILFindLastID, ILFree, ILRemoveLastID,
     SEE_MASK_INVOKEIDLIST, SHCreateDataObject, SHELLEXECUTEINFOW, SHERB_NOCONFIRMATION, SHEmptyRecycleBinW,
     SHCreateStreamOnFileEx, SHFILEOPSTRUCTW, SHFileOperationW, SHMultiFileProperties, SHOP_FILEPATH, SHObjectProperties, SHParseDisplayName,
     SHQUERYRBINFO, SHQueryRecycleBinW, ShellExecuteExW, ShellExecuteW, ShellLink,
@@ -319,6 +319,14 @@ pub(crate) fn move_into(from: &[&Path], dir: &Path) -> Result<bool, i32> {
     file_operation(FO_MOVE, from, Some(dir), FOF_ALLOWUNDO)
 }
 
+/// Moves each of `from` to its whole path in `to` (FOF_MULTIDESTFILES), Windows' machinery making a
+/// missing folder anew without asking (FOF_NOCONFIRMMKDIR): Undo Move into an old folder that is
+/// gone (the review of 2026-12-09, 2b). Each item keeps its own name; given a folder that is not
+/// there as the one destination, Windows would take that path as a single item's new name.
+pub(crate) fn move_to_places(from: &[&Path], to: &[&Path]) -> Result<bool, i32> {
+    file_operation_to(FO_MOVE, from, Some(to.to_vec()), FOF_ALLOWUNDO | FOF_MULTIDESTFILES | FOF_NOCONFIRMMKDIR)
+}
+
 /// Renames the item `old` to the whole path `new`.
 pub(crate) fn rename_path(old: &Path, new: &Path) -> Result<bool, i32> {
     file_operation(FO_RENAME, &[old], Some(new), FOF_ALLOWUNDO)
@@ -467,23 +475,20 @@ pub fn drop_files(paths: Vec<String>, dest: PathBuf, effect: Effect, done: impl 
     }
     // A drop from another program that may delete its files when its drag call returns: the
     // drop answers once this job is done (or the source is told then: `dragdrop::drop_job`).
-    let told = if effect == Effect::Copy { DROPEFFECT_COPY } else { DROPEFFECT_NONE };
-    let finish = crate::dragdrop::drop_job(told);
+    let mut finish = crate::dragdrop::drop_job();
     on_thread("drop", move || {
-        let _finish = finish;
         let guard = UndoGuard::new();
         let from: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
         let from: Vec<&Path> = from.iter().map(PathBuf::as_path).collect();
-        let left = if effect == Effect::Move {
-            let (r, left) = move_recorded(&from, &dest);
-            report(&format!("A drop moved {} item(s)", from.len()), r);
-            left
-        } else {
-            let (r, left) = copy_into(&from, &dest);
-            report(&format!("A drop copied {} item(s)", from.len()), r);
-            left
-        };
+        let (r, left) = if effect == Effect::Move { move_recorded(&from, &dest) } else { copy_into(&from, &dest) };
+        let verb = if effect == Effect::Move { "moved" } else { "copied" };
+        report(&format!("A drop {verb} {} item(s)", from.len()), r);
         let made = made_by(&left);
+        // Wholly done (the review of 2026-12-09, 6): Windows' machinery said so and every item is
+        // where it was planned to go. Only then may the source be told a copy.
+        if r == Ok(true) && made.len() == from.len() {
+            finish.finished(effect);
+        }
         crate::undo::record(left);
         guard.recorded();
         changed();
@@ -803,20 +808,13 @@ fn clipboard_files(owner: HWND) -> Option<(Vec<PathBuf>, bool)> {
     }
     // SAFETY: the clipboard is open; its blocks are only read, while locked.
     let out = unsafe {
-        let drop = GetClipboardData(u32::from(CF_HDROP)) as HDROP;
-        let mut paths = Vec::new();
-        if !drop.is_null() {
-            let n = DragQueryFileW(drop, u32::MAX, null_mut(), 0);
-            for i in 0..n {
-                let len = DragQueryFileW(drop, i, null_mut(), 0) as usize;
-                let mut buf = vec![0u16; len + 1];
-                DragQueryFileW(drop, i, buf.as_mut_ptr(), buf.len() as u32);
-                paths.push(PathBuf::from(String::from_utf16_lossy(&buf[..len])));
-            }
-        }
+        // Read by the same bounded reader as a drop's list (the review of 2026-12-09, finding 4):
+        // the clipboard's files come from any program too.
+        let drop = GetClipboardData(u32::from(CF_HDROP)) as HGLOBAL;
+        let paths: Vec<PathBuf> = crate::dragdrop::files_of_block(drop).into_iter().map(PathBuf::from).collect();
         let mut cut = false;
         let effect = GetClipboardData(drop_effect_format());
-        if !effect.is_null() {
+        if !effect.is_null() && windows_sys::Win32::System::Memory::GlobalSize(effect as HGLOBAL) >= 4 {
             let p = GlobalLock(effect as HGLOBAL) as *const u32;
             if !p.is_null() {
                 cut = p.read_unaligned() & 2 != 0;
