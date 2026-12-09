@@ -671,10 +671,11 @@ pub enum Plan {
     AskDelete { take: Vec<Made>, left: Vec<String>, asking: Asking },
     /// It cannot be done: (title, text) of the look's message.
     Failed(Step),
-    /// It would put an item back into a temporary folder (moved out of one, or deleted from one):
-    /// refused, the step has left the list, and the look's message says why
-    /// (`bevel_core::drag::undo_from_temp`; the review of 2026-12-09, findings 2 and 7).
-    FromTemp(Step),
+    /// Items that would go back into a temporary folder (moved out of one, or deleted from one)
+    /// stay where they are (`left`); `others_back`: the step's other items were taken back. The
+    /// step has left the list, and the look's message says why
+    /// (`bevel_core::drag::undo_from_temp`; the reviews of 2026-12-09 and of 82544f6).
+    FromTemp { left: Step, others_back: bool },
 }
 
 /// Undo Copy's question is open: the Undo's mark is held until it is answered. Answered Yes, the
@@ -777,7 +778,9 @@ fn undo_at_off_thread(
 /// live test's own items). Only one Undo at a time (the mark `mark`): another Undo meanwhile, in
 /// either program, does nothing and takes nothing off the list.
 fn undo_at(path: &Path, mark: &str, proof: impl Fn(&str) -> Option<Proof>, only_test: bool) -> Option<Plan> {
-    undo_at_with(path, mark, proof, only_test, crate::temp_folder::holds)
+    // The temporary folders read once for the whole step (the review of 82544f6, finding 4).
+    let temps = crate::temp_folder::Temps::now();
+    undo_at_with(path, mark, proof, only_test, &|p| temps.holds(p))
 }
 
 /// `undo_at`, with `in_temp` saying whether a whole path lies in a temporary folder
@@ -786,13 +789,15 @@ fn undo_at(path: &Path, mark: &str, proof: impl Fn(&str) -> Option<Proof>, only_
 /// An item that came out of a temporary folder (moved out of one, or deleted from one) is never
 /// put back there (the review of 2026-12-09, findings 2 and 7): the program that owns the folder
 /// has removed it or will (7-Zip removes its "7zE..." folder after the drop), and a folder that
-/// still exists would take the item, edited or not, with it. The whole step is refused when any of
-/// its items is such an item (nothing of the step is done, so nothing is left half taken back and
-/// the person sees one message for one Undo), it has left the list, and older steps are reached
-/// as usual. Asked here, before anything, and again on this same thread right before Windows'
-/// machinery moves or restores anything (`carry_out_with`): a Move or Delete is carried out on
-/// this thread, not handed on.
-fn undo_at_with(path: &Path, mark: &str, proof: impl Fn(&str) -> Option<Proof>, only_test: bool, in_temp: fn(&str) -> bool) -> Option<Plan> {
+/// still exists would take the item, edited or not, with it. A Move step with some such items
+/// (`split_by_temp`, the review of 82544f6, finding 2) takes its other items back (each has its own
+/// proof and goes back by its own path) and leaves those where they are, then says so; a Delete
+/// with any such item stays whole (one Restore of the Recycle Bin's), and says where they are. The
+/// step left the list before (as every Undo's), and older steps are reached as usual. Asked here,
+/// before anything, and again on this same thread right before Windows' machinery moves or
+/// restores anything (`carry_out_with`): a Move or Delete is carried out on this thread, not handed
+/// on.
+fn undo_at_with(path: &Path, mark: &str, proof: impl Fn(&str) -> Option<Proof>, only_test: bool, in_temp: &dyn Fn(&str) -> bool) -> Option<Plan> {
     let Some(mark) = UndoMark::take(mark) else {
         log("Undo: another Undo is being carried out; this one did nothing");
         return None;
@@ -803,15 +808,19 @@ fn undo_at_with(path: &Path, mark: &str, proof: impl Fn(&str) -> Option<Proof>, 
         // The list could not be saved without the step: it is not carried out.
         Taken::NotSaved(step) => return step.map(Plan::Failed),
     };
-    if bevel_core::drag::back_into_temp(&step, in_temp) {
-        log(&format!("Undo {}: an item came from a temporary folder; it is not put back there (the step left the list)", step.word()));
-        return Some(Plan::FromTemp(step));
+    let (ordinary, left) = bevel_core::drag::split_by_temp(&step, in_temp);
+    let Some(ordinary) = ordinary else {
+        log(&format!("Undo {}: its items came from a temporary folder; they are not put back there (the step left the list)", step.word()));
+        return Some(Plan::FromTemp { left: left.unwrap_or(step), others_back: false });
+    };
+    if let (Some(Step::Move(l)), Step::Move(o)) = (&left, &ordinary) {
+        log(&format!("Undo Move: {} item(s) go back, {} from a temporary folder stay", o.len(), l.len()));
     }
-    if !possible_with(&step, &proof, identity_of) {
+    if !possible_with(&ordinary, &proof, identity_of) {
         log(&format!("Undo {}: cannot be done (an item is gone or its old place is taken)", step.word()));
         return Some(Plan::Failed(step));
     }
-    match step {
+    match ordinary {
         Step::Copy(made) => {
             let (take, left) = bevel_core::drag::undo_copy(&made, proof);
             if !left.is_empty() {
@@ -826,9 +835,12 @@ fn undo_at_with(path: &Path, mark: &str, proof: impl Fn(&str) -> Option<Proof>, 
             // the window only waits for the posted answer, and the mark is held until the end.
             let _mark = mark;
             if !carry_out_with(path, step.clone(), in_temp) {
-                return Some(Plan::FromTemp(step));
+                return Some(Plan::FromTemp { left: left.unwrap_or(step), others_back: false });
             }
-            Some(Plan::Done)
+            Some(match left {
+                Some(left) => Plan::FromTemp { left, others_back: true },
+                None => Plan::Done,
+            })
         }
     }
 }
@@ -884,13 +896,13 @@ fn parent_of(p: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 fn carry_out(path: &Path, step: Step) -> bool {
-    carry_out_with(path, step, crate::temp_folder::holds)
+    carry_out_with(path, step, &crate::temp_folder::holds)
 }
 
 /// Takes `step` back with Windows' machinery. False when it was refused at the last moment: an
 /// item would go back into a temporary folder (`in_temp`; checked here again right before the
 /// work, on the thread that does it), and nothing was done (the step has left the list).
-fn carry_out_with(path: &Path, step: Step, in_temp: fn(&str) -> bool) -> bool {
+fn carry_out_with(path: &Path, step: Step, in_temp: &dyn Fn(&str) -> bool) -> bool {
     if bevel_core::drag::back_into_temp(&step, in_temp) {
         log(&format!("Undo {}: an item came from a temporary folder (found right before the work); nothing done", step.word()));
         return false;
@@ -1198,9 +1210,10 @@ pub(crate) mod tests {
     /// there, whether that folder is still there (it would take the item, edited or not, with it
     /// when its program removes it) or gone; Undo says so and the step leaves the list, older
     /// steps reached as usual. Every other old folder that is gone is made anew by Windows'
-    /// machinery, as before ed079be. Several items with one from a temporary folder: the whole step
-    /// is refused, nothing of it done. The same for Undo Delete of an item deleted from one. And the
-    /// check is made again on the thread that does the work, right before it.
+    /// machinery, as before ed079be. Several items with one from a temporary folder (the review of
+    /// 82544f6, finding 2): the others go back, the one stays, and the message says so. Undo
+    /// Delete of an item deleted from one: refused whole. And the check is made again on the thread
+    /// that does the work, right before it.
     #[test]
     fn undo_never_puts_an_item_back_into_a_temporary_folder() {
         let dir = scratch3("temp origin");
@@ -1217,7 +1230,7 @@ pub(crate) mod tests {
                 .unwrap();
             }
         };
-        let undo = || undo_at_with(&path, &mark, proof_of, false, in_test_temp);
+        let undo = || undo_at_with(&path, &mark, proof_of, false, &in_test_temp);
         let temp = dir.join("Bevel95 test temp 7zE0123ABCD");
         let here = dir.join("Bevel95 test here");
         std::fs::create_dir_all(&here).unwrap();
@@ -1227,14 +1240,14 @@ pub(crate) mod tests {
         let step = Step::Move(vec![moved_for_real(&was, &now, b"extracted")]);
         assert!(possible(&step), "by the old rule it could go back");
         on_list(step.clone());
-        assert!(matches!(undo(), Some(Plan::FromTemp(s)) if s == step), "the look's message, not the move");
+        assert!(matches!(undo(), Some(Plan::FromTemp { left, others_back: false }) if left == step), "the look's message, not the move");
         assert!(now.exists() && !was.exists() && temp.is_dir(), "nothing moved");
         assert_eq!(steps(&path), std::slice::from_ref(&older), "the step left the list; the older one is reached as usual");
 
         // The temporary folder gone: refused, and it is not made anew.
         std::fs::remove_dir_all(&temp).unwrap();
         on_list(step.clone());
-        assert!(matches!(undo(), Some(Plan::FromTemp(_))));
+        assert!(matches!(undo(), Some(Plan::FromTemp { .. })));
         assert!(now.exists() && !temp.exists(), "no folder made anew");
         assert_eq!(steps(&path), std::slice::from_ref(&older));
         std::fs::remove_file(&now).unwrap();
@@ -1256,25 +1269,34 @@ pub(crate) mod tests {
         assert!(ordinary.join("Bevel95 test b.txt").is_file() && !here.join("Bevel95 test b.txt").exists());
         std::fs::remove_dir_all(&ordinary).unwrap();
 
-        // Several items, one from a temporary folder: the whole step is refused.
+        // Several items, one from a temporary folder: the ordinary one goes back, the other stays,
+        // and the message names what stays; the list as before the step.
         let c = moved_for_real(&ordinary.join("Bevel95 test c.txt"), &here.join("Bevel95 test c.txt"), b"c");
         let d = moved_for_real(&temp.join("Bevel95 test d.txt"), &here.join("Bevel95 test d.txt"), b"d");
-        let mixed = Step::Move(vec![c, d]);
+        let mixed = Step::Move(vec![c, d.clone()]);
         on_list(mixed);
-        assert!(matches!(undo(), Some(Plan::FromTemp(_))));
-        assert!(here.join("Bevel95 test c.txt").exists() && here.join("Bevel95 test d.txt").exists(), "nothing of it done");
-        assert!(!ordinary.join("Bevel95 test c.txt").exists() && !temp.join("Bevel95 test d.txt").exists());
+        assert!(matches!(undo(), Some(Plan::FromTemp { left, others_back: true }) if left == Step::Move(vec![d.clone()])));
+        assert!(ordinary.join("Bevel95 test c.txt").is_file() && !here.join("Bevel95 test c.txt").exists(), "the ordinary one went back");
+        assert!(here.join("Bevel95 test d.txt").exists() && !temp.join("Bevel95 test d.txt").exists(), "the temporary one stayed");
+        assert_eq!(steps(&path), std::slice::from_ref(&older));
+        // A mixed step whose ordinary item cannot go back (its place taken): nothing done, the
+        // usual "cannot be undone".
+        let f = moved_for_real(&ordinary.join("Bevel95 test f.txt"), &here.join("Bevel95 test f.txt"), b"f");
+        std::fs::write(ordinary.join("Bevel95 test f.txt"), b"taken").unwrap();
+        on_list(Step::Move(vec![f, d.clone()]));
+        assert!(matches!(undo(), Some(Plan::Failed(_))));
+        assert!(here.join("Bevel95 test f.txt").exists() && here.join("Bevel95 test d.txt").exists(), "nothing of it done");
 
         // Undo Delete of an item deleted from a temporary folder: refused the same way, the
         // Recycle Bin never asked.
         on_list(Step::Delete(vec![temp.join("Bevel95 test gone.txt").to_string_lossy().into_owned()], 0, 0));
-        assert!(matches!(undo(), Some(Plan::FromTemp(_))));
+        assert!(matches!(undo(), Some(Plan::FromTemp { left: Step::Delete(..), others_back: false })));
         assert_eq!(steps(&path), std::slice::from_ref(&older));
 
         // The last look, on the thread that does the work: a step found to come from a temporary
         // folder there does nothing.
         let e = moved_for_real(&temp.join("Bevel95 test e.txt"), &here.join("Bevel95 test e.txt"), b"e");
-        assert!(!carry_out_with(&path, Step::Move(vec![e.clone()]), in_test_temp));
+        assert!(!carry_out_with(&path, Step::Move(vec![e.clone()]), &in_test_temp));
         assert!(Path::new(&e.now).exists() && !Path::new(&e.was).exists());
         // The real temporary folders (`temp_folder::holds`, the same rule as the bar's start check).
         let real = std::env::temp_dir().join("7zE0123ABCD").join("Bevel95 test x.txt").to_string_lossy().into_owned();

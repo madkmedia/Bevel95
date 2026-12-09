@@ -415,8 +415,8 @@ fn undo_known(place: Place, plan: Option<crate::undo::Plan>) {
             let (title, text) = bevel_core::drag::undo_failed(place.era, &step);
             show_message(place, &title, &text);
         }
-        Some(crate::undo::Plan::FromTemp(_)) => {
-            let (title, text) = bevel_core::drag::undo_from_temp(place.era);
+        Some(crate::undo::Plan::FromTemp { left, others_back }) => {
+            let (title, text) = bevel_core::drag::undo_from_temp(place.era, &left, others_back);
             show_message(place, &title, &text);
         }
         _ => {}

@@ -168,6 +168,11 @@ pub fn folder_effect(era: Era, keys: Keys, same_drive: bool, all_programs: bool,
 /// The whole decision for a drop of `sources` into the folder `dest` (`folder_effect`, then the
 /// checks of `drop_acts` on the effect actually chosen: never into itself, a move never into the
 /// folder they already lie in). Made again at the drop from the list the source gives then.
+///
+/// A fallback (the wish was not offered) never makes a copy in the folder the files already lie
+/// in (the review of 82544f6, finding 1): a copy-only source dropped on its own folder got a
+/// "- Copy" duplicate; now nothing is done there (the "no" sign), as before 82544f6. A copy the
+/// person asked for (Ctrl, offered) still makes the "- Copy", as Windows does.
 pub fn folder_drop(era: Era, keys: Keys, sources: &[String], dest: &str, offered: Offered) -> Option<Effect> {
     if sources.is_empty() {
         return None;
@@ -175,6 +180,10 @@ pub fn folder_drop(era: Era, keys: Keys, sources: &[String], dest: &str, offered
     let same_drive = sources.iter().all(|f| drive_of(f) == drive_of(dest));
     let programs = sources.iter().all(|f| is_program(f));
     let e = folder_effect(era, keys, same_drive, programs, offered)?;
+    let wish = effect(era, keys, same_drive, programs);
+    if e != wish && e == Effect::Copy && all_in(sources, dest) {
+        return None;
+    }
     drop_acts(e, sources, dest).then_some(e)
 }
 
@@ -187,6 +196,22 @@ pub fn back_into_temp(step: &Step, in_temp: impl Fn(&str) -> bool) -> bool {
         Step::Move(moved) => moved.iter().any(|m| in_temp(&m.was)),
         Step::Delete(was, ..) => was.iter().any(|p| in_temp(p)),
         Step::Rename(_) | Step::Copy(_) => false,
+    }
+}
+
+/// A step of Undo split by `back_into_temp`'s rule (the review of 82544f6, finding 2): (what can be
+/// taken back, what stays where it is). A Move's items are split one by one (each carries its own
+/// proof, and each goes back by its own whole path); a Delete with any item from a temporary folder
+/// stays whole (its Restore is one command of the Recycle Bin's). Anything else is taken back whole.
+pub fn split_by_temp(step: &Step, in_temp: impl Fn(&str) -> bool) -> (Option<Step>, Option<Step>) {
+    match step {
+        Step::Move(moved) => {
+            let (temp, ordinary): (Vec<Moved>, Vec<Moved>) = moved.iter().cloned().partition(|m| in_temp(&m.was));
+            let part = |items: Vec<Moved>| (!items.is_empty()).then_some(Step::Move(items));
+            (part(ordinary), part(temp))
+        }
+        Step::Delete(..) if back_into_temp(step, &in_temp) => (None, Some(step.clone())),
+        _ => (Some(step.clone()), None),
     }
 }
 
@@ -740,16 +765,30 @@ pub fn undo_failed(era: Era, step: &Step) -> (String, String) {
     }
 }
 
-/// The message when Undo refuses to put an item back into a temporary folder (`back_into_temp`):
-/// (title, text). The title is the look's own for a move that cannot be taken back
-/// (`undo_failed`); the words are Bevel95's own (PROVISIONAL: the Reference PCs had no such case).
-pub fn undo_from_temp(era: Era) -> (String, String) {
+/// The message when Undo leaves items out of a temporary folder where they are (`back_into_temp`):
+/// (title, text). `left`: the part of the step that stays (a Move's items, or a Delete's items in
+/// the Recycle Bin); `others_back`: the step's other items were taken back. The title is the look's
+/// own for a move that cannot be taken back (`undo_failed`); the words are Bevel95's own
+/// (PROVISIONAL: the Reference PCs had no such case), one item or several, and for a Delete they
+/// point to the Recycle Bin, where the items are.
+pub fn undo_from_temp(era: Era, left: &Step, others_back: bool) -> (String, String) {
     let title = if era == Era::Win2000 { "Error Moving File or Folder" } else { "Error Moving File" };
-    (title.into(), UNDO_FROM_TEMP.into())
+    let (n, delete) = match left {
+        Step::Move(moved) => (moved.len(), false),
+        Step::Delete(was, ..) => (was.len(), true),
+        Step::Rename(_) => (1, false),
+        Step::Copy(made) => (made.len(), false),
+    };
+    let came = if n == 1 { "This item came".to_string() } else { format!("These {n} items came") };
+    let rest = match (delete, n == 1) {
+        (false, true) => "so it cannot be moved back. Delete it here if you do not want it.",
+        (false, false) => "so they cannot be moved back. Delete them here if you do not want them.",
+        (true, true) => "so it is not put back there. It is in the Recycle Bin: restore it from there if you need it.",
+        (true, false) => "so they are not put back there. They are in the Recycle Bin: restore them from there if you need them.",
+    };
+    let before = if others_back { "The other items were moved back. " } else { "" };
+    (title.into(), format!("{before}{came} from a temporary folder that the other program has removed or will remove, {rest}"))
 }
-
-/// `undo_from_temp`'s words (PROVISIONAL).
-pub const UNDO_FROM_TEMP: &str = "This item came from a temporary folder that the other program has removed or will remove, so it cannot be moved back. Delete it here if you do not want it.";
 
 /// The message when Undo Copy leaves copies that were changed after they were made: (title,
 /// text), in the pattern of `undo_failed` (Bevel95's own words, PROVISIONAL: the Reference PCs
@@ -997,12 +1036,35 @@ mod tests {
         assert_eq!(folder_drop(Era::Win98, none, &exe, "C:\\Bevel95 test", mc), Some(Copy));
         assert_eq!(folder_drop(Era::Win95, none, &exe, "D:\\Bevel95 test", mc), Some(Copy));
         assert_eq!(folder_drop(Era::Win2000, none, &exe, "C:\\Bevel95 test", mc), Some(Move));
-        assert_eq!(folder_drop(Era::Win98, none, &exe, "C:\\Temp\\7zE0123ABCD", mc), Some(Copy), "a copy beside it");
+        assert_eq!(folder_drop(Era::Win98, none, &exe, "C:\\Temp\\7zE0123ABCD", mc), None, "a fallback never copies beside it");
         assert_eq!(folder_drop(Era::Win98, none, &exe, "C:\\Temp\\7zE0123ABCD", offer(1)), None, "a move to where it is");
         let folder = vec!["C:\\Bevel95 test\\A".to_string()];
         assert_eq!(folder_drop(Era::Win98, none, &folder, "C:\\Bevel95 test\\A", mc), None);
         assert_eq!(folder_drop(Era::Win98, none, &folder, "C:\\Bevel95 test\\A\\B", mc), None);
         assert_eq!(folder_drop(Era::Win98, none, &[], "C:\\Bevel95 test", mc), None);
+    }
+
+    /// The review of 82544f6, finding 1: a copy-only source dropped on the folder its files already
+    /// lie in made a "- Copy" duplicate through the fallback; now nothing, in every look, as before.
+    /// Ctrl's own copy still makes one; another folder still gets the fallback's copy.
+    #[test]
+    fn a_fallback_never_copies_into_the_folder_the_files_lie_in() {
+        use Effect::{Copy, Move};
+        let copy_only = Offered { copy: true, ..Offered::default() };
+        let file = vec!["C:\\Bevel95 test\\a.txt".to_string()];
+        let exe = vec!["C:\\Bevel95 test\\tool.exe".to_string()];
+        let ctrl = Keys { ctrl: true, shift: false };
+        let shift = Keys { ctrl: false, shift: true };
+        for era in Era::ALL {
+            for sources in [&file, &exe] {
+                assert_eq!(folder_drop(era, Keys::default(), sources, "C:\\Bevel95 test", copy_only), None, "{era:?} {sources:?}: its own folder");
+                assert_eq!(folder_drop(era, shift, sources, "C:\\Bevel95 test", copy_only), None, "{era:?}: Shift's move falls back to nothing there");
+                assert_eq!(folder_drop(era, ctrl, sources, "C:\\Bevel95 test", copy_only), Some(Copy), "{era:?}: Ctrl's copy, as Windows");
+                assert_eq!(folder_drop(era, Keys::default(), sources, "C:\\Elsewhere", copy_only), Some(Copy), "{era:?}: another folder");
+            }
+            assert_eq!(folder_drop(era, Keys::default(), &file, "C:\\Bevel95 test", Offered::ALL), None, "{era:?}: all offered, as always");
+            assert_eq!(folder_drop(era, Keys::default(), &file, "D:\\Elsewhere", Offered { moves: true, ..Offered::default() }), Some(Move));
+        }
     }
 
     /// The review of 2026-12-09, findings 2 and 7: Undo never puts an item back into a temporary
@@ -1017,8 +1079,30 @@ mod tests {
         assert!(back_into_temp(&Step::Delete(vec!["C:\\Temp\\a.txt".into()], 0, 0), temp));
         assert!(!back_into_temp(&Step::Delete(vec!["C:\\Other\\a.txt".into()], 0, 0), temp));
         assert!(!back_into_temp(&Step::Rename(mv("C:\\Temp\\b.txt")), temp));
-        assert_eq!(undo_from_temp(Era::Win2000).0, "Error Moving File or Folder");
-        assert_eq!(undo_from_temp(Era::Win98), ("Error Moving File".to_string(), UNDO_FROM_TEMP.to_string()));
+        // Split: a mixed Move into its two parts; a Delete from a temporary folder whole; others whole.
+        let mixed = Step::Move(vec![mv("C:\\Other\\a.txt"), mv("C:\\Temp\\b.txt"), mv("C:\\Other\\c.txt")]);
+        assert_eq!(
+            split_by_temp(&mixed, temp),
+            (Some(Step::Move(vec![mv("C:\\Other\\a.txt"), mv("C:\\Other\\c.txt")])), Some(Step::Move(vec![mv("C:\\Temp\\b.txt")])))
+        );
+        assert_eq!(split_by_temp(&Step::Move(vec![mv("C:\\Other\\a.txt")]), temp), (Some(Step::Move(vec![mv("C:\\Other\\a.txt")])), None));
+        let del = Step::Delete(vec!["C:\\Other\\a.txt".into(), "C:\\Temp\\b.txt".into()], 0, 0);
+        assert_eq!(split_by_temp(&del, temp), (None, Some(del.clone())));
+        let ren = Step::Rename(mv("C:\\Temp\\b.txt"));
+        assert_eq!(split_by_temp(&ren, temp), (Some(ren.clone()), None));
+        let one = Step::Move(vec![mv("C:\\Temp\\a.txt")]);
+        let two = Step::Move(vec![mv("C:\\Temp\\a.txt"), mv("C:\\Temp\\b.txt")]);
+        assert_eq!(undo_from_temp(Era::Win2000, &one, false).0, "Error Moving File or Folder");
+        assert_eq!(
+            undo_from_temp(Era::Win98, &one, false),
+            ("Error Moving File".to_string(), "This item came from a temporary folder that the other program has removed or will remove, so it cannot be moved back. Delete it here if you do not want it.".to_string())
+        );
+        let (_, several) = undo_from_temp(Era::Win98, &two, true);
+        assert!(several.starts_with("The other items were moved back. These 2 items came") && several.ends_with("Delete them here if you do not want them."));
+        let (_, bin) = undo_from_temp(Era::Win95, &Step::Delete(vec!["C:\\Temp\\a.txt".into(), "C:\\Temp\\b.txt".into()], 0, 0), false);
+        assert!(bin.contains("They are in the Recycle Bin: restore them from there") && !bin.contains("moved back") && !bin.contains("Delete"));
+        let (_, bin1) = undo_from_temp(Era::Win95, &Step::Delete(vec!["C:\\Temp\\a.txt".into()], 0, 0), false);
+        assert!(bin1.contains("It is in the Recycle Bin: restore it from there"));
     }
 
     #[test]

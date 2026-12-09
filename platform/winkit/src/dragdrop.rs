@@ -513,6 +513,30 @@ enum Bound {
     TooMany = 4,
     /// A name longer than `LONGEST_NAME` characters.
     TooLong = 5,
+    /// A name that is not a whole path (`whole_path`).
+    NotWhole = 6,
+}
+
+/// Whether `name` is a whole path, the only kind a drop or Paste takes (the review of 82544f6,
+/// finding 3): a drive letter, ":\" and something after it, or a network path
+/// "\\server\share\..." with a server and a share; never a relative name, "C:" alone or "C:x",
+/// and never one with a null inside.
+fn whole_path(name: &str) -> bool {
+    if name.contains('\0') {
+        return false;
+    }
+    let b = name.as_bytes();
+    if b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\' {
+        return true;
+    }
+    match name.strip_prefix("\\\\") {
+        Some(rest) => {
+            let mut parts = rest.splitn(3, '\\');
+            let (server, share) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+            !server.is_empty() && !share.is_empty()
+        }
+        None => false,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -569,6 +593,11 @@ fn parse_drop_list(block: &[u8], ansi: impl Fn(&[u8]) -> String) -> Result<Vec<S
             } else {
                 ansi(&list[from..i])
             };
+            if !whole_path(&name) {
+                broken.case = Bound::NotWhole;
+                broken.names = out.len();
+                return Err(broken);
+            }
             out.push(name);
             from = i + 1;
         } else if i - from >= LONGEST_NAME {
@@ -1977,7 +2006,7 @@ mod tests {
         let many = |n: usize| {
             let mut b = header(20, false);
             for _ in 0..n {
-                b.extend(b"a\0");
+                b.extend(b"C:\\a\0");
             }
             b.push(0);
             b
@@ -1987,13 +2016,25 @@ mod tests {
         assert_eq!((too_many.case, too_many.names), (Bound::TooMany, MOST_FILES));
         // The cap on one name's length.
         let mut b = header(20, false);
-        b.extend(vec![b'a'; LONGEST_NAME]);
+        b.extend(b"C:\\");
+        b.extend(vec![b'a'; LONGEST_NAME - 3]);
         b.extend([0, 0]);
         assert_eq!(parse_drop_list(&b, ansi).map(|v| v[0].len()), Ok(LONGEST_NAME));
         let mut b = header(20, false);
-        b.extend(vec![b'a'; LONGEST_NAME + 1]);
+        b.extend(b"C:\\");
+        b.extend(vec![b'a'; LONGEST_NAME - 2]);
         b.extend([0, 0]);
         assert_eq!(case(parse_drop_list(&b, ansi)), Some(Bound::TooLong));
+        // Only whole paths (the review of 82544f6, finding 3): one name that is not makes the whole
+        // list empty; drive paths and network paths pass, as Paste's ordinary files do.
+        let block_of = |names: &[&str]| drop_block(&names.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let ok = ["C:\\Users\\x\\a.txt", "d:\\b", "\\\\server\\share\\c.txt", "\\\\server\\share"];
+        assert_eq!(parse_drop_list(&block_of(&ok), ansi).map(|v| v.len()), Ok(4));
+        for bad in ["relative name.txt", "C:", "C:a.txt", "C:\\", "\\\\server", "\\\\server\\", "\\\\\\share\\x", "\\x\\y", "..\\x", "C:/x"] {
+            let broken = parse_drop_list(&block_of(&["C:\\fine.txt", bad]), ansi).unwrap_err();
+            assert_eq!((broken.case, broken.names), (Bound::NotWhole, 1), "{bad:?}");
+        }
+        assert!(!whole_path("C:\\a\0b") && whole_path("C:\\a b\\c"));
         // Through a real memory block, as a drop gives it: the same names; a broken one none.
         // SAFETY: blocks made and freed here.
         unsafe {

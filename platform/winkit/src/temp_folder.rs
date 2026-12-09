@@ -10,25 +10,77 @@ use std::path::{Path, PathBuf};
 /// The temporary folders a zip or archive program unpacks into: the user's (Windows' `GetTempPath`,
 /// TEMP, TMP, `%LOCALAPPDATA%\Temp`) and Windows' own.
 pub fn temp_folders() -> Vec<PathBuf> {
-    let profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
-    narrow_only(candidate_temp_folders(), profile.as_deref())
+    narrow_only(candidate_temp_folders(), &Broad::of_this_pc())
 }
 
-/// Whether the item at the whole path `path` lies in one of the temporary folders (its folder is
-/// one of them or lies inside one). Asked of the disk each time (the folders are named in their
-/// final form where they exist).
+/// The temporary folders, each in its comparable form, read once (the review of 82544f6, finding 4:
+/// Undo asked Windows again for every item of a step).
+pub struct Temps(Vec<String>);
+
+impl Temps {
+    /// The temporary folders as they are now.
+    pub fn now() -> Temps {
+        Temps(temp_folders().iter().map(|t| comparable(t)).collect())
+    }
+
+    /// Whether the item at the whole path `path` lies in one of them (its folder is one of them or
+    /// lies inside one).
+    pub fn holds(&self, path: &str) -> bool {
+        let Some(dir) = Path::new(path).parent() else { return false };
+        let dir = comparable(dir);
+        self.0.iter().any(|t| within(&dir, t))
+    }
+}
+
+/// Whether the item at the whole path `path` lies in one of the temporary folders (`Temps`, read
+/// now: for one question; a step of several items reads `Temps::now` once).
 pub fn holds(path: &str) -> bool {
-    let Some(dir) = Path::new(path).parent() else { return false };
-    let temps = temp_folders();
-    temps.iter().any(|t| inside(dir, t))
+    Temps::now().holds(path)
 }
 
-/// The temporary folders that are not too broad to mean anything (the review of 2026-12-06, S7): a
-/// TEMP or TMP set to a drive's root, to the profile folder or to a folder that holds it would make
-/// every copy below it "temporary", so such a folder is left out.
-pub fn narrow_only(list: Vec<PathBuf>, profile: Option<&Path>) -> Vec<PathBuf> {
+/// The folders no temporary folder may be or hold, whatever TEMP and TMP say (the review of
+/// 2026-12-06, S7, and of 82544f6, finding 4): the profile (and every folder above it), Windows' own
+/// folder (and above it; its `Temp` stays), Program Files (and above it, and anything inside it).
+/// A drive's root is never one either (`is_root`).
+#[derive(Clone, Debug, Default)]
+pub struct Broad {
+    pub profiles: Vec<PathBuf>,
+    pub windows: Vec<PathBuf>,
+    pub program_files: Vec<PathBuf>,
+}
+
+impl Broad {
+    /// This PC's, from the environment, with Windows' usual places on the system drive when the
+    /// environment does not say.
+    pub fn of_this_pc() -> Broad {
+        let var = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
+        let drive = var("SystemDrive").unwrap_or_else(|| PathBuf::from("C:"));
+        let at = |rest: &str| PathBuf::from(format!("{}\\{rest}", drive.display()));
+        let mut profiles: Vec<PathBuf> = var("USERPROFILE").into_iter().collect();
+        if let (Some(d), Some(p)) = (var("HOMEDRIVE"), var("HOMEPATH")) {
+            profiles.push(PathBuf::from(format!("{}{}", d.display(), p.display())));
+        }
+        let mut windows: Vec<PathBuf> = ["SystemRoot", "windir"].iter().filter_map(|n| var(n)).collect();
+        windows.push(at("Windows"));
+        let mut program_files: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"].iter().filter_map(|n| var(n)).collect();
+        program_files.push(at("Program Files"));
+        program_files.push(at("Program Files (x86)"));
+        Broad { profiles, windows, program_files }
+    }
+}
+
+/// The temporary folders that are not too broad to mean anything: never empty, a drive's root, the
+/// profile or a folder above it, Windows' folder or one above it, Program Files, one above it or one
+/// inside it (`Broad`). Such a TEMP or TMP would make every copy below it "temporary".
+pub fn narrow_only(list: Vec<PathBuf>, broad: &Broad) -> Vec<PathBuf> {
     list.into_iter()
-        .filter(|t| !t.as_os_str().is_empty() && !is_root(&comparable(t)) && !profile.is_some_and(|p| inside(p, t)))
+        .filter(|t| {
+            !t.as_os_str().is_empty()
+                && !is_root(&comparable(t))
+                && !broad.profiles.iter().any(|p| inside(p, t))
+                && !broad.windows.iter().any(|w| inside(w, t))
+                && !broad.program_files.iter().any(|f| inside(f, t) || inside(t, f))
+        })
         .collect()
 }
 
@@ -147,7 +199,11 @@ mod tests {
     /// so it does not make every copy below it "temporary"; an ordinary temporary folder stays.
     #[test]
     fn a_broad_temporary_folder_is_left_out() {
-        let profile = Path::new("Q:\\People\\Some One");
+        let broad = Broad {
+            profiles: vec![PathBuf::from("Q:\\People\\Some One")],
+            windows: vec![PathBuf::from("Q:\\Win")],
+            program_files: vec![PathBuf::from("Q:\\Program Files")],
+        };
         let list = vec![
             PathBuf::from("C:\\"),
             PathBuf::from("Q:\\"),
@@ -155,12 +211,24 @@ mod tests {
             PathBuf::from("Q:\\People"),
             PathBuf::from(""),
             PathBuf::from("Q:\\People\\Some One\\AppData\\Local\\Temp"),
-            PathBuf::from("C:\\Windows\\Temp"),
+            PathBuf::from("Q:\\Win"),
+            PathBuf::from("Q:\\Win\\Temp"),
+            PathBuf::from("Q:\\Program Files"),
+            PathBuf::from("Q:\\Program Files\\Some App\\Temp"),
+            PathBuf::from("Q:\\Scratch\\Temp"),
         ];
         assert_eq!(
-            narrow_only(list, Some(profile)),
-            [PathBuf::from("Q:\\People\\Some One\\AppData\\Local\\Temp"), PathBuf::from("C:\\Windows\\Temp")]
+            narrow_only(list, &broad),
+            [PathBuf::from("Q:\\People\\Some One\\AppData\\Local\\Temp"), PathBuf::from("Q:\\Win\\Temp"), PathBuf::from("Q:\\Scratch\\Temp")]
         );
+        // With nothing from the environment: Windows' usual places on the system drive still count.
+        let usual = Broad::of_this_pc();
+        assert!(usual.windows.iter().any(|w| w.to_string_lossy().ends_with("\\Windows")));
+        assert!(usual.program_files.iter().any(|w| w.to_string_lossy().ends_with("\\Program Files")));
+        // `Temps` read once answers as `holds`.
+        let temps = Temps::now();
+        let item = std::env::temp_dir().join("Bevel95 test once.txt").to_string_lossy().into_owned();
+        assert!(temps.holds(&item) && holds(&item));
         assert!(is_root("c:\\") && is_root("unc\\server\\share\\") && is_root("\\\\server\\share\\"));
         assert!(!is_root("c:\\temp\\") && !is_root("unc\\server\\share\\temp\\"));
         // This PC's own temporary folders are all narrow ones.
