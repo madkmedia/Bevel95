@@ -104,6 +104,8 @@ pub fn on_by_default(era: Era) -> bool {
 pub enum BandLook {
     Classic(Era),
     Xp,
+    /// Windows Vista's bar style (2026-12-09): Vista's band, on as Vista shipped.
+    Vista,
 }
 
 impl BandLook {
@@ -112,7 +114,7 @@ impl BandLook {
     pub fn era(self) -> Era {
         match self {
             BandLook::Classic(era) => era,
-            BandLook::Xp => Era::Win2000,
+            BandLook::Xp | BandLook::Vista => Era::Win2000,
         }
     }
 
@@ -123,6 +125,7 @@ impl BandLook {
         match self {
             BandLook::Classic(era) => on_by_default(era),
             BandLook::Xp => false,
+            BandLook::Vista => true,
         }
     }
 
@@ -131,6 +134,7 @@ impl BandLook {
         match self {
             BandLook::Classic(era) => builtins(era),
             BandLook::Xp => xp_builtins(),
+            BandLook::Vista => vista_builtins(),
         }
     }
 
@@ -139,6 +143,7 @@ impl BandLook {
         match self {
             BandLook::Classic(era) => picture(era, builtin),
             BandLook::Xp => Some(crate::xp_icons::icon(xp_picture(builtin), 16)),
+            BandLook::Vista => vista_picture(builtin),
         }
     }
 
@@ -147,6 +152,8 @@ impl BandLook {
         match self {
             BandLook::Classic(era) => builtin.tooltip(era),
             BandLook::Xp => xp_tooltip(builtin),
+            BandLook::Vista if builtin == Builtin::ShowDesktop => "Show desktop",
+            BandLook::Vista => builtin.tooltip(Era::Win2000),
         }
     }
 }
@@ -176,6 +183,25 @@ pub fn xp_picture(builtin: Builtin) -> crate::xp_icons::XpIcon {
 /// Explorer's with its second line; Windows Explorer's is Bevel95's own.
 pub fn xp_tooltip(builtin: Builtin) -> &'static str {
     builtin.tooltip(Era::Win2000)
+}
+
+/// Windows Vista's built-in icons (the Reference PC's band: Show desktop, then Switch between
+/// windows, which Bevel95 has no command for and leaves out), then Bevel95's own Windows Explorer as
+/// in every look.
+pub fn vista_builtins() -> &'static [Builtin] {
+    use Builtin::*;
+    &[ShowDesktop, WindowsExplorer]
+}
+
+/// Vista's picture of `builtin`: Show desktop as the Reference PC's band shows it (`vista`);
+/// Windows Explorer's borrowed from Windows 7 (`style_pictures::seven_window`: Vista's own not cut
+/// yet); none for the others (not on Vista's band).
+pub fn vista_picture(builtin: Builtin) -> Option<Icon> {
+    match builtin {
+        Builtin::ShowDesktop => Some(crate::vista::show_desktop_picture()),
+        Builtin::WindowsExplorer => Some(crate::style_pictures::seven_window(crate::window_icons::ClassicWindow::Folder, 16)),
+        _ => None,
+    }
 }
 
 /// One icon on the band.

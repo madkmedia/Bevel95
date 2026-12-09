@@ -76,6 +76,8 @@ pub struct Config {
     /// the classic looks' size. Written only when the person chooses a size in that style.
     pub scale_xp: Option<Scale>,
     pub scale_7: Option<Scale>,
+    /// The Vista style's size (`scale_vista`, 2026-12-09): its 1x picture enlarged by whole sizes.
+    pub scale_vista: Option<Scale>,
     /// `seven_thick_lines = yes`: Bevel95's own "Thicker lines at larger sizes" under the 7 style
     /// (brief 120, step 4; Bevel95 Settings, General page): from 1.5 the theme pictures' one-pixel
     /// margin lines drawn 2 wide, from 3 three wide. Windows 7 never did this. Off unless switched on;
@@ -102,6 +104,7 @@ pub fn scale_key(style: crate::theme::BarStyle) -> &'static str {
         crate::theme::BarStyle::Classic => "scale",
         crate::theme::BarStyle::Xp => "scale_xp",
         crate::theme::BarStyle::Seven => "scale_7",
+        crate::theme::BarStyle::Vista => "scale_vista",
     }
 }
 
@@ -118,6 +121,7 @@ impl Config {
             crate::theme::BarStyle::Classic => self.scale,
             crate::theme::BarStyle::Xp => self.scale_xp,
             crate::theme::BarStyle::Seven => self.scale_7,
+            crate::theme::BarStyle::Vista => self.scale_vista,
         }
     }
 
@@ -127,6 +131,7 @@ impl Config {
             crate::theme::BarStyle::Classic => self.scale = scale,
             crate::theme::BarStyle::Xp => self.scale_xp = scale,
             crate::theme::BarStyle::Seven => self.scale_7 = scale,
+            crate::theme::BarStyle::Vista => self.scale_vista = scale,
         }
     }
 
@@ -291,6 +296,7 @@ impl Default for Config {
             bar_style: crate::theme::BarStyle::Classic,
             scale_xp: None,
             scale_7: None,
+            scale_vista: None,
             seven_thick_lines: false,
             xp_upscaled: true,
             xp_folders_own: true,
@@ -589,10 +595,11 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
             // A fresh portable copy's request for the first-launch welcome (`welcome::wanted` reads
             // it; OK takes the line away).
             "welcome" => {}
-            "scale" | "scale_xp" | "scale_7" => {
+            "scale" | "scale_xp" | "scale_7" | "scale_vista" => {
                 let style = match key.as_str() {
                     "scale_xp" => crate::theme::BarStyle::Xp,
                     "scale_7" => crate::theme::BarStyle::Seven,
+                    "scale_vista" => crate::theme::BarStyle::Vista,
                     _ => crate::theme::BarStyle::Classic,
                 };
                 match value.as_str() {

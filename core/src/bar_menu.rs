@@ -110,6 +110,10 @@ impl BarCommand {
     /// under XP since the XP desktop (2026-11-29), and so does Quick Launch since XP's own band
     /// (decisions.md, "Quick Launch", XP); under 7 neither shows.
     pub fn shows_nothing_under(self, style: crate::theme::BarStyle) -> Option<&'static str> {
+        // Vista (2026-12-09): no classic desktop either, but its own Quick Launch.
+        if style == crate::theme::BarStyle::Vista {
+            return matches!(self, BarCommand::DesktopOn | BarCommand::DesktopOff).then_some("the classic desktop");
+        }
         if style != crate::theme::BarStyle::Seven {
             return None;
         }
@@ -782,7 +786,9 @@ mod tests {
     fn theme_menu_marks_the_current_look() {
         use crate::theme::BarStyle;
         let labels = |m: &Menu| m.entries.iter().map(|e| e.label.clone()).collect::<Vec<_>>();
-        // Since 0.1.8 all five are always offered (hidden in 0.1.7 behind `later_looks`).
+        // Since 0.1.8 all five are always offered (hidden in 0.1.7 behind `later_looks`); Vista
+        // (2026-12-09) not yet (`theme::VISTA_OFFERED`).
+        const { assert!(!crate::theme::VISTA_OFFERED, "offering Vista changes this menu: update this test and its golden pictures") };
         assert_eq!(labels(&theme_menu(Era::Win2000, BarStyle::Xp)).len(), 5);
         assert_eq!(labels(&theme_menu(Era::Win2000, BarStyle::Seven)).len(), 5);
         let m = theme_menu(Era::Win98, BarStyle::Classic);
@@ -800,6 +806,13 @@ mod tests {
         assert_eq!(xp.entries.iter().map(|e| e.mark.is_some()).collect::<Vec<_>>(), [false, false, false, true, false]);
         let seven = theme_menu(Era::Win2000, BarStyle::Seven);
         assert_eq!(seven.entries.iter().map(|e| e.mark.is_some()).collect::<Vec<_>>(), [false, false, false, false, true]);
+        // Every look has a code a message names it by, the five old places kept, Vista after them.
+        for (code, look) in [(0, (Era::Win95, BarStyle::Classic)), (3, (Era::Win2000, BarStyle::Xp)), (4, (Era::Win2000, BarStyle::Seven)), (5, (Era::Win2000, BarStyle::Vista))] {
+            assert_eq!(crate::theme::look_code(look.0, look.1), code);
+            assert_eq!(crate::theme::look_of_code(code), Some(look));
+        }
+        assert_eq!(crate::theme::look_code(Era::Win95, BarStyle::Vista), 5, "a later style counts over 2000");
+        assert_eq!(crate::theme::look_of_code(6), None);
     }
 
     /// The review of brief 114, finding 5: every route to the classic desktop and to Quick

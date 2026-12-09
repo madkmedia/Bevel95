@@ -434,7 +434,9 @@ pub fn open_start(bar: HWND, by_keyboard: bool) {
     // The room above the Start button, in the look's pixels (the later Windows' menus shorten to
     // it: the review of brief 112, finding 3).
     let room = with_app(|app| app.scale.old_fit(button.y - app.monitor.top)).unwrap_or(bevel_core::xp_start::HEIGHT);
-    if let Some(dpi) = with_app(|app| app.seven_menu_dpi()).flatten() {
+    // (Vista: Windows 7's menu at 100% until Vista's own is built: interim, 2026-12-09)
+    let vista = with_app(|app| app.bar_style == bevel_core::theme::BarStyle::Vista).unwrap_or(false);
+    if let Some(dpi) = with_app(|app| app.seven_menu_dpi()).flatten().or(vista.then_some(bevel_core::seven::Dpi::P100)) {
         // Windows 7's menu is laid out and drawn at the scale, in the screen's own pixels (brief
         // 119): its room is the screen's rows above the button.
         // Above 2 (2026-12-08) in the measured size's rows: the menu is enlarged by the factor.
@@ -539,7 +541,8 @@ fn start_menu_shown(era: Era, opts: bevel_core::config::StartOptions, small: boo
 /// Under 7 above 2 (2026-12-08) Windows 7's menus are laid out at the measured size and enlarged by
 /// its factor (`App::seven_factor`; 1 up to 2).
 fn popup_scale(app: &crate::bar::App, style: MenuStyle) -> Scale {
-    if is_seven(style) { app.seven_factor() } else { app.scale }
+    // (Vista's, 2026-12-09: their 100% picture enlarged whole, as its bar)
+    if is_seven(style) && !app.vista() { app.seven_factor() } else { app.scale }
 }
 
 fn is_seven(style: MenuStyle) -> bool {
@@ -550,16 +553,19 @@ fn is_seven(style: MenuStyle) -> bool {
 /// Windows 7's menus above 2, whose pictures are drawn at the measured size and enlarged with the
 /// menu (2026-12-08), so 1.
 fn finals_scale(app: &crate::bar::App, style: MenuStyle) -> Scale {
-    if is_seven(style) { Scale::ONE } else { popup_scale(app, style) }
+    if is_seven(style) && !app.vista() { Scale::ONE } else { popup_scale(app, style) }
 }
 
 /// Under the 7 style (brief 120): Windows' own popup menus in Windows 7's look, and a stack's list
 /// of windows as Windows 7 Basic's dark list, both at the scale in the screen's own pixels. Every
 /// other menu, and every menu under the other styles, keeps its style.
 fn seven_look(kind: &Kind, style: MenuStyle, menu: &mut Menu) -> MenuStyle {
-    let Some(dpi) = with_app(|app| app.seven_menu_dpi()).flatten() else {
+    // Under the Vista style (2026-12-09) the same menus at 100% in Vista's pictures.
+    let vista = with_app(|app| app.vista()).unwrap_or(false);
+    let Some(dpi) = with_app(|app| app.seven_menu_dpi()).flatten().or(vista.then_some(bevel_core::seven::Dpi::P100)) else {
         return style;
     };
+    menu.vista = vista;
     let seven = match (kind, style) {
         (Kind::Windows(_), _) => MenuStyle::SevenList,
         (_, MenuStyle::Popup) => MenuStyle::SevenPopup,
@@ -1632,7 +1638,9 @@ fn choose(level: usize, index: usize) {
         Action::Theme(index) => {
             close(true);
             // SAFETY: posting to our own bar window.
-            unsafe { PostMessageW(bar, WM_BAR_THEME.id(), index, 0) };
+            // (the look by its code, `theme::look_code`: the menu's places change when Vista is offered)
+            let code = bar_menu::theme_at(index).map_or(0, |(era, style)| bevel_core::theme::look_code(era, style));
+            unsafe { PostMessageW(bar, WM_BAR_THEME.id(), code, 0) };
         }
         Action::Colors(index) => {
             close(true);

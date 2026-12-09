@@ -592,13 +592,19 @@ impl App {
         self.bar_style.is_later()
     }
 
+    /// Whether the bar is drawn in Windows Vista's style (2026-12-09).
+    pub fn vista(&self) -> bool {
+        self.bar_style == theme::BarStyle::Vista
+    }
+
     /// What the bar style does with the person's choices of notification icons (GitHub issue 13).
     pub fn tray_rule(&self) -> Option<bevel_core::tray_choice::Rule> {
         use bevel_core::tray_choice::Rule;
         match self.bar_style {
             theme::BarStyle::Classic => Some(Rule::Classic),
             theme::BarStyle::Seven => Some(Rule::Seven),
-            theme::BarStyle::Xp => Some(Rule::Xp { hide_inactive: self.options.hide_inactive }),
+            // Vista hid inactive icons behind its arrow as XP did (2026-12-09).
+            theme::BarStyle::Xp | theme::BarStyle::Vista => Some(Rule::Xp { hide_inactive: self.options.hide_inactive }),
         }
     }
 
@@ -666,7 +672,11 @@ impl App {
     /// Whose Quick Launch band the bar shows: XP's own under the XP style, else the look's.
     pub fn band_look(&self) -> bevel_core::quick_launch::BandLook {
         use bevel_core::quick_launch::BandLook;
-        if self.bar_style == theme::BarStyle::Xp { BandLook::Xp } else { BandLook::Classic(self.era) }
+        match self.bar_style {
+            theme::BarStyle::Xp => BandLook::Xp,
+            theme::BarStyle::Vista => BandLook::Vista,
+            _ => BandLook::Classic(self.era),
+        }
     }
 
     /// Whether Quick Launch shows now (settings.txt, else the look's default: XP's off, as XP
@@ -734,7 +744,8 @@ impl App {
         use bevel_core::style_pictures;
         match self.bar_style {
             theme::BarStyle::Xp => style_pictures::xp_window(kind, n),
-            theme::BarStyle::Seven => style_pictures::seven_window(kind, n),
+            // Vista (2026-12-09): 7's pictures, borrowed (Vista's own not cut yet).
+            theme::BarStyle::Seven | theme::BarStyle::Vista => style_pictures::seven_window(kind, n),
             theme::BarStyle::Classic => window_icons::icon(self.era, kind),
         }
     }
@@ -744,7 +755,7 @@ impl App {
     /// Control Panel picture is not among Bevel95's, and today's is 7's design (PROVISIONAL).
     fn classic_of(&self, id: u64) -> Option<window_icons::ClassicWindow> {
         let kind = self.windows.iter().find(|w| w.id == id).and_then(|w| w.classic)?;
-        let own_picture = self.bar_style == theme::BarStyle::Seven && kind == window_icons::ClassicWindow::ControlPanel;
+        let own_picture = self.bar_style.is_seven_like() && kind == window_icons::ClassicWindow::ControlPanel;
         (!own_picture).then_some(kind)
     }
 
@@ -951,7 +962,7 @@ pub fn run() -> u32 {
     crate::seven_store::set_xp(style == theme::BarStyle::Xp);
     crate::seven_store::set_later(style.is_later());
     // 7's wireless picture shows the signal's bars (read off this thread, seldom).
-    crate::status::want_signal(style == theme::BarStyle::Seven);
+    crate::status::want_signal(style.is_seven_like());
     // Windows XP's bar style goes with the 2000 look for everything else (brief 112).
     if settings.bar_style.is_later() {
         settings.era = Era::Win2000;
@@ -1526,7 +1537,7 @@ fn show_ours(bar: HWND) {
 /// Whether the classic desktop shows (switched on, and the bar is Bevel95's): `sync_desktop`'s
 /// test.
 pub fn classic_desktop_shows() -> bool {
-    with_app(|app| app.ours && app.desktop && app.bar_style != theme::BarStyle::Seven).unwrap_or(false)
+    with_app(|app| app.ours && app.desktop && !app.bar_style.is_seven_like()).unwrap_or(false)
 }
 
 /// Bevel95's own desktop shows while it is switched on and our bar is showing, in the color of
@@ -1535,7 +1546,7 @@ pub fn classic_desktop_shows() -> bool {
 /// whose setting says yes sees it at once); never under 7's (brief 114: "no apps etc").
 pub fn sync_desktop() {
     let Some(look) = with_app(|app| {
-        (app.ours && app.desktop && app.bar_style != theme::BarStyle::Seven).then(|| desktop::Look {
+        (app.ours && app.desktop && !app.bar_style.is_seven_like()).then(|| desktop::Look {
             era: app.era,
             theme: app.theme,
             font: app.regular.clone(),
@@ -1642,7 +1653,7 @@ fn toggle_desktop() {
         return;
     }
     // Under 7 it shows nothing; under XP it is XP's desktop (2026-11-29).
-    if with_app(|app| app.bar_style) == Some(theme::BarStyle::Seven) && xp_refuses("the classic desktop") {
+    if with_app(|app| app.bar_style).is_some_and(|s| s.is_seven_like()) && xp_refuses("the classic desktop") {
         return;
     }
     popup::close(false);
@@ -3723,7 +3734,8 @@ fn paint_bar(bar: HWND) {
             use bevel_core::style_pictures as sp;
             match app.bar_style {
                 theme::BarStyle::Xp => (sp::xp_network(&app.network), bevel_core::status::power_icon(app.era, &app.power), sp::xp_speaker(app.volume_muted)),
-                theme::BarStyle::Seven => (
+                // Vista (2026-12-09): 7's pictures at 16, borrowed (Vista's own not cut yet).
+                theme::BarStyle::Seven | theme::BarStyle::Vista => (
                     sp::seven_network(&app.network, seven_px),
                     sp::seven_power(&app.power, seven_px),
                     sp::seven_speaker(app.volume_level, app.volume_muted, seven_px),
@@ -3788,7 +3800,8 @@ fn paint_bar(bar: HWND) {
         // opens the area out to show them all, and it closes again `XP_OPEN_FOR_MS` after the
         // pointer was last over it, or at a second click.
         let seven = app.bar_style == theme::BarStyle::Seven;
-        let xp_style = app.bar_style == theme::BarStyle::Xp;
+        // (Vista hides behind its arrow as XP does, 2026-12-09)
+        let xp_style = matches!(app.bar_style, theme::BarStyle::Xp | theme::BarStyle::Vista);
         let rule = app.tray_rule();
         let now = Instant::now();
         let inactive_after = Duration::from_millis(bevel_core::tray_choice::XP_INACTIVE_AFTER_MS);
@@ -3825,6 +3838,20 @@ fn paint_bar(bar: HWND) {
             wake = Some(wake.map_or(open_until, |w| w.min(open_until)));
         }
         app.xp_tray_wake = if xp_style { wake } else { None };
+        // Under the Vista style (2026-12-09) the system's icons stand last, apart from the programs'
+        // (the Reference PC: the network, then the speaker; the battery after them, PROVISIONAL).
+        let mut system_icons = 0;
+        if app.bar_style == theme::BarStyle::Vista {
+            let rank = |i: usize| match all_keys[i] {
+                k if k == NETWORK_KEY => Some(0),
+                k if k == POWER_KEY => Some(2),
+                _ => i.checked_sub(own.len()).filter(|&k| icons[k].is_volume()).map(|_| 1),
+            };
+            let (mut system, programs): (Vec<usize>, Vec<usize>) = on_bar.iter().partition(|&&i| rank(i).is_some());
+            system.sort_by_key(|&i| rank(i));
+            system_icons = system.len();
+            on_bar = programs.into_iter().chain(system).collect();
+        }
         let xp_arrow = (xp_style && !hidden.is_empty()).then_some(xp_open);
         let hidden = if seven || (xp_style && !xp_open) { hidden } else { Vec::new() };
         app.tray_hidden = hidden.iter().map(|&i| all_keys[i]).collect();
@@ -3838,6 +3865,7 @@ fn paint_bar(bar: HWND) {
             tray_all_shown: hidden.is_empty(),
             tray_box_open: seven && crate::tray_box::is_open(),
             xp_arrow,
+            system_icons,
             // Show Clock off: no clock (and without icons, no well either).
             clock: if app.options.show_clock { app.clock.clone() } else { String::new() },
             clock_widest: app.clock_widest.clone(),
@@ -3899,6 +3927,10 @@ fn paint_bar(bar: HWND) {
             state.seven_dpi = app.seven_native().unwrap_or_default();
             state.seven_thick = app.seven_thick_lines;
         }
+        // Vista's grouped button shows its count and its arrow (2026-12-09).
+        if app.bar_style == theme::BarStyle::Vista {
+            state.task_windows = app.groups.iter().map(|g| g.windows.len()).collect();
+        }
         if let Some((_, frames, _)) = app.motion_on.as_mut() {
             *frames += 1;
             let layout = paint::bar_layout(app.theme, &app.fonts(), width_1x, &state);
@@ -3921,7 +3953,7 @@ fn paint_bar(bar: HWND) {
         let finals = final_pictures(app, &mut state, width_1x);
         let bar_scale = app.bar_scale();
         // XP above size 1 upscaled (brief 121): the parts with masters drawn again at the size.
-        let upscaled = app.xp() && app.xp_upscaled && bar_scale.quarters() > 4;
+        let upscaled = app.bar_style == theme::BarStyle::Xp && app.xp_upscaled && bar_scale.quarters() > 4;
         let (layout, ops) = if upscaled {
             bevel_core::xp4::record(|| paint::paint_bar(&mut fb, app.theme, &app.fonts(), &state))
         } else {
@@ -4043,7 +4075,7 @@ pub fn repaint() {
 /// and only for an icon hidden at the last paint (it becomes active again and may come back, or
 /// take the round arrow away). Under the other styles, and for an icon on the bar, nothing.
 pub fn tooltip_shows_again(key: tray::Key) -> bool {
-    with_app(|app| app.bar_style == theme::BarStyle::Xp && app.tray_hidden_by_rule.contains(&key)).unwrap_or(false)
+    with_app(|app| matches!(app.bar_style, theme::BarStyle::Xp | theme::BarStyle::Vista) && app.tray_hidden_by_rule.contains(&key)).unwrap_or(false)
 }
 
 /// The icons hidden in the box now (brief 125).
@@ -4445,7 +4477,7 @@ fn set_era(bar: HWND, era: Era, style: theme::BarStyle) {
     // Back to a classic look: the picture store forgets everything and sleeps (brief 115).
     crate::seven_store::set_xp(style == theme::BarStyle::Xp);
     crate::seven_store::set_later(style.is_later());
-    crate::status::want_signal(style == theme::BarStyle::Seven);
+    crate::status::want_signal(style.is_seven_like());
     start_menu::set_xp_style(style == theme::BarStyle::Xp);
     start_menu::set_own_programs(!style.is_later());
     // Into XP or 7: the Start menu's large pictures asked for before it opens (brief 125).
@@ -4820,7 +4852,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                 app.volume_muted = muted;
                 app.volume_level = level;
                 // The level only shows under the 7 style (its speaker's waves).
-                was.0 != muted || (app.bar_style == theme::BarStyle::Seven && was.1 != level)
+                was.0 != muted || (app.bar_style.is_seven_like() && was.1 != level)
             });
             if changed.unwrap_or(false) {
                 // SAFETY: our own window.
@@ -4916,7 +4948,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             if on_tray_arrow(x, y) {
                 hide_tip(bar);
                 // XP's round arrow opens the area out, or closes it again (GitHub issue 13).
-                if with_app(|app| app.bar_style == theme::BarStyle::Xp).unwrap_or(false) {
+                if with_app(|app| matches!(app.bar_style, theme::BarStyle::Xp | theme::BarStyle::Vista)).unwrap_or(false) {
                     with_app(|app| {
                         app.xp_tray_open = !app.xp_tray_open;
                         app.xp_tray_seen = Instant::now();
@@ -5321,8 +5353,8 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             return 0;
         }
         m if m == WM_BAR_THEME.id() => {
-            // The Theme menu's entry (`theme::LOOKS`: 3 is Windows XP).
-            if let Some(&(era, style)) = theme::LOOKS.get(wparam) {
+            // A look by its code (`theme::look_code`: 3 is Windows XP, 5 Windows Vista).
+            if let Some((era, style)) = theme::look_of_code(wparam) {
                 // A look chosen: the mark of a failed style goes (`failsafe`); while the welcome
                 // holds the settings, only at its OK (a trial closed with X keeps it: W5).
                 if !crate::welcome_window::held() {

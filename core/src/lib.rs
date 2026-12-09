@@ -107,6 +107,7 @@ pub mod luna_masters;
 pub mod luna_scroll;
 pub mod window_menu;
 pub mod jpeg;
+pub mod vista;
 pub mod xp;
 pub mod xp_desktop;
 pub mod xp_icons;

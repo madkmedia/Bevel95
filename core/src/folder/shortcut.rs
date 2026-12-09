@@ -19,7 +19,7 @@ pub fn own_folder_windows(style: BarStyle, xp_own: bool) -> bool {
     match style {
         BarStyle::Classic => true,
         BarStyle::Xp => xp_own,
-        BarStyle::Seven => false,
+        BarStyle::Seven | BarStyle::Vista => false,
     }
 }
 

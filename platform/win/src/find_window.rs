@@ -300,7 +300,7 @@ fn run_command(action: Action) {
             return;
         }
         Action::Bar(command) => (WM_BAR_COMMAND.id(), command.code(), 0),
-        Action::Look(era, style) => (WM_BAR_THEME.id(), bevel_core::theme::LOOKS.iter().position(|&l| l == (era, style)).unwrap_or(0), 0),
+        Action::Look(era, style) => (WM_BAR_THEME.id(), bevel_core::theme::look_code(era, style), 0),
         Action::Size(scale) => {
             let (wparam, lparam) = crate::bar::size_message(scale);
             (WM_BAR_SIZE.id(), wparam, lparam)

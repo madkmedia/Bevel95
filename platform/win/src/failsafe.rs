@@ -27,6 +27,7 @@ pub fn style_now(style: BarStyle) {
         BarStyle::Classic => 0,
         BarStyle::Xp => 1,
         BarStyle::Seven => 2,
+        BarStyle::Vista => 3,
     };
     STYLE_NOW.store(n, Ordering::SeqCst);
 }
@@ -36,6 +37,7 @@ pub fn bar_failed() {
     let word = match STYLE_NOW.load(Ordering::SeqCst) {
         1 => BarStyle::Xp.setting(),
         2 => BarStyle::Seven.setting(),
+        3 => BarStyle::Vista.setting(),
         _ => return,
     };
     let _ = bevel_winkit::state_file::write_whole(&path(), format!("{word}\n").as_bytes());

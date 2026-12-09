@@ -114,6 +114,9 @@ pub enum BarStyle {
     Classic,
     Xp,
     Seven,
+    /// Windows Vista Basic's taskbar and Start menu (2026-12-09; `vista`, `vista_start`): Bevel95's
+    /// other windows as under the 7 style (the 2000 look), no classic desktop.
+    Vista,
 }
 
 impl BarStyle {
@@ -123,6 +126,7 @@ impl BarStyle {
             BarStyle::Classic => "classic",
             BarStyle::Xp => "xp",
             BarStyle::Seven => "7",
+            BarStyle::Vista => "vista",
         }
     }
 
@@ -131,8 +135,16 @@ impl BarStyle {
             "classic" => Some(BarStyle::Classic),
             "xp" => Some(BarStyle::Xp),
             "7" => Some(BarStyle::Seven),
+            "vista" => Some(BarStyle::Vista),
             _ => None,
         }
+    }
+
+    /// Whether everything around the bar is as under the 7 style (2026-12-09): the 7 style and the
+    /// Vista style share it (no classic desktop, Windows' own Explorer, Bevel95's own programs not
+    /// listed, the 2000 look for Bevel95's windows).
+    pub const fn is_seven_like(self) -> bool {
+        matches!(self, BarStyle::Seven | BarStyle::Vista)
     }
 
     /// Whether it is a later Windows' bar over the 2000 look (XP's or 7's): everything that is not
@@ -145,19 +157,59 @@ impl BarStyle {
 
 /// The looks as a person picks them (the Theme menus, Bevel95 Settings): the three classic looks,
 /// then Windows XP and Windows 7, the 2000 look with their taskbar and Start menu (briefs 112, 114).
-pub const LOOKS: [(Era, BarStyle); 5] = [
+/// Whether Windows Vista (2026-12-09) is offered in the Theme menus, Bevel95 Settings' Look group
+/// and the welcome, between XP and 7. Offering it changes the golden pictures of those windows and
+/// menus (their look lists only), which wait for the person's word; until then the Vista style is
+/// chosen through Quick Search ("Windows Vista look") or `bar_style = vista` in settings.txt.
+pub const VISTA_OFFERED: bool = false;
+
+const FIVE_LOOKS: [(Era, BarStyle); 5] = [
     (Era::Win95, BarStyle::Classic),
     (Era::Win98, BarStyle::Classic),
     (Era::Win2000, BarStyle::Classic),
     (Era::Win2000, BarStyle::Xp),
     (Era::Win2000, BarStyle::Seven),
 ];
+/// Every look in the order a person meets them, Vista between XP and 7 as they came (Quick Search
+/// lists them so; the Theme menus too once Vista is offered).
+pub const EVERY_LOOK: [(Era, BarStyle); 6] = [
+    (Era::Win95, BarStyle::Classic),
+    (Era::Win98, BarStyle::Classic),
+    (Era::Win2000, BarStyle::Classic),
+    (Era::Win2000, BarStyle::Xp),
+    (Era::Win2000, BarStyle::Vista),
+    (Era::Win2000, BarStyle::Seven),
+];
+pub const LOOKS: &[(Era, BarStyle)] = if VISTA_OFFERED { &EVERY_LOOK } else { &FIVE_LOOKS };
+
+/// The number a message between Bevel95's windows names a look by (`WM_BAR_THEME`): the five
+/// looks' old places, Vista after them, whatever the menus show.
+const LOOK_CODES: [(Era, BarStyle); 6] = [
+    (Era::Win95, BarStyle::Classic),
+    (Era::Win98, BarStyle::Classic),
+    (Era::Win2000, BarStyle::Classic),
+    (Era::Win2000, BarStyle::Xp),
+    (Era::Win2000, BarStyle::Seven),
+    (Era::Win2000, BarStyle::Vista),
+];
+
+/// The code of a look (`LOOK_CODES`); a later style counts over 2000 whatever `era` says.
+pub fn look_code(era: Era, style: BarStyle) -> usize {
+    let era = if style.is_later() { Era::Win2000 } else { era };
+    LOOK_CODES.iter().position(|&l| l == (era, style)).unwrap_or(0)
+}
+
+/// The look a code names.
+pub fn look_of_code(code: usize) -> Option<(Era, BarStyle)> {
+    LOOK_CODES.get(code).copied()
+}
 
 /// The name of a look as a person picks it.
 pub const fn look_title(era: Era, style: BarStyle) -> &'static str {
     match style {
         BarStyle::Xp => "Windows XP",
         BarStyle::Seven => "Windows 7",
+        BarStyle::Vista => "Windows Vista",
         BarStyle::Classic => era.title(),
     }
 }
@@ -199,6 +251,7 @@ pub fn bar_theme(era: Era, depth: Depth, style: BarStyle) -> &'static Theme {
         BarStyle::Classic => theme_in(era, depth),
         BarStyle::Xp => &WINXP,
         BarStyle::Seven => &WIN7,
+        BarStyle::Vista => &WINVISTA,
     }
 }
 
@@ -853,6 +906,21 @@ pub const WIN7: Theme = Theme {
     start: StartMetrics { margin_left: 0, ..WIN2000.start },
     task: TaskMetrics { gap_after_start: 3, width: 60, min_width: 60, spacing: 2, ..WIN2000.task },
     tray: TrayMetrics { margin_x: 0, icon_step: 24, ..WIN2000.tray },
+    ..WIN2000
+};
+
+/// Windows Vista Basic's taskbar (2026-12-09; `vista`): the 2000 look for everything else, as under
+/// the 7 style; the bar 30 high, task buttons over its whole height 151 wide at most (149 seen and
+/// the picture's two see-through columns) from x 160, notification icons every 18 (the Reference
+/// PC's captures, `private/reference/refs/vm/vista`). Always True Color.
+pub const WINVISTA: Theme = Theme {
+    slug: "winvista",
+    bar_style: BarStyle::Vista,
+    bar: BarMetrics { height: 30, edge: 0, pad_y: 0 },
+    colors: Colors { clock_text: rgb(0xFFFFFF), ..WIN2000.colors },
+    start: StartMetrics { margin_left: 0, ..WIN2000.start },
+    task: TaskMetrics { gap_after_start: 0, width: 151, min_width: 41, scroll_w: 17, spacing: 0, ..WIN2000.task },
+    tray: TrayMetrics { margin_x: 0, icon_step: 18, ..WIN2000.tray },
     ..WIN2000
 };
 
