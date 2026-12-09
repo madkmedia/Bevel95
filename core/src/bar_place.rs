@@ -455,9 +455,33 @@ impl Watch {
     }
 }
 
+/// A maximized window left at an older work area: its visible frame (DWM's, without the invisible
+/// borders) fits the work area on three sides but not at the bottom. Windows fits maximized
+/// windows again when its own taskbar moves, not when Bevel95's reservation replaces it: on the
+/// owner's PC (2026-12-09) a maximized Windows Terminal kept ending at row 1392, Windows' taskbar's
+/// top while Bevel95 restarted, 8 rows above the bar. Returns the rows its window grows by
+/// (shrinks, if negative), or `None` when it fits or is not such a window.
+pub fn stale_maximized(frame: Edges, work: Edges) -> Option<i32> {
+    let three_sides = (frame.left, frame.top, frame.right) == (work.left, work.top, work.right);
+    (three_sides && frame.bottom != work.bottom).then_some(work.bottom - frame.bottom)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The owner's Windows Terminal: its frame 0,0 to 2560,1392 under a work area to 1400 grows by 8;
+    /// one that fits, one on another screen or only half the screen wide is left alone.
+    #[test]
+    fn maximized_windows_left_at_an_older_work_area_are_found() {
+        let e = |left, top, right, bottom| Edges { left, top, right, bottom };
+        let work = e(0, 0, 2560, 1400);
+        assert_eq!(stale_maximized(e(0, 0, 2560, 1392), work), Some(8));
+        assert_eq!(stale_maximized(e(0, 0, 2560, 1440), work), Some(-40));
+        assert_eq!(stale_maximized(e(0, 0, 2560, 1400), work), None);
+        assert_eq!(stale_maximized(e(2560, 0, 4480, 1392), work), None);
+        assert_eq!(stale_maximized(e(0, 0, 1280, 1392), work), None);
+    }
     use crate::scale::Scale;
     use crate::theme::{self, BarStyle, Depth, Era};
 
