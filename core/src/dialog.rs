@@ -1127,7 +1127,7 @@ impl kit::Form for DialogWindow {
         self.layout = layout(&self.dialog);
         let inset = if self.dialog.era == Era::Win2000 { 6 } else { 3 };
         self.field_x = self.layout.rect(Part::Command).map_or(0, |r| r.x + inset);
-        self.advances = self.dialog.text.chars().map(|c| fonts.regular.glyph(c).advance).collect();
+        self.advances = fonts.regular.advances(&self.dialog.text);
     }
     fn paint(&self, fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts) {
         paint_dialog(fb, theme, fonts, &self.dialog, &self.layout);

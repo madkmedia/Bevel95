@@ -234,7 +234,7 @@ impl Field {
     /// The character nearest `x` pixels into the text (as shown: `x` counts from the text's first
     /// pixel in the box, the scroll is added here).
     pub fn index_at(&self, font: &crate::text::Font, x: i32) -> usize {
-        self.edit.index_at(&|_, c| font.glyph(c).advance, x)
+        self.edit.index_at_in(font, x)
     }
 
     /// The caret goes to the character nearest `x` (Shift: the selection grows to there).

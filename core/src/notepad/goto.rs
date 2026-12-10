@@ -196,7 +196,7 @@ impl Form for GoToDialog {
         if part == Part::Field {
             let font = crate::text::ms_sans_serif();
             let f = self.rect(Part::Field).unwrap_or_default();
-            let at = self.field.index_at(&|_, c| font.glyph(c).advance, x - f.x - 3);
+            let at = self.field.index_at_in(font, x - f.x - 3);
             self.field.press(at, false);
             self.focus = Part::Field;
             return Press::Done;

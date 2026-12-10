@@ -97,6 +97,8 @@ fn desktop_items() -> Vec<Item> {
         item("C:\\D\\ko", KO_FOLDER, true, 0, 5),
         item("C:\\D\\th", TH_FOLDER, true, 0, 6),
         item("C:\\D\\mixed", MIXED, false, 31_000, 7),
+        // Decomposed, as names from macOS come: 학교 as five Hangul letters, が as か and the mark.
+        item("C:\\D\\nfd", "\u{1112}\u{1161}\u{11A8}\u{1100}\u{116D} \u{304B}\u{3099}\u{3063}\u{3053}\u{3046}", true, 0, 8),
     ]
 }
 
@@ -308,7 +310,7 @@ fn write_cjk_previews() {
     write("folder-details-xp", &folder_xp());
     write("programs-menu-98", &programs_menu(&bevel_core::theme::WIN98, Era::Win98));
     write("programs-menu-2000", &programs_menu(&WIN2000, Era::Win2000));
-    let (kept, found) = bevel_core::text::extra::kept();
-    println!("{kept} characters kept, {found} found");
-    assert!(found > 0, "this PC drew none of the characters");
+    let (kept, missing) = bevel_core::text::extra::kept();
+    println!("{kept} characters kept, {missing} that no font has");
+    assert!(kept > 0, "this PC drew none of the characters");
 }

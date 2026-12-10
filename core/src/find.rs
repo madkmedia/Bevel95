@@ -659,7 +659,7 @@ impl kit::Form for FindWindow {
             self.font = Some(fonts.regular.clone());
         }
         self.field_x = self.text_x();
-        self.advances = self.text.chars().map(|c| fonts.regular.glyph(c).advance).collect();
+        self.advances = fonts.regular.advances(&self.text);
         self.lay_out();
     }
 

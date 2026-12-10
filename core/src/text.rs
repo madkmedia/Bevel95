@@ -195,10 +195,46 @@ impl Eq for EmPx {}
 enum Pick {
     /// One of the font's own (`glyphs[i]`).
     Own(usize),
-    /// Fetched from today's Windows (`extra`).
-    Extra(&'static extra::Extra),
+    /// Fetched from today's Windows (`extra`), held while it is used.
+    Extra(std::sync::Arc<extra::Extra>),
     /// An invisible mark: nothing.
     Nothing,
+}
+
+/// A glyph as `Font::glyph` gives it: one of the font's own, or a fetched one held for as long as
+/// this is (the store may let go of it meanwhile). Reads as a `Glyph` (`Deref`).
+#[derive(Clone)]
+pub enum GlyphRef<'a> {
+    Own(&'a Glyph),
+    Fetched(std::sync::Arc<extra::Extra>),
+}
+
+impl std::ops::Deref for GlyphRef<'_> {
+    type Target = Glyph;
+    fn deref(&self) -> &Glyph {
+        match self {
+            GlyphRef::Own(g) => g,
+            GlyphRef::Fetched(e) => &e.glyph,
+        }
+    }
+}
+
+impl PartialEq for GlyphRef<'_> {
+    fn eq(&self, other: &GlyphRef<'_>) -> bool {
+        **self == **other
+    }
+}
+
+impl PartialEq<&Glyph> for GlyphRef<'_> {
+    fn eq(&self, other: &&Glyph) -> bool {
+        **self == **other
+    }
+}
+
+impl std::fmt::Debug for GlyphRef<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        (**self).fmt(f)
+    }
 }
 
 /// The regular and bold faces of one era's UI font.
@@ -437,9 +473,10 @@ impl Font {
     fn draw_gray(&self, fb: &mut Framebuffer, x: i32, y: i32, text: &str, color: u32) -> i32 {
         let mut pen = x;
         let mut cover: std::collections::BTreeMap<(i32, i32), u8> = std::collections::BTreeMap::new();
-        for ch in text.chars() {
-            let (g, a) = match self.pick(ch) {
-                Pick::Own(i) => (&self.glyphs[i], &self.gray[i]),
+        for (ch, _) in extra::groups(text) {
+            let pick = self.pick(ch);
+            let (g, a) = match &pick {
+                Pick::Own(i) => (&self.glyphs[*i], &self.gray[*i]),
                 Pick::Extra(e) => (&e.glyph, &e.gray),
                 Pick::Nothing => continue,
             };
@@ -673,12 +710,24 @@ impl Font {
     /// (`extra`); else the glyph of its stand-in if the font has that (`stand_in`); else one
     /// fetched; else '?'. Every width and every drawing goes through here, so labels, menus,
     /// tooltips and text fields all agree, one glyph for each character.
-    pub fn glyph(&self, ch: char) -> &Glyph {
+    pub fn glyph(&self, ch: char) -> GlyphRef<'_> {
         match self.pick(ch) {
-            Pick::Own(i) => &self.glyphs[i],
-            Pick::Extra(e) => &e.glyph,
-            Pick::Nothing => &NOTHING,
+            Pick::Own(i) => GlyphRef::Own(&self.glyphs[i]),
+            Pick::Extra(e) => GlyphRef::Fetched(e),
+            Pick::Nothing => GlyphRef::Own(&NOTHING),
         }
+    }
+
+    /// The width each character of `text` takes as shown: a display group (`extra::groups`: a
+    /// decomposed Hangul syllable or voiced kana) gives its composed glyph's width to its first
+    /// character and 0 to the rest, so the widths add up to `measure`'s at every group's end.
+    pub fn advances(&self, text: &str) -> Vec<i32> {
+        let mut out = Vec::with_capacity(text.len());
+        for (shown, n) in extra::groups(text) {
+            out.push(self.glyph(shown).advance);
+            out.extend(std::iter::repeat_n(0, n - 1));
+        }
+        out
     }
 
     /// `glyph`'s choice for `ch`. Without a source of fetched characters (the headless tests) it is
@@ -720,9 +769,10 @@ impl Font {
         if self.em.0 > 0 { self.em.0 } else { (self.height - 2).max(1) }
     }
 
-    /// Width of `text` in pixels (the sum of the advances).
+    /// Width of `text` in pixels (the sum of the advances of its display groups: `extra::groups`;
+    /// for text without decomposed Hangul or kana, one per character as always).
     pub fn measure(&self, text: &str) -> i32 {
-        text.chars().map(|c| self.glyph(c).advance).sum()
+        extra::groups(text).map(|(c, _)| self.glyph(c).advance).sum()
     }
 
     /// Draws `text` with the top of the font's cell at `y`. Returns the width drawn.
@@ -734,7 +784,7 @@ impl Font {
             return self.draw_smooth(fb, x, y, text, color);
         }
         let mut pen = x;
-        for ch in text.chars() {
+        for (ch, _) in extra::groups(text) {
             let g = self.glyph(ch);
             for row in 0..self.height {
                 for col in 0..g.ink_w {
@@ -754,9 +804,10 @@ impl Font {
     fn draw_smooth(&self, fb: &mut Framebuffer, x: i32, y: i32, text: &str, color: u32) -> i32 {
         let mut pen = x;
         let mut cover: std::collections::BTreeMap<(i32, i32), [u8; 3]> = std::collections::BTreeMap::new();
-        for ch in text.chars() {
-            let (g, l) = match self.pick(ch) {
-                Pick::Own(i) => (&self.glyphs[i], &self.levels[i]),
+        for (ch, _) in extra::groups(text) {
+            let pick = self.pick(ch);
+            let (g, l) = match &pick {
+                Pick::Own(i) => (&self.glyphs[*i], &self.levels[*i]),
                 Pick::Extra(e) => (&e.glyph, &e.levels),
                 Pick::Nothing => continue,
             };
@@ -842,14 +893,17 @@ impl Font {
             out.extend(std::iter::repeat_n('.', (max_w / dot).clamp(0, 3) as usize));
             return out;
         }
+        // Whole display groups (a decomposed syllable is never cut in two), each kept in its own
+        // characters.
         let mut w = 0;
-        for ch in text.chars() {
-            let a = self.glyph(ch).advance;
+        let mut rest = text.chars();
+        for (shown, n) in extra::groups(text) {
+            let a = self.glyph(shown).advance;
             if w + a + dots_w > max_w {
                 break;
             }
             w += a;
-            out.push(ch);
+            out.extend(rest.by_ref().take(n));
         }
         out.push_str("...");
         out

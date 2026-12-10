@@ -27,7 +27,7 @@ use windows_sys::Win32::Globalization::{GetSystemDefaultLCID, GetUserDefaultLCID
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLACKNESS, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateDIBSection,
     CreateFontW, DEFAULT_CHARSET, DEFAULT_PITCH, DIB_RGB_COLORS, DeleteDC, DeleteObject, FW_BOLD, FW_NORMAL, GLYPHSET, GdiFlush,
-    GetFontUnicodeRanges, GetTextExtentPoint32W, GetTextMetricsW, HBITMAP, HDC, HFONT, HGDIOBJ, NONANTIALIASED_QUALITY,
+    GetFontData, GetFontUnicodeRanges, GetTextExtentPoint32W, GetTextFaceW, GetTextMetricsW, HBITMAP, HDC, HFONT, HGDIOBJ, NONANTIALIASED_QUALITY,
     OUT_DEFAULT_PRECIS, PatBlt, SelectObject, SetBkMode, SetTextAlign, SetTextColor, TA_BASELINE, TA_LEFT, TEXTMETRICW,
     TRANSPARENT, TextOutW,
 };
@@ -218,6 +218,9 @@ fn make_state() -> Option<State> {
         let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
         let dib = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
         if dib.is_null() || bits.is_null() {
+            if !dib.is_null() {
+                DeleteObject(dib);
+            }
             DeleteDC(dc);
             return None;
         }
@@ -252,7 +255,7 @@ impl State {
     /// Whether `face` has `unit` in its own character map (asked once per face).
     fn has(&mut self, face: &str, unit: u16, em: i32) -> bool {
         if !self.maps.contains_key(face) {
-            let map = self.font(face, em, false, NONANTIALIASED_QUALITY).and_then(|f| self.map_of(f));
+            let map = self.font(face, em, false, NONANTIALIASED_QUALITY).and_then(|f| self.map_of(f, face));
             self.maps.insert(face.to_string(), map);
         }
         self.maps.get(face).and_then(|m| m.as_ref()).is_some_and(|ranges| {
@@ -264,11 +267,25 @@ impl State {
         })
     }
 
-    fn map_of(&mut self, font: HFONT) -> Option<Vec<(u16, u16)>> {
-        // SAFETY: the font is selected for the two calls and the old one put back; the buffer is
-        // of the size GDI asked for, in u32s so that the GLYPHSET is aligned.
+    /// The character map of the font Windows gave for `face`, or `None` when Windows gave another
+    /// font instead (a face that is not installed is never refused by CreateFontW: a substitute,
+    /// usually Arial, comes in its place; it must not count as `face`).
+    fn map_of(&mut self, font: HFONT, face: &str) -> Option<Vec<(u16, u16)>> {
+        // SAFETY: the font is selected for the calls and the old one put back; every buffer is of
+        // the size given or GDI asked for, the GLYPHSET's in u32s so that it is aligned.
         unsafe {
             let old = SelectObject(self.dc, font);
+            let mut name = [0u16; 64];
+            GetTextFaceW(self.dc, name.len() as i32, name.as_mut_ptr());
+            let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+            let given = String::from_utf16_lossy(&name[..end]);
+            // The family's name as Windows gives it, else any of its names (a Japanese Windows may
+            // give MS Gothic's Japanese name for the English one asked).
+            let is_face = given.eq_ignore_ascii_case(face) || family_names(self.dc).iter().any(|f| f.eq_ignore_ascii_case(face));
+            if !is_face {
+                SelectObject(self.dc, old);
+                return None;
+            }
             let size = GetFontUnicodeRanges(self.dc, std::ptr::null_mut());
             let mut ranges = None;
             if size as usize >= std::mem::size_of::<GLYPHSET>() && size < 1 << 20 {
@@ -360,6 +377,41 @@ impl State {
     }
 }
 
+/// The family names (name ids 1 and 16, Windows' own records, every language) of the font
+/// selected into `dc`, read from its `name` table; empty where it has none (a bitmap font).
+fn family_names(dc: HDC) -> Vec<String> {
+    const NAME: u32 = u32::from_le_bytes(*b"name");
+    // SAFETY: a size query, then a buffer of that size.
+    let bytes = unsafe {
+        let n = GetFontData(dc, NAME, 0, std::ptr::null_mut(), 0);
+        if n == u32::MAX || n == 0 || n > 1 << 20 {
+            return Vec::new();
+        }
+        let mut b = vec![0u8; n as usize];
+        if GetFontData(dc, NAME, 0, b.as_mut_ptr().cast(), n) != n {
+            return Vec::new();
+        }
+        b
+    };
+    let u16_at = |at: usize| bytes.get(at..at + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
+    let (Some(count), Some(strings)) = (u16_at(2), u16_at(4)) else { return Vec::new() };
+    let mut out = Vec::new();
+    for k in 0..usize::from(count) {
+        let r = 6 + k * 12;
+        let field = |i: usize| u16_at(r + i * 2);
+        let (Some(platform), Some(id), Some(len), Some(off)) = (field(0), field(3), field(4), field(5)) else { break };
+        if platform != 3 || !(id == 1 || id == 16) {
+            continue;
+        }
+        let at = usize::from(strings) + usize::from(off);
+        if let Some(raw) = bytes.get(at..at + usize::from(len)) {
+            let units: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|&c| u16::from_be_bytes(c)).collect();
+            out.push(String::from_utf16_lossy(&units));
+        }
+    }
+    out
+}
+
 /// A ClearType channel's coverage as one of the stored letters' seven levels: the nearest of the
 /// values GDI gives on Windows 11 with its default contrast (white on black, measured by the probe of
 /// 2026-12-09: 0, 58, 102, 144, 182, 219, 255; Windows 7's own were others, `text::segoe`).
@@ -382,6 +434,13 @@ fn base_of(want: &Want) -> &'static str {
 }
 
 impl Source for Gdi {
+    fn store_filled(&self) {
+        log(&format!(
+            "extra letters: the store of fetched characters is full ({} kept); the least recently used are let go and fetched again when needed",
+            bevel_core::text::extra::LIMIT
+        ));
+    }
+
     fn fetch(&self, want: &Want, ch: char) -> Option<Fetched> {
         let mut unit = [0u16; 2];
         if ch.encode_utf16(&mut unit).len() != 1 || want.em <= 0 || want.em > 40 || want.height <= 0 || want.height > 48 {
@@ -444,6 +503,15 @@ mod tests {
         assert_eq!(lang_of_id(0x0404), Some(Lang::Traditional));
         assert_eq!(lang_of_id(0x0C04), Some(Lang::Traditional));
         assert_eq!(lang_of_id(0x0409), None);
+    }
+
+    /// A face that is not installed has nothing, though Windows hands a substitute for it; an
+    /// installed one has its characters.
+    #[test]
+    fn a_face_that_is_not_installed_has_nothing() {
+        let mut state = make_state().expect("a memory picture");
+        assert!(!state.has("Bevel95 No Such Face", u16::from(b'A'), 12), "the substitute does not count");
+        assert!(state.has("Tahoma", u16::from(b'A'), 12));
     }
 
     /// Whatever fonts the PC has: a glyph that comes is of the cell's size, the same each time, and

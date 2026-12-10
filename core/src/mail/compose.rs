@@ -772,7 +772,7 @@ impl ComposeWindow {
 
     fn index_at(&self, f: Field, x: i32) -> usize {
         let (Some(e), Some(font)) = (self.edit(f), self.letters.as_ref()) else { return 0 };
-        e.index_at(&|_, c| font.glyph(c).advance, x - self.text_x(f))
+        e.index_at_in(font, x - self.text_x(f))
     }
 }
 

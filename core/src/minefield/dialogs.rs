@@ -397,7 +397,7 @@ impl Sheet {
             }
         };
         for field in &mut self.fields {
-            field.advances = field.text.chars().map(|c| font.glyph(c).advance).collect();
+            field.advances = font.advances(&field.text);
         }
         self.lines = lines;
         self.size = (width, height);

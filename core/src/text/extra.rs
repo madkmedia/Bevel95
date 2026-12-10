@@ -15,7 +15,7 @@
 //! caption letters (East Asian screen fonts at that size are bitmap strikes, never smoothed).
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
@@ -66,38 +66,82 @@ pub struct Fetched {
 pub trait Source: Send + Sync {
     /// `ch` drawn to fit `want`, or `None` when no font of the PC has it (it stays "?").
     fn fetch(&self, want: &Want, ch: char) -> Option<Fetched>;
+    /// Told once per program when the store first fills and begins to let go of the least recently
+    /// used characters (the Windows side logs it; no character is told).
+    fn store_filled(&self) {}
 }
 
-/// What the store keeps for one character of one face (never freed: the store only grows, up to
-/// `LIMIT`).
+/// What the store keeps for one character of one face. Shared (`Arc`): the store may let go of it
+/// while a measuring or a drawing still holds it; it is freed when the last holder lets go.
 #[derive(Debug)]
-pub(super) struct Extra {
+pub struct Extra {
     pub glyph: Glyph,
     /// ClearType levels (ClearType fonts only).
-    pub levels: Vec<u8>,
+    pub(super) levels: Vec<u8>,
     /// Shares of ink, 0..=255 (smoothed fonts only: full where the glyph has ink).
-    pub gray: Vec<u8>,
+    pub(super) gray: Vec<u8>,
 }
 
-/// The most characters one program keeps (every face counted apart). A folder of names in one
-/// script needs a few hundred; this is room for every common Han character of two faces, about 6
-/// MB at most. Past it a new character shows as before ("?"), the kept ones still show.
+/// The most characters one program keeps found (every face counted apart). A folder of names in
+/// one script needs a few hundred; this is room for every common Han character of two faces. A
+/// glyph keeps a byte a pixel of its ink box (a 12 × 13 box: 156) and, for ClearType letters,
+/// three more (468), with the bookkeeping about 0.3 KB for plain letters and 0.8 KB for ClearType
+/// ones: at most about 5 and 13 MB. When full, the least recently used quarter is let go
+/// (`Store::make_room`), so the store recovers: a run of characters seen once (a title cycling
+/// through them) cannot shut out the names shown every paint.
 pub const LIMIT: usize = 16_384;
 
+/// The most "no font has it" answers kept (apart from the glyphs, so they never take a glyph's
+/// place); when full they are forgotten all at once (asking again is cheap and gives the same).
+pub const MISS_LIMIT: usize = 4_096;
+
 static NEXT_SOURCE: AtomicU64 = AtomicU64::new(1);
-static INSTALLED: OnceLock<(u64, Arc<dyn Source>)> = OnceLock::new();
+
+/// A source in force: its id (its store), itself, and its store's limit.
+#[derive(Clone)]
+struct Entry {
+    id: u64,
+    source: Arc<dyn Source>,
+    limit: usize,
+}
+
+static INSTALLED: OnceLock<Entry> = OnceLock::new();
 
 thread_local! {
     /// A test's own source on its own thread (`with_source`), before the installed one.
-    static OVERRIDE: RefCell<Option<(u64, Arc<dyn Source>)>> = const { RefCell::new(None) };
+    static OVERRIDE: RefCell<Option<Entry>> = const { RefCell::new(None) };
 }
 
-type Key = (u64, u64, char);
-static STORE: LazyLock<Mutex<HashMap<Key, Option<&'static Extra>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+/// One source's kept characters. `used` is a counter of lookups: the least recently used have
+/// the smallest.
+#[derive(Default)]
+struct Store {
+    glyphs: HashMap<(u64, char), (Arc<Extra>, u64)>,
+    misses: HashSet<(u64, char)>,
+    tick: u64,
+    filled: bool,
+}
+
+impl Store {
+    /// Room for one more glyph within `limit`: the least recently used quarter let go. True the
+    /// first time it was needed (to be told once).
+    fn make_room(&mut self, limit: usize) -> bool {
+        if self.glyphs.len() < limit.max(1) {
+            return false;
+        }
+        let mut used: Vec<u64> = self.glyphs.values().map(|&(_, u)| u).collect();
+        let k = (used.len() / 4).max(1) - 1;
+        let (_, &mut line, _) = used.select_nth_unstable(k);
+        self.glyphs.retain(|_, &mut (_, u)| u > line);
+        !std::mem::replace(&mut self.filled, true)
+    }
+}
+
+static STORES: LazyLock<Mutex<HashMap<u64, Store>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Installs the program's source, once, at its start (a second call changes nothing: false).
 pub fn install(source: Arc<dyn Source>) -> bool {
-    INSTALLED.set((NEXT_SOURCE.fetch_add(1, Ordering::Relaxed), source)).is_ok()
+    INSTALLED.set(Entry { id: NEXT_SOURCE.fetch_add(1, Ordering::Relaxed), source, limit: LIMIT }).is_ok()
 }
 
 /// Whether a source is installed (or a test's is in force on this thread).
@@ -109,12 +153,17 @@ pub fn installed() -> bool {
 /// the installed one and the other threads untouched). Its glyphs are kept apart from every other
 /// source's.
 pub fn with_source<R>(source: Arc<dyn Source>, work: impl FnOnce() -> R) -> R {
-    with_entry((NEXT_SOURCE.fetch_add(1, Ordering::Relaxed), source), work)
+    with_source_limited(source, LIMIT, work)
 }
 
-fn with_entry<R>(entry: (u64, Arc<dyn Source>), work: impl FnOnce() -> R) -> R {
+/// `with_source` with a store of `limit` glyphs (the tests of a full store).
+pub fn with_source_limited<R>(source: Arc<dyn Source>, limit: usize, work: impl FnOnce() -> R) -> R {
+    with_entry(Entry { id: NEXT_SOURCE.fetch_add(1, Ordering::Relaxed), source, limit }, work)
+}
+
+fn with_entry<R>(entry: Entry, work: impl FnOnce() -> R) -> R {
     let before = OVERRIDE.with(|o| o.borrow_mut().replace(entry));
-    struct Restore(Option<(u64, Arc<dyn Source>)>);
+    struct Restore(Option<Entry>);
     impl Drop for Restore {
         fn drop(&mut self) {
             let before = self.0.take();
@@ -125,14 +174,109 @@ fn with_entry<R>(entry: (u64, Arc<dyn Source>), work: impl FnOnce() -> R) -> R {
     work()
 }
 
-fn current() -> Option<(u64, Arc<dyn Source>)> {
+fn current() -> Option<Entry> {
     OVERRIDE.with(|o| o.borrow().clone()).or_else(|| INSTALLED.get().cloned())
 }
 
-/// How many characters the store keeps now (every source and face counted), and how many of them
-/// were found (the rest: no font had them).
+/// How many glyphs the store of the source in force keeps now, and how many "no font has it"
+/// answers.
 pub fn kept() -> (usize, usize) {
-    STORE.lock().map(|s| (s.len(), s.values().filter(|e| e.is_some()).count())).unwrap_or((0, 0))
+    let Some(entry) = current() else { return (0, 0) };
+    STORES.lock().ok().and_then(|s| s.get(&entry.id).map(|s| (s.glyphs.len(), s.misses.len()))).unwrap_or((0, 0))
+}
+
+/// The precomposed character a display group stands for: a Hangul leading consonant and vowel
+/// (U+1100.., U+1161..) as their syllable, a syllable without a final and a final consonant
+/// (U+11A8..) as the syllable with it (the standard arithmetic of Unicode's Hangul), and a kana
+/// with the combining voiced or semi-voiced mark (U+3099, U+309A) as the voiced kana (names from
+/// macOS and many zip archives come so decomposed). `None`: they do not compose.
+pub fn compose(a: char, b: char) -> Option<char> {
+    let (a32, b32) = (a as u32, b as u32);
+    if (0x1100..=0x1112).contains(&a32) && (0x1161..=0x1175).contains(&b32) {
+        return char::from_u32(0xAC00 + ((a32 - 0x1100) * 21 + (b32 - 0x1161)) * 28);
+    }
+    if (0xAC00..=0xD7A3).contains(&a32) && (a32 - 0xAC00) % 28 == 0 && (0x11A8..=0x11C2).contains(&b32) {
+        return char::from_u32(a32 + (b32 - 0x11A7));
+    }
+    let voiced = |base: u32| -> Option<u32> {
+        // Hiragana, then katakana 0x60 above with a few of their own.
+        let h = if (0x30A1..=0x30FE).contains(&base) { base - 0x60 } else { base };
+        let katakana = h != base;
+        let plain = matches!(h, 0x304B | 0x304D | 0x304F | 0x3051 | 0x3053 | 0x3055 | 0x3057 | 0x3059 | 0x305B | 0x305D | 0x305F | 0x3061 | 0x3064 | 0x3066 | 0x3068 | 0x306F | 0x3072 | 0x3075 | 0x3078 | 0x307B | 0x309D);
+        let k = if katakana { 0x60 } else { 0 };
+        if plain {
+            Some(h + 1 + k)
+        } else if h == 0x3046 {
+            Some(if katakana { 0x30F4 } else { 0x3094 })
+        } else if katakana && (0x30EF..=0x30F2).contains(&base) {
+            Some(base + 8)
+        } else {
+            None
+        }
+    };
+    match b32 {
+        0x3099 => voiced(a32).and_then(char::from_u32),
+        0x309A => {
+            let h = if (0x30A1..=0x30FE).contains(&a32) { a32 - 0x60 } else { a32 };
+            let k = if h == a32 { 0 } else { 0x60 };
+            matches!(h, 0x306F | 0x3072 | 0x3075 | 0x3078 | 0x307B).then(|| h + 2 + k).and_then(char::from_u32)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `ch` may join the character before it into one display group (`compose`): a Hangul
+/// vowel or final consonant, or a combining voiced mark. Text without one is one group per
+/// character, the fast and usual case.
+pub fn joiner(ch: char) -> bool {
+    matches!(ch as u32, 0x1161..=0x1175 | 0x11A8..=0x11C2 | 0x3099 | 0x309A)
+}
+
+/// The display groups of `text`, each as (the character shown, how many characters of `text` it
+/// stands for): composed where `compose` composes, else one per character. Only for showing: the
+/// text itself (the name on disk, comparisons, sorting, typing) keeps its own characters.
+pub fn groups(text: &str) -> Groups<'_> {
+    Groups { chars: text.chars().peekable() }
+}
+
+pub struct Groups<'a> {
+    chars: std::iter::Peekable<std::str::Chars<'a>>,
+}
+
+impl Iterator for Groups<'_> {
+    type Item = (char, usize);
+    fn next(&mut self) -> Option<(char, usize)> {
+        let mut shown = self.chars.next()?;
+        let mut n = 1;
+        while let Some(&next) = self.chars.peek() {
+            match joiner(next).then(|| compose(shown, next)).flatten() {
+                Some(c) => {
+                    shown = c;
+                    n += 1;
+                    self.chars.next();
+                }
+                None => break,
+            }
+        }
+        Some((shown, n))
+    }
+}
+
+/// The character positions in `text` where a display group begins, and its end (`text`'s length
+/// in characters): the only places for a caret.
+pub fn stops(text: &str) -> Vec<usize> {
+    let mut out = vec![0];
+    let mut at = 0;
+    for (_, n) in groups(text) {
+        at += n;
+        out.push(at);
+    }
+    out
+}
+
+/// Whether `text` holds a character that can join its neighbour (`joiner`).
+pub fn has_joiners(text: &str) -> bool {
+    text.chars().any(joiner)
 }
 
 /// Characters of East Asian writing (Han, kana, Hangul, Bopomofo, Yi, the CJK symbols and the
@@ -180,6 +324,13 @@ pub fn fetchable(ch: char) -> bool {
             | 0xABC0..=0xABFF
             | 0xFB1D..=0xFDFF
             | 0xFE70..=0xFEFF
+            // Hangul's conjoining letters and the combining voiced marks left over where they do not
+            // compose (`groups`: old Hangul letters, a mark after a character without a voiced
+            // form): drawn alone they stand apart from their syllable, so "?" too.
+            | 0x1100..=0x11FF
+            | 0xA960..=0xA97F
+            | 0xD7B0..=0xD7FF
+            | 0x3099..=0x309A
     );
     (0x80..=0xFFFF).contains(&c) && !complex && !(0xE000..=0xF8FF).contains(&c) && !(0xFFF0..=0xFFFF).contains(&c)
 }
@@ -206,7 +357,7 @@ fn no_line_end(ch: char) -> bool {
 /// East Asian (`east_asian`), as East Asian Windows broke names, but never before a closing mark or
 /// after an opening one (`no_line_start`, `no_line_end`). Latin words stay whole.
 pub fn break_before(before: char, ch: char) -> bool {
-    (east_asian(before) || east_asian(ch)) && !no_line_start(ch) && !no_line_end(before)
+    (east_asian(before) || east_asian(ch)) && !no_line_start(ch) && !no_line_end(before) && !joiner(ch)
 }
 
 impl Font {
@@ -248,33 +399,57 @@ impl Font {
 
     /// The fetched glyph for `ch` (`None`: no source, not fetched for this font, no font of the PC
     /// has it, or the store is full).
-    pub(super) fn extra(&self, ch: char) -> Option<&'static Extra> {
+    pub(super) fn extra(&self, ch: char) -> Option<Arc<Extra>> {
         if !self.fetches() || !fetchable(ch) {
             return None;
         }
-        let (sid, source) = current()?;
+        let entry = current()?;
         let want = self.want();
         let face = {
             let mut h = std::hash::DefaultHasher::new();
             (want.face, want.em, want.height, want.ascent, want.bold, want.smoothing, !self.gray.is_empty()).hash(&mut h);
             h.finish()
         };
-        let key = (sid, face, ch);
-        if let Some(kept) = STORE.lock().ok()?.get(&key) {
-            return *kept;
+        let key = (face, ch);
+        {
+            let mut stores = STORES.lock().ok()?;
+            let store = stores.entry(entry.id).or_default();
+            store.tick += 1;
+            let tick = store.tick;
+            if let Some((glyph, used)) = store.glyphs.get_mut(&key) {
+                *used = tick;
+                return Some(glyph.clone());
+            }
+            if store.misses.contains(&key) {
+                return None;
+            }
         }
-        // Fetched without holding the store: another thread may measure meanwhile.
-        let made = source.fetch(&want, ch).and_then(|f| self.accept(f, ch));
-        let mut store = STORE.lock().ok()?;
-        if let Some(kept) = store.get(&key) {
-            return *kept;
+        // Fetched without holding the store: another thread may measure meanwhile. The same
+        // character of the same face always comes back the same (the same font, size and cell), so
+        // a glyph let go between a measuring and a drawing is fetched again identical: the two
+        // never disagree.
+        let made = entry.source.fetch(&want, ch).and_then(|f| self.accept(f, ch)).map(Arc::new);
+        let mut stores = STORES.lock().ok()?;
+        let store = stores.entry(entry.id).or_default();
+        if let Some((glyph, _)) = store.glyphs.get(&key) {
+            return Some(glyph.clone());
         }
-        if store.len() >= LIMIT {
+        let Some(glyph) = made else {
+            if store.misses.len() >= MISS_LIMIT {
+                store.misses.clear();
+            }
+            store.misses.insert(key);
             return None;
+        };
+        let first_full = store.make_room(entry.limit);
+        store.tick += 1;
+        let tick = store.tick;
+        store.glyphs.insert(key, (glyph.clone(), tick));
+        drop(stores);
+        if first_full {
+            entry.source.store_filled();
         }
-        let kept: Option<&'static Extra> = made.map(|e| &*Box::leak(Box::new(e)));
-        store.insert(key, kept);
-        kept
+        Some(glyph)
     }
 
     /// A fetched glyph checked against this font's cell (an ink of the wrong size is refused, never
@@ -454,15 +629,156 @@ mod tests {
         let seen: Vec<(i32, usize)> = std::thread::scope(|s| {
             let hands: Vec<_> = (0..8)
                 .map(|_| {
-                    let src = src.clone();
+                    let entry = Entry { id, source: src.clone(), limit: LIMIT };
                     s.spawn(move || {
-                        with_entry((id, src), || (sans().measure("日本語のフォルダ"), std::ptr::from_ref(sans().glyph('語')) as usize))
+                        with_entry(entry, || {
+                            let at = match sans().glyph('語') {
+                                crate::text::GlyphRef::Fetched(e) => Arc::as_ptr(&e) as usize,
+                                crate::text::GlyphRef::Own(g) => std::ptr::from_ref(g) as usize,
+                            };
+                            (sans().measure("日本語のフォルダ"), at)
+                        })
                     })
                 })
                 .collect();
             hands.into_iter().map(|h| h.join().unwrap()).collect()
         });
         assert!(seen.windows(2).all(|w| w[0] == w[1]), "{seen:?}");
+    }
+
+    /// Han characters U+4E00.. as junk (each seen once), a name of other characters.
+    fn junk(k: u32) -> char {
+        char::from_u32(0x4E00 + k).unwrap()
+    }
+
+    /// A store filled by junk (a title cycling through characters) lets go of the least recently
+    /// used: a name shown every paint keeps its glyphs and shows; the junk is fetched once each.
+    #[test]
+    fn a_store_filled_by_junk_still_shows_a_real_name() {
+        let src = boxes();
+        with_source_limited(src.clone(), 64, || {
+            let f = sans();
+            let name = "日本語のフォルダ";
+            let width = f.measure(name);
+            for k in 0..1_000 {
+                f.measure(&junk(1_000 + k).to_string());
+                if k % 10 == 0 {
+                    assert_eq!(f.measure(name), width, "the name keeps its width at {k}");
+                }
+            }
+            assert!(name.chars().all(|c| f.glyph(c).ch == c), "the name shows, no \"?\"");
+            assert!(kept().0 <= 64, "within its limit");
+            // A junk character seen once, long ago, is let go; asked again, it comes again the same.
+            assert_eq!(f.glyph(junk(1_000)).ch, junk(1_000));
+        });
+    }
+
+    /// "No font has it" answers have their own room: any number of them never takes a glyph's
+    /// place, and a full store of glyphs asks the source only for characters it has not kept.
+    #[test]
+    fn misses_never_take_a_glyphs_place() {
+        let src = boxes();
+        with_source_limited(src.clone(), 16, || {
+            let f = sans();
+            let name = "中文";
+            f.measure(name);
+            let asked = src.asked.load(Ordering::SeqCst);
+            // Greek extended and arrows: the stand-in has none of them.
+            for c in (0x1F00..0x1FFF).chain(0x2190..0x21FF).filter_map(char::from_u32) {
+                f.measure(&c.to_string());
+            }
+            let after_misses = src.asked.load(Ordering::SeqCst);
+            assert!(after_misses > asked);
+            f.measure(name);
+            f.measure(name);
+            assert_eq!(src.asked.load(Ordering::SeqCst), after_misses, "the name's glyphs are still kept: not asked again");
+            // And a miss already known is not asked again either.
+            f.measure("\u{2190}");
+            assert_eq!(src.asked.load(Ordering::SeqCst), after_misses);
+        });
+    }
+
+    /// Measuring and drawing agree even when glyphs are let go in between (a store of 4 for a line
+    /// of 10 characters: every character is let go and fetched again within one line).
+    #[test]
+    fn measure_and_draw_agree_across_an_eviction() {
+        let line = "一二三四五六七八九十";
+        let (big_w, big) = with_source(boxes(), || {
+            let mut fb = Framebuffer::new(200, 13, 0);
+            (sans().draw(&mut fb, 0, 0, line, 9), fb)
+        });
+        with_source_limited(boxes(), 4, || {
+            let f = sans();
+            let w = f.measure(line);
+            let mut fb = Framebuffer::new(200, 13, 0);
+            assert_eq!(f.draw(&mut fb, 0, 0, line, 9), w);
+            assert_eq!(w, big_w);
+            assert_eq!(fb.pixels, big.pixels, "the same pixels as with room for all");
+        });
+    }
+
+    /// The Windows side is told once when the store first fills.
+    #[test]
+    fn a_full_store_is_told_once() {
+        struct Told(AtomicUsize, Boxes);
+        impl Source for Told {
+            fn fetch(&self, want: &Want, ch: char) -> Option<Fetched> {
+                self.1.fetch(want, ch)
+            }
+            fn store_filled(&self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let src = Arc::new(Told(AtomicUsize::new(0), Boxes { asked: AtomicUsize::new(0) }));
+        with_source_limited(src.clone(), 8, || {
+            for k in 0..100 {
+                sans().measure(&junk(k).to_string());
+            }
+        });
+        assert_eq!(src.0.load(Ordering::SeqCst), 1);
+    }
+
+    /// Decomposed names (macOS, zip archives): a Hangul syllable as its letters and "が" as "か"
+    /// and the voiced mark show as the composed characters, one unit for width, the caret, "..."
+    /// and breaking; the text keeps its own characters.
+    #[test]
+    fn decomposed_names_show_composed() {
+        let korean = "\u{1112}\u{1161}\u{11AB}\u{1100}\u{116E}\u{11A8}"; // 한국 as six letters
+        let ga = "\u{304B}\u{3099}"; // が as two characters
+        assert_eq!(groups(korean).collect::<Vec<_>>(), [('한', 3), ('국', 3)]);
+        assert_eq!(groups(ga).collect::<Vec<_>>(), [('が', 2)]);
+        assert_eq!(compose('\u{30CF}', '\u{309A}'), Some('パ'));
+        assert_eq!(compose('\u{30A6}', '\u{3099}'), Some('ヴ'));
+        assert_eq!(compose('a', '\u{3099}'), None);
+        assert_eq!(stops(korean), [0, 3, 6]);
+        with_source(boxes(), || {
+            let f = sans();
+            assert_eq!(f.measure(korean), f.measure("한국"));
+            assert_eq!(f.measure(ga), f.measure("が"));
+            let (mut a, mut b) = (Framebuffer::new(60, 13, 0), Framebuffer::new(60, 13, 0));
+            f.draw(&mut a, 0, 0, korean, 9);
+            f.draw(&mut b, 0, 0, "한국", 9);
+            assert_eq!(a.pixels, b.pixels);
+            assert_eq!(f.advances(korean), [12, 0, 0, 12, 0, 0]);
+            // "..." keeps whole syllables, in their own characters.
+            let short = f.elide(&format!("{korean}{korean}{korean}"), 40);
+            assert!(short.starts_with(korean) && short.ends_with("..."), "{short:?}");
+            assert_eq!((short.chars().count() - 3) % 3, 0, "never a syllable cut");
+            // A leftover letter or mark (nothing to compose with) is "?", never drawn apart.
+            assert_eq!(f.glyph('\u{1161}').ch, '?');
+            assert_eq!(f.glyph('\u{3099}').ch, '?');
+        });
+        // A line never breaks inside a group.
+        assert_eq!(crate::text::pieces(korean), ["\u{1112}\u{1161}\u{11AB}", "\u{1100}\u{116E}\u{11A8}"]);
+        // The caret steps over a whole syllable, a Backspace takes it whole.
+        let mut e = crate::edit::Edit::new(korean);
+        e.apply(crate::edit::Op::End, false);
+        e.apply(crate::edit::Op::Left, false);
+        assert_eq!(e.caret, 3);
+        e.apply(crate::edit::Op::Backspace, false);
+        assert_eq!(e.text, "\u{1100}\u{116E}\u{11A8}");
+        e.press(1, false);
+        assert_eq!(e.caret, 0, "a click inside a syllable puts the caret before it");
     }
 
     #[test]

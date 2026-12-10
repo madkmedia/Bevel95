@@ -1387,7 +1387,7 @@ impl NotepadWindow {
                             fb.fill(Rect::new(x, y, span, cell_h).intersect(ink), bg);
                         }
                         if ch != '\t' && ch != ' ' {
-                            let g = if (ch as u32) < 0x20 { block_glyph } else { font.glyph(ch) };
+                            let g = if (ch as u32) < 0x20 { block_glyph.clone() } else { font.glyph(ch) };
                             cell_buf.fill(Rect::new(0, 0, CELL_W, cell_h), bg);
                             for row in 0..cell_h {
                                 for col in 0..g.ink_w {

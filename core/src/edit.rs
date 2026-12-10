@@ -299,6 +299,30 @@ impl Edit {
         done
     }
 
+    /// The caret's places before `at`, after it, and at or before it: every character's edge, but
+    /// never inside a display group (a decomposed Hangul syllable or voiced kana, shown as one
+    /// character: `text::extra::groups`), so the caret, a deletion and a click take it whole.
+    fn stop_before(&self, at: usize) -> usize {
+        if !crate::text::extra::has_joiners(&self.text) {
+            return at.saturating_sub(1);
+        }
+        crate::text::extra::stops(&self.text).into_iter().rev().find(|&s| s < at).unwrap_or(0)
+    }
+
+    fn stop_after(&self, at: usize) -> usize {
+        if !crate::text::extra::has_joiners(&self.text) {
+            return at + 1;
+        }
+        crate::text::extra::stops(&self.text).into_iter().find(|&s| s > at).unwrap_or(at + 1)
+    }
+
+    fn snap(&self, at: usize) -> usize {
+        if !crate::text::extra::has_joiners(&self.text) {
+            return at;
+        }
+        crate::text::extra::stops(&self.text).into_iter().rev().find(|&s| s <= at).unwrap_or(0)
+    }
+
     fn word_start(chars: &[char], at: usize) -> usize {
         let mut i = at;
         while i > 0 && chars[i - 1].is_whitespace() {
@@ -356,11 +380,11 @@ impl Edit {
         let (s, e) = self.selection();
         match op {
             Op::Left => {
-                let to = if !extend && s != e { s } else { self.caret.saturating_sub(1) };
+                let to = if !extend && s != e { s } else { self.stop_before(self.caret) };
                 go(self, to);
             }
             Op::Right => {
-                let to = if !extend && s != e { e } else { self.caret + 1 };
+                let to = if !extend && s != e { e } else { self.stop_after(self.caret) };
                 go(self, to);
             }
             Op::Home => go(self, 0),
@@ -383,8 +407,8 @@ impl Edit {
                     return Done::Changed;
                 }
                 let gone = match op {
-                    Op::Backspace if self.caret > 0 => Some((self.caret - 1, self.caret)),
-                    Op::Delete if self.caret < n => Some((self.caret, self.caret + 1)),
+                    Op::Backspace if self.caret > 0 => Some((self.stop_before(self.caret), self.caret)),
+                    Op::Delete if self.caret < n => Some((self.caret, self.stop_after(self.caret).min(n))),
                     _ => None,
                 };
                 return match gone {
@@ -454,12 +478,20 @@ impl Edit {
                 break;
             }
         }
-        best
+        self.snap(best)
     }
+
+    /// `index_at` with the widths of `font` as the text is shown (`Font::advances`: a display
+    /// group's width on its first character).
+    pub fn index_at_in(&self, font: &crate::text::Font, x: i32) -> usize {
+        let advances = font.advances(&self.text);
+        self.index_at(&|i, _| advances.get(i).copied().unwrap_or(0), x)
+    }
+
     /// A press of the mouse at character `at`: the caret there, nothing selected (`extend`, with
     /// Shift: the selection grows to there).
     pub fn press(&mut self, at: usize, extend: bool) {
-        self.caret = at.min(self.len());
+        self.caret = self.snap(at.min(self.len()));
         if !extend {
             self.anchor = self.caret;
         }
@@ -468,7 +500,7 @@ impl Edit {
 
     /// The mouse dragged to character `at`: the selection runs from where it was pressed.
     pub fn drag(&mut self, at: usize) {
-        self.caret = at.min(self.len());
+        self.caret = self.snap(at.min(self.len()));
         self.typing = false;
     }
 
