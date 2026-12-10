@@ -151,14 +151,14 @@ cargo build --workspace --release
 cargo run --release -p bevel-core --example artfile -- target\release\bevel95.dat target\release\bevel95.exe
 ```
 
-The programs are in the build folder's `release` folder: `bevel95.exe` and the ten other
+The programs are in the build folder's `release` folder: `bevel95.exe` and the eleven other
 programs (`bevel-help.exe`, `folders.exe`, `minefield.exe`, `solitaire.exe`, `hearts.exe`, `calculator.exe`,
-`explorer-web.exe`, `paint.exe`, `notepad.exe`, `mail.exe`), with the shared art file
+`explorer-web.exe`, `paint.exe`, `notepad.exe`, `mail.exe`, `progman.exe`), with the shared art file
 `bevel95.dat` that the last command makes beside them (the programs do not start without it).
 
 For everyday use, `tools\install.ps1` builds and installs them into `%LOCALAPPDATA%\Bevel95` with
 the two desktop shortcuts. `tools\release.ps1` builds the files of a release: the installer
-`Bevel95-<version>.exe` (made with [Inno Setup](https://jrsoftware.org/isinfo.php) 6, which must be installed), which holds all eleven programs and the art file, and the portable zip.
+`Bevel95-<version>.exe` (made with [Inno Setup](https://jrsoftware.org/isinfo.php) 6, which must be installed), which holds all twelve programs and the art file, and the portable zip.
 
 ## Contributing
 
