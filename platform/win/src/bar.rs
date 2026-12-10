@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bevel_core::bar_menu::{self, BarCommand};
-use bevel_core::config::{self, Config, QuickSearch, StartOptions, TaskbarOptions, WindowsKey};
+use bevel_core::config::{self, Config, QuickSearch, StartOptions, TaskbarOptions, WinE, WindowsKey};
 use bevel_core::datetime::Moment;
 use bevel_core::desktop::DesktopCommand;
 use bevel_core::dialog::DialogKind;
@@ -325,6 +325,8 @@ fn register_messages() {
     WM_BAR_WELCOME.id();
     WM_APPWIZ.id();
     bevel_winkit::on_top::WM_RAISE_LINES.id();
+    // Posted by the keyboard hook's thread at Win+E (2026-12-09): registered before the hook runs.
+    keys::WM_EXPLORE.id();
 }
 
 /// `WM_TEST_ICON_CHOICE`: the test icon's choice set; answers how many icons it was set for.
@@ -487,6 +489,8 @@ pub struct App {
     pub programs_shown: Shown,
     /// What a lone press of the Windows key opens (Bevel95 Settings, Taskbar page).
     pub windows_key: WindowsKey,
+    /// What Windows key + E opens (`win_e`; Bevel95 Settings, Taskbar page; 2026-12-09).
+    pub win_e: WinE,
     /// A program's windows share one task button (Bevel95 Settings, Taskbar page); the task
     /// list carries it out (`TaskList::group`).
     pub group: bool,
@@ -1155,6 +1159,7 @@ pub fn run() -> u32 {
             desktop: settings.desktop,
             programs_shown: settings.programs,
             windows_key: settings.windows_key,
+            win_e: settings.win_e,
             group: settings.group,
             quick_search: settings.quick_search,
             battery_percent: settings.battery_percent,
@@ -2670,6 +2675,30 @@ pub fn xp_own_folder(item: bevel_core::xp_start::Item) -> Option<String> {
     }
 }
 
+/// Whether Windows key + E is Bevel95's (2026-12-09): the setting says classic and the look has
+/// Bevel95's own folder windows (the classic looks; XP with `xp_folders = own`; never 7 or Vista).
+pub fn explore_is_ours(win_e: WinE, style: bevel_core::theme::BarStyle, xp_own: bool) -> bool {
+    win_e == WinE::Classic && bevel_core::folder::shortcut::own_folder_windows(style, xp_own)
+}
+
+/// Windows key + E was taken by the keyboard hook (`keys::WM_EXPLORE`): Bevel95's own Windows
+/// Explorer on My Computer (`folders.exe --explore ::my-computer`, with the copy's flag), started as
+/// the bar starts its other folder windows. If the folder program cannot start, Windows' own File
+/// Explorer opens on This PC instead (the E was taken, so something must open).
+fn explore_my_computer() {
+    if let Some(exe) = start_menu::companion_program("folders.exe") {
+        let mut c = std::process::Command::new(&exe);
+        c.arg("--explore").arg("::my-computer");
+        match c.args(bevel_winkit::log::flag_for(&exe)).spawn() {
+            Ok(_) => return log("Win+E: Bevel95's Windows Explorer on My Computer"),
+            Err(e) => log(&format!("Win+E: could not start the folder windows ({e}); Windows' File Explorer opens")),
+        }
+    } else {
+        log("Win+E: the folder program is not there; Windows' File Explorer opens");
+    }
+    window_list::launch("shell:MyComputerFolder");
+}
+
 /// Windows Explorer under XP's style: My Documents with the Folders tree, in Bevel95's XP folder
 /// window (`folders.exe --explore`), or Windows' own Explorer with `xp_folders = windows` (or when
 /// the folder program cannot start). Nothing is read on the bar's thread.
@@ -3358,6 +3387,11 @@ pub fn apply_properties(values: bevel_core::properties::Values) {
         save_setting("windows_key", values.windows_key.setting());
         log(&format!("the Windows key now opens {}", values.windows_key.setting()));
     }
+    let win_e = if values.win_e_classic { WinE::Classic } else { WinE::Windows };
+    if with_app(|app| std::mem::replace(&mut app.win_e, win_e) != win_e).unwrap_or(false) {
+        save_setting("win_e", win_e.setting());
+        log(&format!("Win+E now opens the {} Explorer", win_e.setting()));
+    }
     let quick_search = if values.quick_search_all { QuickSearch::Everything } else { QuickSearch::Programs };
     if with_app(|app| std::mem::replace(&mut app.quick_search, quick_search) != quick_search).unwrap_or(false) {
         save_setting("quick_search", quick_search.setting());
@@ -3519,6 +3553,11 @@ fn look_after_start(bar: HWND, second: bool) {
 fn tick(bar: HWND) {
     // Bevel95's own window resources: logged every ten minutes, warned about past 2,000.
     bevel_winkit::log::watch_gui_resources();
+    // Whether Win+E is Bevel95's now (the keyboard hook asks only this; the look, the style and the
+    // setting can change at any moment).
+    if let Some(ours) = with_app(|app| explore_is_ours(app.win_e, app.bar_style, start_menu::xp_own_folders())) {
+        keys::set_explore(ours);
+    }
     // Under the XP style: an icon went inactive, or the opened notification area closes (GitHub
     // issue 13). The paint works out what holds now.
     if with_app(|app| app.xp_tray_wake.is_some_and(|w| Instant::now() >= w) && std::mem::take(&mut app.xp_tray_wake).is_some()).unwrap_or(false) {
@@ -5489,6 +5528,21 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             find_window::programs_read();
             return 0;
         }
+        // Windows key + E, taken by the keyboard hook (2026-12-09): asked again here, as the look
+        // may have changed since the press; an open menu of ours closes first.
+        m if m == keys::WM_EXPLORE.id() => {
+            let ours_now = with_app(|app| explore_is_ours(app.win_e, app.bar_style, start_menu::xp_own_folders())).unwrap_or(false);
+            if ours() && ours_now {
+                popup::close(false);
+                volume_popup::close(false);
+                explore_my_computer();
+            } else {
+                // The E never reached Windows: its own File Explorer opens in its place.
+                log("Win+E: taken by the keyboard, but it is no longer Bevel95's: Windows' File Explorer opens");
+                window_list::launch("shell:MyComputerFolder");
+            }
+            return 0;
+        }
         // The Windows key or Ctrl+Esc (see keys.rs): open or close the Start menu.
         m if m == keys::WM_START_KEY.id() => {
             if popup::start_open() {
@@ -5762,9 +5816,10 @@ mod tests {
         }
         left.sort();
         // (WM_MENU_PRESENT, brief 125: a layered menu presents its picture again; it only paints)
+        // (WM_MASK, 2026-12-09: like WM_RELEASE_WIN, the keyboard hook's thread posts it to itself)
         assert_eq!(
             left,
-            ["WM_FIND_PROGRAMS_READ", "WM_MENU_PRESENT", "WM_PICTURES_ARRIVED", "WM_PLACES_READ", "WM_RELEASE_WIN", "WM_REPAINT", "WM_TASK_AT", "WM_VOLUME_CHANGED"]
+            ["WM_FIND_PROGRAMS_READ", "WM_MASK", "WM_MENU_PRESENT", "WM_PICTURES_ARRIVED", "WM_PLACES_READ", "WM_RELEASE_WIN", "WM_REPAINT", "WM_TASK_AT", "WM_VOLUME_CHANGED"]
         );
     }
 

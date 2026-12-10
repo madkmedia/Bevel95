@@ -50,6 +50,9 @@ pub struct Values {
     pub programs: Shown,
     /// What a lone press of the Windows key opens (Bevel95 Settings, Taskbar page).
     pub windows_key: WindowsKey,
+    /// Windows key + E opens Bevel95's own Windows Explorer (Bevel95 Settings, Taskbar page, in the
+    /// Windows key group; `win_e = classic`, 2026-12-09); off, Windows' own File Explorer.
+    pub win_e_classic: bool,
     /// A program's windows share one task button (Bevel95 Settings, Taskbar page).
     pub group: bool,
     /// Quick Search lists every entry of the Programs menu, not only its programs (Bevel95
@@ -161,6 +164,9 @@ pub enum Check {
     Desktop,
     /// Bevel95 Settings, Taskbar page: a program's windows share one button.
     Group,
+    /// Bevel95 Settings, Taskbar page, in the Windows key group: Win+E opens Bevel95's own Windows
+    /// Explorer (2026-12-09).
+    WinE,
     /// Bevel95 Settings, Taskbar page: Quick Search lists documents and web pages too.
     QuickSearchAll,
     /// Bevel95 Settings, Taskbar page: the battery's percentage beside its icon.
@@ -430,6 +436,8 @@ fn check_label(check: Check) -> &'static str {
         Check::Desktop => "&Show the classic desktop",
         // Windows XP's own wording.
         Check::Group => "&Group similar taskbar buttons",
+        // Ours (PROVISIONAL, 2026-12-09), beside the Windows key's two choices.
+        Check::WinE => "Win+&E opens Explorer",
         // Ours (PROVISIONAL), under the group's title "Quick Search".
         Check::QuickSearchAll => "Also list &documents, web pages and uninstallers",
         // Ours (PROVISIONAL), under the group's title "Notification area" (until GitHub issue 13
@@ -1247,6 +1255,7 @@ fn check_value(v: &mut Values, c: Check) -> &mut bool {
         Check::StartWithWindows => &mut v.start_with_windows,
         Check::Desktop => &mut v.desktop,
         Check::Group => &mut v.group,
+        Check::WinE => &mut v.win_e_classic,
         Check::QuickSearchAll => &mut v.quick_search_all,
         Check::BatteryPercent => &mut v.battery_percent,
         Check::UpdateCheck => &mut v.update_check,
@@ -1313,6 +1322,7 @@ fn controls(era: Era, xp: bool, page: Page) -> Vec<Part> {
                 .iter()
                 .map(|&k| Part::WinKey(k))
                 .chain([
+                    Part::Check(Check::WinE),
                     Part::Check(Check::Group),
                     Part::Check(Check::QuickLaunch),
                     Part::Check(Check::QuickSearchAll),
@@ -1613,6 +1623,10 @@ fn drop_frame(font: &Font, p: &Properties, list: Part) -> Option<Rect> {
 /// below it the Buttons group with its check box (as Startup's) and a line of text (as Size's).
 const KEY_GROUP: Rect = Rect::new(24, 68, 296, 68);
 const KEY_ROWS: [(WindowsKey, i32, i32); 2] = [(WindowsKey::Find, 36, 84), (WindowsKey::Start, 36, 105)];
+/// Beside the two choices (ours, PROVISIONAL, 2026-12-09): the Win+E check box on the first row and
+/// a line under its label saying what Shift does.
+const WIN_E_CHECK: (i32, i32) = (178, 84);
+const WIN_E_TEXT: &str = "Shift: Windows' own";
 /// The Buttons group holds Quick Launch's check box too, 21 below the line of text (PROVISIONAL:
 /// ours), and is 21 taller for it.
 const BUTTONS_GROUP: Rect = Rect::new(24, 144, 296, 90);
@@ -1816,6 +1830,7 @@ pub fn layout(p: &Properties, fonts: &Fonts) -> PropertiesLayout {
                 let part = Part::WinKey(key);
                 parts.push((part, Rect::new(x, y, 17 + label_w(part) + 1, 16)));
             }
+            parts.push(check(Part::Check(Check::WinE), WIN_E_CHECK.0, WIN_E_CHECK.1));
             parts.push(check(Part::Check(Check::Group), GROUP_CHECK.0, GROUP_CHECK.1));
             parts.push(check(Part::Check(Check::QuickLaunch), QUICK_LAUNCH_CHECK.0, QUICK_LAUNCH_CHECK.1));
             parts.push(check(Part::Check(Check::QuickSearchAll), SEARCH_CHECK.0, SEARCH_CHECK.1));
@@ -2287,6 +2302,8 @@ pub fn paint(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, p: &Properties,
             for (key, x, y) in KEY_ROWS {
                 option(fb, Part::WinKey(key), p.values.windows_key == key, x, y);
             }
+            check(fb, Part::Check(Check::WinE), WIN_E_CHECK.0, WIN_E_CHECK.1);
+            lines(fb, WIN_E_CHECK.0 + 17, WIN_E_CHECK.1 + 22, &[WIN_E_TEXT]);
             group_box(fb, c, font, BUTTONS_GROUP, "Buttons", false);
             check(fb, Part::Check(Check::Group), GROUP_CHECK.0, GROUP_CHECK.1);
             lines(fb, 36, GROUP_CHECK.1 + 22, &[GROUP_TEXT]);
@@ -2862,6 +2879,7 @@ mod tests {
             desktop: true,
             programs: Shown::Everything,
             windows_key: WindowsKey::Find,
+            win_e_classic: true,
             group: true,
             quick_search_all: false,
             battery_percent: false,
@@ -3007,6 +3025,7 @@ mod tests {
         let stops = [
             Part::Tab(2),
             Part::WinKey(WindowsKey::Find),
+            Part::Check(Check::WinE),
             Part::Check(Check::Group),
             Part::Check(Check::QuickLaunch),
             Part::Check(Check::QuickSearchAll),
@@ -3037,6 +3056,32 @@ mod tests {
         let now = Values { group: false, ..values() };
         assert!(!Sheet::Taskbar.merge(values(), now).group);
         assert!(Sheet::Bevel95.merge(values(), now).group);
+    }
+
+    /// Win+E (2026-12-09): its box beside the Windows key's two choices, ticked by default (classic),
+    /// its access key E, its line inside the group; Bevel95 Settings puts it into effect, Taskbar
+    /// Properties leaves it as it is.
+    #[test]
+    fn the_windows_key_group_has_the_win_e_box() {
+        let mut p = Properties::new(Sheet::Bevel95, Era::Win98, values());
+        p.show_page(2);
+        assert!(p.is_checked(Check::WinE), "classic by default");
+        assert_eq!(p.access_key('e'), Some(Part::Check(Check::WinE)));
+        let tahoma = Font::parse(include_str!("../tests/fixtures/tahoma-11px.font")).unwrap();
+        for font in [crate::text::ms_sans_serif(), &tahoma] {
+            let l = layout(&p, &Fonts { regular: font, bold: font });
+            let r = l.rect(Part::Check(Check::WinE)).unwrap();
+            assert!(KEY_GROUP.contains(r.x, r.y) && r.right() <= KEY_GROUP.right() - 4, "{r:?} inside the group");
+            for (key, ..) in KEY_ROWS {
+                assert!(l.rect(Part::WinKey(key)).unwrap().right() <= r.x, "beside the choices, not over them");
+            }
+            assert!(WIN_E_CHECK.0 + 17 + font.measure(WIN_E_TEXT) <= KEY_GROUP.right() - 4, "its line fits the group");
+        }
+        assert!(p.choose(Part::Check(Check::WinE)));
+        assert!(!p.values.win_e_classic && p.enabled(Part::Apply));
+        let now = Values { win_e_classic: false, ..values() };
+        assert!(!Sheet::Bevel95.merge(now, values()).win_e_classic);
+        assert!(!Sheet::Taskbar.merge(values(), now).win_e_classic, "Taskbar Properties leaves it as in effect");
     }
 
     #[test]

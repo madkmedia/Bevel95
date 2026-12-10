@@ -177,6 +177,7 @@ fn sheet_page(sheet: bevel_core::properties::Sheet, page: usize) -> Framebuffer 
         desktop: true,
         programs: bevel_core::programs::Shown::Everything,
         windows_key: bevel_core::config::WindowsKey::Find,
+        win_e_classic: true,
         quick_search_all: false,
         battery_percent: false,
         update_check: true,
