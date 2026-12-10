@@ -2690,7 +2690,18 @@ fn explore_my_computer() {
         let mut c = std::process::Command::new(&exe);
         c.arg("--explore").arg("::my-computer");
         match c.args(bevel_winkit::log::flag_for(&exe)).spawn() {
-            Ok(_) => return log("Win+E: Bevel95's Windows Explorer on My Computer"),
+            Ok(child) => {
+                // The folder program may bring its window forward (as the Help viewer's start and a
+                // notification icon's click hand it on): the bar got no input of its own here, so
+                // this holds when Windows lets the bar hand the right on; else the folder program
+                // comes forward with its input joined, as it does at every start.
+                // SAFETY: a plain call naming the child just started.
+                if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(child.id()) } == 0 {
+                    static REFUSED: AtomicU32 = AtomicU32::new(0);
+                    bevel_winkit::log::counted(&REFUSED, "Win+E: Windows did not let the bar hand the front to the folder program; it comes forward by itself");
+                }
+                return log("Win+E: Bevel95's Windows Explorer on My Computer");
+            }
             Err(e) => log(&format!("Win+E: could not start the folder windows ({e}); Windows' File Explorer opens")),
         }
     } else {

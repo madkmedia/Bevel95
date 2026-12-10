@@ -57,6 +57,9 @@ pub static WM_EXPLORE: crate::util::Private = crate::util::Private::new("Bevel95
 static EXPLORE: AtomicBool = AtomicBool::new(false);
 /// An E press was taken: its repeats and its release are swallowed too.
 static E_TAKEN: AtomicBool = AtomicBool::new(false);
+/// A mask key for a taken Win+E is posted to the hook's thread and not sent yet: a Windows key's
+/// release arriving meanwhile is held back and sent after the mask (`WM_RELEASE_WIN`).
+static MASK_PENDING: AtomicBool = AtomicBool::new(false);
 const VK_E: u16 = 0x45;
 
 /// An unassigned virtual key, sent so the lone Windows key press is not lone any more.
@@ -102,7 +105,9 @@ pub fn install(bar: HWND) {
                 if msg.hwnd.is_null() && msg.message == WM_RELEASE_WIN {
                     release_windows_key(msg.wParam as u16);
                 }
-                if msg.hwnd.is_null() && msg.message == WM_MASK {
+                // (Not sent when a Windows key's release came first: that release is held back
+                // and `WM_RELEASE_WIN` sends the mask with it.)
+                if msg.hwnd.is_null() && msg.message == WM_MASK && MASK_PENDING.swap(false, Ordering::Relaxed) {
                     send_mask_key();
                 }
             }
@@ -131,6 +136,25 @@ pub fn set_active(active: bool) {
     ACTIVE.store(active, Ordering::SeqCst);
     WIN_DOWN.store(false, Ordering::SeqCst);
     E_TAKEN.store(false, Ordering::SeqCst);
+    MASK_PENDING.store(false, Ordering::SeqCst);
+}
+
+/// Whether a Windows key pressed while the bar showed is REALLY held now (`real`: GetAsyncKeyState of
+/// either Windows key, the state before the event the hook is handling). `WIN_DOWN` alone can be
+/// stale: after Win+L the hook never sees the release (the review of e1b1c96, its first finding).
+/// Pure: the caller clears `WIN_DOWN` when this says it is stale (`win_down && !real`).
+pub fn win_really_held(win_down: bool, real: bool) -> bool {
+    win_down && real
+}
+
+/// `win_really_held` for the hook, clearing a stale `WIN_DOWN` on the way.
+fn win_held_now(held: impl Fn(u16) -> bool) -> bool {
+    let down = WIN_DOWN.load(Ordering::Relaxed);
+    let real = held(VK_LWIN) || held(VK_RWIN);
+    if down && !real {
+        WIN_DOWN.store(false, Ordering::Relaxed);
+    }
+    win_really_held(down, real)
 }
 
 /// Whether Win+E opens Bevel95's own Windows Explorer now (the setting allows it and the look has
@@ -150,11 +174,16 @@ pub struct EPress {
     pub injected: bool,
     /// The key's release.
     pub up: bool,
-    /// A Windows key is held (pressed for real while the bar showed).
+    /// A Windows key is REALLY held now (`win_really_held`: pressed for real while the bar showed and
+    /// down by GetAsyncKeyState), either of the two.
     pub win: bool,
     pub ctrl: bool,
     pub alt: bool,
     pub shift: bool,
+    /// E was already down before this event (GetAsyncKeyState): this press is its auto-repeat, and
+    /// the program in front has had its first press. (A swallowed press leaves E up: the repeats of
+    /// a taken press are known by `taken`.)
+    pub e_was_down: bool,
     /// An earlier press of E was taken and its release has not come yet.
     pub taken: bool,
 }
@@ -169,17 +198,27 @@ pub enum EDecision {
     Take,
     /// The repeat or the release of a taken press: swallowed, nothing else.
     Swallow,
+    /// The mark of a taken press is stale (its release was never seen: the secure desktop, an
+    /// elevated window took the front): the mark is cleared and the key goes on untouched.
+    Stale,
 }
 
-/// Win+E (2026-12-09): taken only while the bar shows, the setting allows it and the look has
-/// Bevel95's own folder windows, for a typed (not injected) press of E with a Windows key held and
-/// neither Ctrl, Alt nor Shift (Shift+Win+E is Windows' own File Explorer). A taken press keeps its
-/// repeats and its release, whatever is held by then.
+/// Win+E (2026-12-09, repaired after the review of e1b1c96): taken only while the bar shows, the
+/// setting allows it and the look has Bevel95's own folder windows, for a typed (not injected),
+/// fresh (E up before it) press of E with a Windows key really held and neither Ctrl, Alt nor Shift
+/// (Shift+Win+E is Windows' own File Explorer). A taken press keeps its release and its repeats while
+/// the Windows key is held; a taken mark met by a press without a Windows key held (or with E already
+/// down for Windows) is stale. (Repeats of a taken E after the Windows key was let go are typed:
+/// they cannot be told from a fresh press.)
 pub fn decide_e(e: EPress) -> EDecision {
     if e.taken {
-        return EDecision::Swallow;
+        return match (e.up, e.win && !e.e_was_down) {
+            (true, _) => EDecision::Swallow,
+            (false, true) => EDecision::Swallow,
+            (false, false) => EDecision::Stale,
+        };
     }
-    if e.up || e.injected || !e.active || !e.explore || !e.win || e.ctrl || e.alt || e.shift {
+    if e.up || e.injected || e.e_was_down || !e.active || !e.explore || !e.win || e.ctrl || e.alt || e.shift {
         return EDecision::Pass;
     }
     EDecision::Take
@@ -249,17 +288,20 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
                 explore: EXPLORE.load(Ordering::Relaxed),
                 injected: k.flags & LLKHF_INJECTED != 0,
                 up,
-                win: WIN_DOWN.load(Ordering::Relaxed),
+                win: win_held_now(held),
                 ctrl: held(VK_CONTROL),
                 alt: held(VK_MENU),
                 shift: held(VK_SHIFT),
+                e_was_down: held(VK_E),
                 taken: E_TAKEN.load(Ordering::Relaxed),
             };
             match decide_e(press) {
                 EDecision::Take => {
                     E_TAKEN.store(true, Ordering::Relaxed);
-                    // The Windows key's release then goes on untouched (neither Start menu opens).
+                    // The Windows key's release then goes on (neither Start menu opens): after the mask,
+                    // held back if it comes before the mask is sent (`MASK_PENDING`).
                     OTHER_KEY.store(true, Ordering::Relaxed);
+                    MASK_PENDING.store(true, Ordering::Relaxed);
                     // SAFETY: a message to this thread's own queue, and one to our own bar window.
                     unsafe {
                         PostThreadMessageW(GetCurrentThreadId(), WM_MASK, 0, 0);
@@ -272,6 +314,11 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
                         E_TAKEN.store(false, Ordering::Relaxed);
                     }
                     return 1;
+                }
+                EDecision::Stale => {
+                    E_TAKEN.store(false, Ordering::Relaxed);
+                    static STALE: AtomicU32 = AtomicU32::new(0);
+                    bevel_winkit::log::counted(&STALE, "Win+E: a taken E's release was never seen; the next E goes on as typed");
                 }
                 EDecision::Pass => {}
             }
@@ -299,17 +346,23 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
                         post(k.vkCode);
                         return 1;
                     }
+                    // Win+E's mask not sent yet: the release waits for it (it is sent with the
+                    // mask, as for a lone press; the pending WM_MASK then sends nothing).
+                    if MASK_PENDING.swap(false, Ordering::Relaxed) {
+                        // SAFETY: a message to this thread's own queue.
+                        unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_RELEASE_WIN, vk as usize, 0) };
+                        return 1;
+                    }
                 }
-                // Ctrl+Esc, not Ctrl+Shift+Esc (Task Manager) or Ctrl+Alt+Esc.
-                VK_ESCAPE
-                    if !up && !WIN_DOWN.load(Ordering::Relaxed) && held(VK_CONTROL) && !held(VK_SHIFT) && !held(VK_MENU) =>
-                {
+                // Ctrl+Esc, not Ctrl+Shift+Esc (Task Manager) or Ctrl+Alt+Esc. (A Windows key
+                // only counts if it is really held: `WIN_DOWN` can be stale after Win+L.)
+                VK_ESCAPE if !up && !win_held_now(held) && held(VK_CONTROL) && !held(VK_SHIFT) && !held(VK_MENU) => {
                     ESC_SWALLOWED.store(true, Ordering::Relaxed);
                     post(0);
                     return 1;
                 }
                 VK_ESCAPE if up && ESC_SWALLOWED.swap(false, Ordering::Relaxed) => return 1,
-                _ if !up && WIN_DOWN.load(Ordering::Relaxed) => OTHER_KEY.store(true, Ordering::Relaxed),
+                _ if !up && win_held_now(held) => OTHER_KEY.store(true, Ordering::Relaxed),
                 _ => {}
             }
         }
@@ -341,8 +394,9 @@ mod tests {
         assert_eq!(decide_e(EPress { win: false, ..win_e() }), EDecision::Pass);
     }
 
-    /// A taken press keeps its repeats and its release, whatever is held by then (the Windows key
-    /// let go first, Shift pressed meanwhile, the bar hidden); a press not taken keeps nothing.
+    /// A taken press keeps its release whatever is held by then (the Windows key let go first, the
+    /// bar hidden) and its repeats while a Windows key is really held (a swallowed press leaves E up
+    /// for GetAsyncKeyState); a press not taken keeps nothing.
     #[test]
     fn a_taken_press_keeps_its_repeats_and_release() {
         let taken = EPress { taken: true, ..win_e() };
@@ -352,6 +406,38 @@ mod tests {
         assert_eq!(decide_e(EPress { shift: true, ..taken }), EDecision::Swallow);
         assert_eq!(decide_e(EPress { active: false, explore: false, ..taken }), EDecision::Swallow);
         assert_eq!(decide_e(EPress { up: true, ..win_e() }), EDecision::Pass, "a release of a press not taken");
+    }
+
+    /// The review of e1b1c96, finding 1: after Win+L the hook never sees the Windows key's release, so
+    /// its mark stays set; a plain "e" typed after unlocking is typing (the Windows key is not REALLY
+    /// held), and the stale mark is seen as such. Either Windows key counts.
+    #[test]
+    fn after_the_lock_screen_a_plain_e_is_typing() {
+        use super::win_really_held;
+        assert!(!win_really_held(true, false), "the mark set, neither key down: stale");
+        assert!(win_really_held(true, true), "left or right Windows key really down");
+        assert!(!win_really_held(false, true), "pressed while the bar did not show (or injected)");
+        let typed = EPress { win: win_really_held(true, false), ..win_e() };
+        assert_eq!(decide_e(typed), EDecision::Pass);
+        assert_eq!(decide_e(EPress { win: win_really_held(true, true), ..win_e() }), EDecision::Take);
+    }
+
+    /// Finding 2: an E already held when a Windows key goes down is not taken on its auto-repeat (the
+    /// program in front had its press and must get its release).
+    #[test]
+    fn an_e_already_held_is_not_taken() {
+        assert_eq!(decide_e(EPress { e_was_down: true, ..win_e() }), EDecision::Pass, "a repeat of an E typed before");
+        assert_eq!(decide_e(win_e()), EDecision::Take, "a fresh press");
+    }
+
+    /// Finding 3: a taken mark whose release was never seen (secure desktop, an elevated window) is
+    /// stale at the next fresh press without a Windows key really held: cleared, the key goes on.
+    #[test]
+    fn a_stale_taken_mark_lets_the_next_e_through() {
+        let taken = EPress { taken: true, ..win_e() };
+        assert_eq!(decide_e(EPress { win: false, ..taken }), EDecision::Stale, "a plain e after a lost release");
+        assert_eq!(decide_e(EPress { e_was_down: true, ..taken }), EDecision::Stale, "E down for Windows: not our press");
+        assert_eq!(decide_e(EPress { win: true, e_was_down: false, ..taken }), EDecision::Swallow, "a repeat of our press");
     }
 
     /// Injected keys, the setting off or a look without Bevel95's folder windows (the 7 and Vista

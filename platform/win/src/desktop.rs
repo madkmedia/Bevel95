@@ -1538,13 +1538,15 @@ fn keys() -> Option<HWND> {
 /// fully see-through. Null if Windows refused (logged).
 fn make_keys_window(owner: HWND, at: (i32, i32)) -> HWND {
     use windows_sys::Win32::UI::WindowsAndMessaging::{LWA_ALPHA, SetLayeredWindowAttributes, WS_EX_LAYERED, WS_EX_TRANSPARENT};
-    let (class, mark) = (wide(KEYS_CLASS), wide("NonRudeHWND"));
+    // Named as the desktop window is, so a screen reader announces the desktop as before when the
+    // keyboard window takes the front (the review of e1b1c96).
+    let (class, mark, title) = (wide(KEYS_CLASS), wide("NonRudeHWND"), wide("Bevel95 Desktop"));
     // SAFETY: a class registered by bar::run with `keys_proc`; the handle is checked.
     unsafe {
         let hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
             class.as_ptr(),
-            null(),
+            title.as_ptr(),
             WS_POPUP,
             at.0,
             at.1,
@@ -1645,6 +1647,9 @@ pub unsafe extern "system" fn keys_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             let _ = KEYS.compare_exchange(hwnd as usize, 0, Ordering::SeqCst, Ordering::SeqCst);
             return 0;
         }
+        // Nobody closes the keyboard window from outside (it goes with the desktop window), as
+        // nobody closes the desktop window (the review of e1b1c96).
+        WM_CLOSE => return 0,
         _ => {}
     }
     // SAFETY: default handling for everything else.
@@ -2086,9 +2091,12 @@ fn rename_menu(hwnd: HWND, keyboard: bool) {
         finish_rename(hwnd, true, false);
         return;
     }
-    // The box keeps the keyboard: the keyboard window takes the front back from the menu that went
-    // (Windows hands it to the menu's owner, the keyboard window, unless something else came).
-    if renaming_now() && keys().is_some_and(|k| crate::window_list::foreground() != k) {
+    // The box keeps the keyboard: Windows hands the front back to the menu's owner, the keyboard
+    // window. Taken back here only if nothing else came to the front meanwhile (no window in front,
+    // or the desktop window itself): any other window that came forward keeps it (the review of
+    // e1b1c96).
+    let front = crate::window_list::foreground();
+    if renaming_now() && keys().is_some_and(|k| front != k) && (front.is_null() || window() == Some(front)) {
         activate(hwnd);
     }
     if let bevel_winkit::menu::Outcome::Chosen(i) = outcome {
