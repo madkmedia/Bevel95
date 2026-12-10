@@ -229,10 +229,25 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
 mod tests {
     use super::*;
 
+    /// The handles test runs alone in a process of its own: the counts are the process's, and the
+    /// other tests of this program make windows and pictures beside it (it failed so in a full
+    /// `cargo test --workspace` on 2026-12-09, and passed alone).
+    #[test]
+    fn presenting_the_orb_leaks_nothing() {
+        let me = std::env::current_exe().unwrap();
+        let out = bevel_winkit::quiet::command(me)
+            .args(["--ignored", "--exact", "orb_cap::tests::presenting_the_orb_leaks_nothing_alone", "--test-threads=1"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains("1 passed"), "{text}{}", String::from_utf8_lossy(&out.stderr));
+    }
+
     /// The orb's picture given to its window 20 times (every state, sizes 1 to 3, as look and size
     /// changes give it) leaves no picture or drawing object behind; its corners are see-through.
     #[test]
-    fn presenting_the_orb_leaks_nothing() {
+    #[ignore = "run alone by presenting_the_orb_leaks_nothing"]
+    fn presenting_the_orb_leaks_nothing_alone() {
         use windows_sys::Win32::System::Threading::{GR_GDIOBJECTS, GR_USEROBJECTS, GetCurrentProcess, GetGuiResources};
         use windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow;
         register_class();

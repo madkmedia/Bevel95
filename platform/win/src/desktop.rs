@@ -339,6 +339,31 @@ pub fn hide() {
     }
 }
 
+/// Asks Windows' own desktop to paint itself once, wallpaper and icons, after ours went (2026-12-09:
+/// a person saw Windows' desktop without its wallpaper after Bevel95's went away; the cause is not
+/// proven, this is a safeguard). Progman, and the window holding the icons if that is another,
+/// with all their children, are marked to be painted again (no waiting: nothing is painted here,
+/// RDW_UPDATENOW is not asked). Bevel95 never sets or changes the wallpaper itself.
+fn repaint_windows_desktop() {
+    use windows_sys::Win32::Graphics::Gdi::{RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow};
+    let progman = wide("Progman");
+    // SAFETY: plain calls on windows found by class; a window that went meanwhile makes them fail.
+    let (shell, icons) = unsafe { (FindWindowW(progman.as_ptr(), null()), windows_desktop()) };
+    let mut asked = 0;
+    for w in [shell, icons] {
+        if w.is_null() || (w == icons && icons == shell) {
+            continue;
+        }
+        // SAFETY: as above.
+        if unsafe { RedrawWindow(w, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN) } == 0 {
+            log_win32("RedrawWindow(Windows' desktop)");
+        } else {
+            asked += 1;
+        }
+    }
+    log(&format!("desktop: Windows' own desktop asked to paint itself again ({asked} window(s))"));
+}
+
 /// All screens together, in screen pixels.
 fn virtual_screen() -> RECT {
     // SAFETY: plain queries.
@@ -2763,6 +2788,7 @@ pub unsafe extern "system" fn desktop_proc(hwnd: HWND, msg: u32, wparam: WPARAM,
         m if m == WM_GO.id() => {
             // SAFETY: our own window, on its own thread.
             unsafe { DestroyWindow(hwnd) };
+            repaint_windows_desktop();
             return 0;
         }
         WM_DESTROY => {

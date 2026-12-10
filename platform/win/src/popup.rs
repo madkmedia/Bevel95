@@ -1567,7 +1567,8 @@ fn choose(level: usize, index: usize) {
             },
             None => return,
         },
-        // Vista's power menu: each entry carries out its choice at once, as Vista's did.
+        // Vista's power menu: Lock, Switch User and Sleep at once; Restart, Shut Down and Log Off
+        // through their question (`dialogs::vista_power`).
         Kind::VistaPower => {
             let Some(choice) = bevel_core::seven_start::vista_power_at(index) else {
                 return;

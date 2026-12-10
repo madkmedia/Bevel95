@@ -3797,7 +3797,8 @@ mod tests {
             assert_eq!(p.arrow(Part::Look(Era::Win2000), true), Some(Part::LookXp));
             let l = layout(&p, &fonts);
             assert!(l.rect(Part::LookXp).is_some() && l.rect(Part::LookSeven).is_some(), "{era:?}");
-            assert_eq!(l.rect(Part::SizeList), Some(FIVE_LOOKS.size_field));
+            assert_eq!(l.rect(Part::SizeList), Some(theme_form(&p).size_field));
+            assert!(l.rect(Part::LookVista).is_some(), "{era:?}: Vista offered since 2026-12-09");
         }
         for line in ["later_looks = yes\n", "later_looks = no\n", "later_looks = maybe\n"] {
             let (config, warnings) = crate::config::parse(line);

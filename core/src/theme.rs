@@ -158,10 +158,10 @@ impl BarStyle {
 /// The looks as a person picks them (the Theme menus, Bevel95 Settings): the three classic looks,
 /// then Windows XP and Windows 7, the 2000 look with their taskbar and Start menu (briefs 112, 114).
 /// Whether Windows Vista (2026-12-09) is offered in the Theme menus, Bevel95 Settings' Look group
-/// and the welcome, between XP and 7. Offering it changes the golden pictures of those windows and
-/// menus (their look lists only), which wait for the person's word; until then the Vista style is
-/// chosen through Quick Search ("Windows Vista look") or `bar_style = vista` in settings.txt.
-pub const VISTA_OFFERED: bool = false;
+/// and the welcome, between XP and 7. Offered since 2026-12-09 (the person's word; the golden
+/// pictures of those windows and menus redrawn with the sixth entry). Turning it off again would
+/// give back the five-look lists.
+pub const VISTA_OFFERED: bool = true;
 
 const FIVE_LOOKS: [(Era, BarStyle); 5] = [
     (Era::Win95, BarStyle::Classic),
