@@ -714,30 +714,30 @@ impl Font {
         color: u32,
         show_key: bool,
     ) -> i32 {
-        let (text, key) = split_access_key(label);
-        let shown = self.elide(&text, max_w);
+        let (shown, underline) = Self::fit_label(label, max_w, show_key, |ch| self.glyph(ch).advance);
         let width = self.draw(fb, x, y, &shown, color);
-        let cut_short = shown != text;
-        if let (true, Some(k), false) = (show_key, key, cut_short) {
-            let before: String = text.chars().take(k).collect();
-            if let Some(ch) = text.chars().nth(k) {
-                fb.hline(x + self.measure(&before), y + self.height - 1, self.glyph(ch).advance + self.overhang, color);
-            }
+        if let Some((dx, w)) = underline {
+            fb.hline(x + dx, y + self.height - 1, w + self.overhang, color);
         }
         width
+    }
+
+    /// Resolve menu access keys, ellipsis and underline positions using the same advances as drawing.
+    fn fit_label(label: &str, max_w: i32, show_key: bool, advance: impl Fn(char) -> i32) -> (String, Option<(i32, i32)>) {
+        let (text, key) = split_access_key(label);
+        let shown = Self::elide_by(&text, max_w, &advance);
+        let underline = key.filter(|_| show_key && shown == text).and_then(|k| {
+            let mut chars = text.chars();
+            let dx = chars.by_ref().take(k).map(&advance).sum();
+            chars.next().map(|ch| (dx, advance(ch)))
+        });
+        (shown, underline)
     }
 
     /// Where `draw_label` underlines the access key: from this far right of the label's start,
     /// this wide (None: no access key, or the label is cut short to `max_w`).
     pub fn key_underline(&self, label: &str, max_w: i32) -> Option<(i32, i32)> {
-        let (text, key) = split_access_key(label);
-        if self.elide(&text, max_w) != text {
-            return None;
-        }
-        let k = key?;
-        let ch = text.chars().nth(k)?;
-        let before: String = text.chars().take(k).collect();
-        Some((self.measure(&before), self.glyph(ch).advance + self.overhang))
+        Self::fit_label(label, max_w, true, |ch| self.glyph(ch).advance).1.map(|(x, w)| (x, w + self.overhang))
     }
 
     /// Width of a menu label without its access-key marker.

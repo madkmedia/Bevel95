@@ -725,14 +725,7 @@ fn capitals(font: &Font) -> (i32, i32) {
     (rows.first().copied().unwrap_or(0), rows.len() as i32)
 }
 
-/// Paints `text` with its capitals centred in the rows of `r` (the odd row below), from column `x`
-/// (at 100% the rows measured on the owner's PC).
-fn text_in(fb: &mut Framebuffer, font: &Font, x: i32, r: Rect, s: &str, color: u32) {
-    let (top, cap) = capitals(font);
-    font.draw(fb, x, r.y + (r.h - cap - 1) / 2 - top, s, color);
-}
-
-/// Where Windows 7 put each line of letters relative to `text_in`'s place, measured on the owner's
+/// Where Windows 7 put each line of letters relative to its centred capitals, measured on the owner's
 /// captures at 100..200% (brief 120; past 200% the 200% shift, PROVISIONAL): (right, down).
 #[derive(Clone, Copy)]
 enum Line {
@@ -759,11 +752,14 @@ fn shift(line: Line, q: i32) -> (i32, i32) {
     }
 }
 
-/// `text_in` at Windows 7's place for `line` at scale `q`.
+/// Centre capitals in the row. Variable names must fit the space after the icon or tree indent.
 #[allow(clippy::too_many_arguments)]
-fn line_in(fb: &mut Framebuffer, font: &Font, line: Line, q: i32, x: i32, r: Rect, s: &str, color: u32) {
-    let (dx, dy) = shift(line, q);
-    text_in(fb, font, x + dx, Rect { y: r.y + dy, ..r }, s, color);
+fn line_in(fb: &mut Framebuffer, font: &Font, line: Line, dpi: Dpi, x: i32, r: Rect, s: &str, color: u32) {
+    let (dx, dy) = shift(line, dpi.quarters());
+    let (top, cap) = capitals(font);
+    let letters = font.taskbar(dpi.segoe_px());
+    let fitted = matches!(line, Line::Program | Line::List | Line::Entry).then(|| letters.elide(s, r.right() - x - dx));
+    letters.draw(fb, x + dx, r.y + (r.h - cap - 1) / 2 - top + dy, fitted.as_deref().unwrap_or(s), color);
 }
 
 /// The search box at the scale: the theme's SearchBox picture (864) in `state` as a nine-grid over
@@ -800,7 +796,6 @@ fn paint_list(fb: &mut Framebuffer, menu: &SevenMenu, list: &List, l: &MenuLayou
     let mut sub = Framebuffer::new(a.w, a.h, 0xFFFF_FFFF);
     let at = |r: Rect| Rect::new(r.x - a.x, r.y - a.y, r.w, r.h);
     let font = menu.dpi.letters(false);
-    let q = g.dpi.quarters();
     for ((i, r), icon_box) in l.list_rows.iter().zip(&l.list_icons) {
         let row = &list.rows[*i];
         if menu.hot == Some(Hot::ListRow(*i)) {
@@ -813,7 +808,7 @@ fn paint_list(fb: &mut Framebuffer, menu: &SevenMenu, list: &List, l: &MenuLayou
         }
         // (5 columns after the picture at every measured scale)
         let name_x = b.right() + 5;
-        line_in(&mut sub, font, Line::List, q, name_x, at(Rect::new(r.x, r.y, r.w, g.list_pitch)), &row.name, LIST_TEXT);
+        line_in(&mut sub, font, Line::List, g.dpi, name_x, at(Rect::new(r.x, r.y, r.w, g.list_pitch)), &row.name, LIST_TEXT);
     }
     if let Some(s) = l.scroll {
         nine(&mut sub, SCROLL_TRACK, 0, at(s.bar), (10, 3, 0, 0), g.thick);
@@ -891,10 +886,11 @@ pub fn paint(fb: &mut Framebuffer, menu: &SevenMenu, l: &MenuLayout) {
             let (ix, iy) = (r.x + ROW_ICON_IN + (g.icon - icon.width) / 2, r.y + ROW_ICON_IN + (g.icon - icon.height) / 2);
             fb.draw_icon(icon, ix, iy);
         }
-        line_in(fb, font, Line::Program, q, name_x, *r, &row.name, PANE_TEXT);
+        let arrow_x = g.pane_last() - (16 + (7 * (q - 4) + 1) / 2);
+        let label = if row.submenu { Rect { w: arrow_x - r.x, ..*r } } else { *r };
+        line_in(fb, font, Line::Program, g.dpi, name_x, label, &row.name, PANE_TEXT);
         if row.submenu {
-            let x = g.pane_last() - (16 + (7 * (q - 4) + 1) / 2);
-            at_size(fb, submenu, 0, x, r.y + (r.h - submenu.h) / 2);
+            at_size(fb, submenu, 0, arrow_x, r.y + (r.h - submenu.h) / 2);
         }
     }
     let (arrows, line, label) = match menu.list {
@@ -903,17 +899,17 @@ pub fn paint(fb: &mut Framebuffer, menu: &SevenMenu, l: &MenuLayout) {
     };
     let arrow = by_dpi(g.dpi, arrows);
     at_size(fb, arrow, 0, 13, l.all_rows.y + (g.all_h - arrow.h - 1) / 2);
-    line_in(fb, font, line, q, name_x - 2, Rect::new(0, l.all_rows.y, 0, g.all_h - 1), label, ALL_TEXT);
+    line_in(fb, font, line, g.dpi, name_x - 2, Rect::new(0, l.all_rows.y, 0, g.all_h - 1), label, ALL_TEXT);
     // (its fourth state, the caret in it, as the menu opens; while a button is held down the box
     // has lost the focus: its first state, as the owner's capture of Shut down pressed shows)
     paint_search_box(fb, g, l.search_box, if menu.pressed { 0 } else { 3 });
-    line_in(fb, italic, Line::Hint, q, l.search_box.x + 9, l.search_box, &menu.search_hint, HINT_TEXT);
+    line_in(fb, italic, Line::Hint, g.dpi, l.search_box.x + 9, l.search_box, &menu.search_hint, HINT_TEXT);
     let names = std::iter::once(menu.user.as_str()).chain(menu.right.iter().filter_map(|e| match e {
         RightEntry::Item(s) => Some(s.as_str()),
         RightEntry::Separator => None,
     }));
     for (name, r) in names.zip(&l.entry_rows) {
-        line_in(fb, font, Line::Entry, q, g.left_w + 15, *r, name, RIGHT_TEXT);
+        line_in(fb, font, Line::Entry, g.dpi, g.left_w + 15, *r, name, RIGHT_TEXT);
     }
     // The Shut down button in its state: normal, under the pointer (also while its arrow is),
     // pressed; its arrow part likewise.
@@ -931,7 +927,7 @@ pub fn paint(fb: &mut Framebuffer, menu: &SevenMenu, l: &MenuLayout) {
     at_size(fb, glyph, 0, a.x + (a.w - 3 - glyph.w) / 2, a.y + (a.h - glyph.h) / 2);
     // Its name: in the face below the ring and the button's own top line (at 100% the row measured).
     let face = l.shut_down.inset(1, 2, 1, 1);
-    line_in(fb, font, Line::ShutDown, q, l.shut_down.x + 8, face, &menu.shut_down, SHUT_TEXT);
+    line_in(fb, font, Line::ShutDown, g.dpi, l.shut_down.x + 8, face, &menu.shut_down, SHUT_TEXT);
 }
 
 #[cfg(test)]

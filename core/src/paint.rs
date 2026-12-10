@@ -819,16 +819,26 @@ fn popup_columns(theme: &Theme, fonts: &Fonts, menu: &Menu) -> (i32, i32, i32) {
     }
 }
 
+/// Programs and folders can have Chinese shell names. Count their actual bitmap widths in
+/// both single-column and multi-column menus, retaining each look's access-key sizing rule.
+fn start_label_width(theme: &Theme, fonts: &Fonts, style: MenuStyle, entry: &MenuEntry) -> i32 {
+    let letters = entry.font(fonts).taskbar(12);
+    if style == MenuStyle::Cascade && theme.start_menu.cascade_counts_ampersands {
+        letters.measure(&entry.label)
+    } else {
+        letters.measure_label(&entry.label)
+    }
+}
+
 /// Width of every item: room for the longest label plus the style's columns around it.
 fn item_width(theme: &Theme, fonts: &Fonts, menu: &Menu, style: MenuStyle) -> i32 {
-    let labels = menu.entries.iter().filter(|e| e.kind != EntryKind::Separator);
-    let raw = style == MenuStyle::Cascade && theme.start_menu.cascade_counts_ampersands;
-    let measure = |e: &MenuEntry| if raw { e.font(fonts).measure(&e.label) } else { e.font(fonts).measure_label(&e.label) };
-    let widest = labels.map(measure).max().unwrap_or(0);
-    let widest = menu.width_labels.iter().map(|l| fonts.regular.measure_label(l)).fold(widest, i32::max);
     match style {
         MenuStyle::Popup => popup_columns(theme, fonts, menu).2,
         MenuStyle::Start | MenuStyle::StartSmall | MenuStyle::Cascade => {
+            let labels = menu.entries.iter().filter(|e| e.kind != EntryKind::Separator);
+            let widest = labels.map(|e| start_label_width(theme, fonts, style, e)).max().unwrap_or(0);
+            let letters = fonts.regular.taskbar(12);
+            let widest = menu.width_labels.iter().map(|l| letters.measure_label(l)).fold(widest, i32::max);
             let items = icon_items(theme, style);
             let widest = if style == MenuStyle::Cascade { widest.min(theme.start_menu.max_label_w) } else { widest };
             let arrows = menu.entries.iter().any(|e| e.kind == EntryKind::Submenu);
@@ -1106,10 +1116,8 @@ fn column_width(theme: &Theme, fonts: &Fonts, menu: &Menu, style: MenuStyle, mem
     if style == MenuStyle::Popup {
         return item_width(theme, fonts, menu, style);
     }
-    let raw = style == MenuStyle::Cascade && theme.start_menu.cascade_counts_ampersands;
     let entries = || members.iter().filter_map(|&i| menu.entries.get(i)).filter(|e| e.kind != EntryKind::Separator);
-    let measure = |e: &MenuEntry| if raw { e.font(fonts).measure(&e.label) } else { e.font(fonts).measure_label(&e.label) };
-    let widest = entries().map(measure).max().unwrap_or(0);
+    let widest = entries().map(|e| start_label_width(theme, fonts, style, e)).max().unwrap_or(0);
     let items = icon_items(theme, style);
     let widest = if style == MenuStyle::Cascade { widest.min(theme.start_menu.max_label_w) } else { widest };
     let arrows = entries().any(|e| e.kind == EntryKind::Submenu);
@@ -1235,6 +1243,19 @@ enum Ink {
     Gray,
 }
 
+impl Ink {
+    fn paint(self, at: (i32, i32), c: &Colors, mut draw: impl FnMut((i32, i32), u32)) {
+        match self {
+            Ink::Etched => {
+                draw((at.0 + 1, at.1 + 1), c.etch);
+                draw(at, c.shadow);
+            }
+            Ink::Gray => draw(at, c.shadow),
+            Ink::Normal(color) => draw(at, color),
+        }
+    }
+}
+
 /// A label in `ink`.
 #[allow(clippy::too_many_arguments)]
 fn menu_label(
@@ -1263,7 +1284,7 @@ fn menu_label(
         }
         return;
     }
-    let mut draw = |(x, y), color| {
+    ink.paint(at, c, |(x, y), color| {
         if overstrike {
             // The 2000 system menu makes its default command bold by striking each
             // regular glyph again one pixel to the right and advancing one extra pixel.
@@ -1282,19 +1303,7 @@ fn menu_label(
         } else {
             font.draw_label(fb, (x, y), label, max_w, color, keys);
         }
-    };
-    match ink {
-        Ink::Etched => {
-            draw((at.0 + 1, at.1 + 1), c.etch);
-            draw(at, c.shadow);
-        }
-        Ink::Gray => {
-            draw(at, c.shadow);
-        }
-        Ink::Normal(color) => {
-            draw(at, color);
-        }
-    }
+    });
 }
 
 /// Paints `menu` filling the framebuffer, as laid out by `layout_menu` (same style).
@@ -1425,7 +1434,9 @@ fn paint_menu_with(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, menu: &Me
         let text_x = r.x + items.icon_x + items.icon + items.text_gap;
         let text_y = r.y + (r.h - font.height + i32::from(m.text_round_up)) / 2;
         let max_w = if style == MenuStyle::Cascade { m.max_label_w } else { i32::MAX };
-        menu_label(fb, font, (text_x, text_y), &e.label, max_w, ink, menu.show_keys, c, false, false);
+        ink.paint((text_x, text_y), c, |at, color| {
+            font.taskbar(12).draw_label(fb, at, &e.label, max_w, color, menu.show_keys);
+        });
         if e.kind == EntryKind::Submenu {
             arrow(fb, r, if style == MenuStyle::StartSmall { &m.start_small_arrow } else { &m.arrow }, color);
         }

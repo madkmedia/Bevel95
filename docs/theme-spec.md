@@ -131,13 +131,14 @@ RetroBar and 98.css do the same).
 | Sliding buttons | a neighbour whose place changes, the dragged button at its release, every button after Esc: **100 ms**, quick at first and gentle at the end (quadratic ease-out: three quarters of the way at half the time), whole 1x pixels | same | ours (PROVISIONAL), `tasks::SLIDE_MS` |
 | Repaint while dragging or sliding | the task area only: at each move of the pointer and on a 15 ms timer (Windows' timers come about every 16 ms; measured live: 396 steps in 6.5 s), stopped at rest | same | ours, `bar::MOTION_MS` |
 
-For program-supplied task button titles and notification tips, the bar supplements
+For task button titles, notification tips and Start menu names, the bar supplements
 the theme font with a 12px Chinese bitmap face. This is a Bevel95 choice. The
 12px advance and 10px ascent come from the CN face of Z Labs Pixel 12px,
 [Build_20260519](https://github.com/Astro-2539/ZLabs-Pixel-12px/releases/tag/Build_20260519).
 The stored subset contains Han characters, Chinese punctuation and fullwidth forms.
-Bold task buttons retain the bitmap's stroke weight for legibility. The Windows 7 window list
-and tips scale the bitmap to the text size at the selected DPI.
+Bold task buttons and menu entries retain the bitmap's stroke weight for legibility.
+Start menu columns, ellipses and access-key underlines use the displayed glyph advances.
+The Windows 7 window list, Start menu and tips scale the bitmap to the text size at the selected DPI.
 
 ## Notification area and clock
 

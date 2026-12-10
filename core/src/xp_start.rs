@@ -221,13 +221,13 @@ pub fn menu_in(user: &str, pinned: &[(String, Option<Icon>)], often: &[(String, 
     let (p, o, r, body) = fit(pinned.len(), often.len(), max_h);
     let mut entries: Vec<MenuEntry> = Vec::new();
     for (name, icon) in &pinned[..p] {
-        let mut e = MenuEntry::item(name, icon.clone());
+        let mut e = MenuEntry::item(&crate::text::escape_access_keys(name), icon.clone());
         e.bold = true;
         entries.push(e);
     }
     entries.push(MenuEntry::separator());
     for (name, icon) in &often[..o] {
-        entries.push(MenuEntry::item(name, icon.clone()));
+        entries.push(MenuEntry::item(&crate::text::escape_access_keys(name), icon.clone()));
     }
     entries.push(MenuEntry::separator());
     let mut all = MenuEntry::submenu("All &Programs", None);
@@ -329,10 +329,10 @@ fn all_programs_y(body: i32) -> i32 {
 }
 
 /// Draws `text` (its access key underlined when `keys`) with its capitals' top at `cap_top`.
-fn text(fb: &mut Framebuffer, font: &Font, x: i32, cap_top: i32, label: &str, color: u32, keys: bool) {
+fn text(fb: &mut Framebuffer, font: &Font, (x, cap_top): (i32, i32), label: &str, max_w: i32, color: u32, keys: bool) {
     // Tahoma 8's capitals are 8 rows tall, standing on the baseline.
     let y = cap_top + 8 - font.ascent;
-    font.draw_label(fb, (x, y), label, i32::MAX, color, keys);
+    font.taskbar(12).draw_label(fb, (x, y), label, max_w, color, keys);
 }
 
 /// Paints the XP Start menu (`fb` `WIDTH`×`HEIGHT`).
@@ -348,7 +348,7 @@ pub fn paint(fb: &mut Framebuffer, fonts: &Fonts, menu: &Menu, layout: &MenuLayo
     lay(fb, &pic(USER_PIC, 48), 9, 9);
     if !menu.user.is_empty() {
         let big = crate::text::stored("Tahoma", 17, true);
-        let font = big.as_ref().unwrap_or(fonts.bold);
+        let font = big.as_ref().unwrap_or(fonts.bold).taskbar(17);
         let y = 21;
         // A long name ends in three dots before the band's edge (the review's doubt 13).
         let name = font.elide(&menu.user, WIDTH - 67 - 10);
@@ -394,15 +394,15 @@ pub fn paint(fb: &mut Framebuffer, fonts: &Fonts, menu: &Menu, layout: &MenuLayo
                     fb.draw_icon(icon, r.x + 6, r.y + 4);
                 }
                 let font = if entry.bold { fonts.bold } else { fonts.regular };
-                let label = font.elide(&entry.label, r.right() - 4 - (r.x + 44));
-                text(fb, font, r.x + 44, r.y + 15, &label, if hot { rgb(0xFFFFFF) } else { LEFT_TEXT }, keys);
+                let x = r.x + 44;
+                text(fb, font, (x, r.y + 15), &entry.label, r.right() - 4 - x, if hot { rgb(0xFFFFFF) } else { LEFT_TEXT }, keys);
             }
             Item::AllPrograms => {
                 // Its label right-aligned before the arrow (MoreProgramsArrow, at 129, 6 into the
                 // row on the owner's XP). Under the pointer only the arrow changes (its own lighter
                 // picture; no fill: the owner's menu-hot-allprograms).
                 let w = fonts.bold.measure("All Programs");
-                text(fb, fonts.bold, 129 - 6 - w, r.y + 13, &entry.label, LEFT_TEXT, keys);
+                text(fb, fonts.bold, (129 - 6 - w, r.y + 13), &entry.label, i32::MAX, LEFT_TEXT, keys);
                 crate::xp4::paint_part_as(crate::xp4::Master::MenuMoreArrow, fb, &pic(MORE_ARROW_PIC, 16), 2, i32::from(hot), (0, 0, 0, 0), Rect::new(129, r.y + 6, 16, 24), false);
             }
             Item::Right(which) => {
@@ -424,7 +424,7 @@ pub fn paint(fb: &mut Framebuffer, fonts: &Fonts, menu: &Menu, layout: &MenuLayo
                 };
                 lay_icon(fb, &p, crate::xp4::Master::MenuIcon(icon as u8), ix, iy);
                 let font = if bold { fonts.bold } else { fonts.regular };
-                text(fb, font, r.x + 34, r.y + 11, &entry.label, color, keys);
+                text(fb, font, (r.x + 34, r.y + 11), &entry.label, i32::MAX, color, keys);
                 if which == Right::MyRecentDocuments {
                     // Its arrow, as the classic menus' arrow: 4 rows pointing right.
                     let (ax, ay) = (r.x + 174, r.y + 12);
@@ -447,7 +447,7 @@ pub fn paint(fb: &mut Framebuffer, fonts: &Fonts, menu: &Menu, layout: &MenuLayo
                 let master = if hot { crate::xp4::Master::MenuIconHot(n) } else { crate::xp4::Master::MenuIcon(n) };
                 lay_icon(fb, &icon, master, r.x + 6, r.y + 2);
                 let label = if item == Item::LogOff { "Log Off" } else { "Turn Off Computer" };
-                text(fb, fonts.regular, r.x + 33, r.y + 10, label, rgb(0xFFFFFF), false);
+                text(fb, fonts.regular, (r.x + 33, r.y + 10), label, i32::MAX, rgb(0xFFFFFF), false);
             }
         }
     }

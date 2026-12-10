@@ -43,6 +43,26 @@ impl TaskbarFont<'_> {
         Font::elide_by(text, max_w, |ch| self.advance(ch))
     }
 
+    pub(crate) fn measure_label(&self, label: &str) -> i32 {
+        self.measure(&super::split_access_key(label).0)
+    }
+
+    pub(crate) fn draw_label(
+        &self,
+        fb: &mut Framebuffer,
+        (x, y): (i32, i32),
+        label: &str,
+        max_w: i32,
+        color: u32,
+        keys: bool,
+    ) {
+        let (shown, underline) = Font::fit_label(label, max_w, keys, |ch| self.advance(ch));
+        self.draw(fb, x, y, &shown, color);
+        if let Some((dx, w)) = underline {
+            fb.hline(x + dx, y + self.base.height - 1, w + self.base.overhang, color);
+        }
+    }
+
     pub(crate) fn draw(&self, fb: &mut Framebuffer, x: i32, y: i32, text: &str, color: u32) -> i32 {
         let top = y + self.base.ascent - ASCENT * self.px / CELL;
         let mut pen = x;
