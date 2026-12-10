@@ -38,6 +38,7 @@ pub mod overflow;
 pub mod peek;
 pub mod popup;
 pub mod preview;
+pub mod search;
 pub mod tray_drag;
 
 use crate::art::{Look, Pic as ArtPic};
