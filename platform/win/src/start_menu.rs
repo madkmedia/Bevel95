@@ -239,10 +239,11 @@ pub(crate) fn era_now() -> Era {
     Era::ALL.get(ERA.load(std::sync::atomic::Ordering::SeqCst) as usize).copied().unwrap_or(Era::Win95)
 }
 
-/// The viewer and the folder windows accompany every install; the other companions also appear
-/// in Start (each file once).
+/// The viewer, the folder windows and Program Manager accompany every install; the other companions
+/// also appear in Start (each file once). Program Manager belongs to the Windows 3.1 look (the bar
+/// starts it there): it is not one of `OWN_PROGRAMS`, so no other look's Programs menu lists it.
 pub(crate) fn companions() -> impl Iterator<Item = (&'static str, &'static str)> {
-    [("Bevel95 Help", "bevel-help.exe"), ("Bevel95 folder windows", "folders.exe")]
+    [("Bevel95 Help", "bevel-help.exe"), ("Bevel95 folder windows", "folders.exe"), ("Program Manager", "progman.exe")]
         .into_iter()
         .chain(OWN_PROGRAMS.iter().filter(|p| p.file != "folders.exe").map(|p| (p.name, p.file)))
 }

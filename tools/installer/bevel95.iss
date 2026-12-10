@@ -107,6 +107,7 @@ Source: "restore-taskbar.exe"; DestDir: "{app}"; Flags: ignoreversion uninsnever
 ; A program the person left open keeps its old file (and its old version, which still opens).
 Source: "bevel-help.exe"; DestDir: "{app}\programs"; Flags: ignoreversion uninsneveruninstall; Check: NotLeftOpen('bevel-help.exe'); BeforeInstall: WaitForFile('programs\bevel-help.exe')
 Source: "folders.exe"; DestDir: "{app}\programs"; Flags: ignoreversion uninsneveruninstall; Check: NotLeftOpen('folders.exe'); BeforeInstall: WaitForFile('programs\folders.exe')
+Source: "progman.exe"; DestDir: "{app}\programs"; Flags: ignoreversion uninsneveruninstall; Check: NotLeftOpen('progman.exe'); BeforeInstall: WaitForFile('programs\progman.exe')
 Source: "minefield.exe"; DestDir: "{app}\programs"; Flags: ignoreversion uninsneveruninstall; Check: NotLeftOpen('minefield.exe'); BeforeInstall: WaitForFile('programs\minefield.exe')
 Source: "solitaire.exe"; DestDir: "{app}\programs"; Flags: ignoreversion uninsneveruninstall; Check: NotLeftOpen('solitaire.exe'); BeforeInstall: WaitForFile('programs\solitaire.exe')
 Source: "hearts.exe"; DestDir: "{app}\programs"; Flags: ignoreversion uninsneveruninstall; Check: NotLeftOpen('hearts.exe'); BeforeInstall: WaitForFile('programs\hearts.exe')
@@ -127,6 +128,7 @@ Type: files; Name: "{app}\bevel95.old.*.dat"
 Type: files; Name: "{app}\restore-taskbar.exe"
 Type: files; Name: "{app}\programs\bevel-help.exe"
 Type: files; Name: "{app}\programs\folders.exe"
+Type: files; Name: "{app}\programs\progman.exe"
 Type: files; Name: "{app}\programs\minefield.exe"
 Type: files; Name: "{app}\programs\solitaire.exe"
 Type: files; Name: "{app}\programs\hearts.exe"
@@ -830,6 +832,7 @@ begin
   NoteIfLeft(Result, 'restore-taskbar.exe');
   NoteIfLeft(Result, 'programs\bevel-help.exe');
   NoteIfLeft(Result, 'programs\folders.exe');
+  NoteIfLeft(Result, 'programs\progman.exe');
   NoteIfLeft(Result, 'programs\minefield.exe');
   NoteIfLeft(Result, 'programs\solitaire.exe');
   NoteIfLeft(Result, 'programs\hearts.exe');

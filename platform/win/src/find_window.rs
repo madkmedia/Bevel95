@@ -234,9 +234,17 @@ pub fn open() {
     if let Some(width) = state_file::load(&state_path()).text().and_then(|text| find::read_state(&text)) {
         form.name_w = width;
     }
+    // Under the Windows 3.1 style: 3.1's dress (decisions.md, "Windows 3.1 look"), in the middle of
+    // the screen as the Task List opens (there is no Start button to open above).
+    let win31 = with_app(|app| app.bar_style.is_bar_less()).unwrap_or(false);
+    form.set_win31(win31);
     fetch_icons(&mut form);
+    let monitor = with_app(|app| app.monitor);
     // Where Run opens: in the lower left, above the Start button.
-    let opened = kit::open(FindHost { form, held: 0 }, |_, h| (monitor_left + scale.len(12), bar_top - h - scale.len(12)));
+    let opened = kit::open(FindHost { form, held: 0 }, |w, h| match (win31, monitor) {
+        (true, Some(m)) => (m.left + (m.right - m.left - w) / 2, m.top + (m.bottom - m.top - h) / 2),
+        _ => (monitor_left + scale.len(12), bar_top - h - scale.len(12)),
+    });
     if let Some(hwnd) = opened {
         // Not above every window, as the bar's other windows are: another program brought
         // forward covers it, and the Windows key brings it back.

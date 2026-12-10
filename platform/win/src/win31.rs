@@ -79,8 +79,58 @@ pub fn windows_read(windows: &[(u64, String, String, Option<Icon>, bool)]) {
     }
 }
 
+/// Program Manager was started for this stretch of the 3.1 style (it is started once each time the
+/// style comes up with Bevel95's bar in charge: at the start, a switch into the style, the way back
+/// from Windows' taskbar).
+static PROGMAN_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// This copy's Program Manager window, if it runs: a Bevel95 window titled "Program Manager" whose
+/// process is this copy's progman.exe.
+pub fn progman_window() -> Option<windows_sys::Win32::Foundation::HWND> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowExW;
+    let own = crate::start_menu::companion_program("progman.exe")?.display().to_string();
+    let (class, title) = (crate::util::wide(bevel_winkit::kit::KIT_CLASS), crate::util::wide(bevel_core::progman::TITLE));
+    let mut after = std::ptr::null_mut();
+    loop {
+        // SAFETY: terminated strings; the previous window is only a cursor.
+        let window = unsafe { FindWindowExW(std::ptr::null_mut(), after, class.as_ptr(), title.as_ptr()) };
+        if window.is_null() {
+            return None;
+        }
+        after = window;
+        if crate::window_list::program_path(window).eq_ignore_ascii_case(&own) {
+            return Some(window);
+        }
+    }
+}
+
+/// Under the 3.1 style with Bevel95's bar in charge (`active`), Program Manager is started once
+/// (it is the shell of the look); otherwise the next stretch of the style starts it again. A
+/// missing program file is logged (the 10-second look then shows the 95 bar: `win31_check`).
+pub fn keep_progman(active: bool) {
+    use std::sync::atomic::Ordering;
+    if !active {
+        PROGMAN_STARTED.store(false, Ordering::SeqCst);
+        return;
+    }
+    if PROGMAN_STARTED.swap(true, Ordering::SeqCst) || progman_window().is_some() {
+        return;
+    }
+    let Some(path) = crate::start_menu::companion_program("progman.exe") else {
+        crate::log::log("Windows 3.1: Program Manager's program file is missing");
+        return;
+    };
+    let path = path.display().to_string();
+    let spawned = bevel_winkit::worker::spawn("start Program Manager", move || crate::window_list::launch_and_wait(&path));
+    match spawned {
+        Ok(_) => crate::log::log("Windows 3.1: Program Manager is started"),
+        Err(e) => crate::log::log(&format!("Windows 3.1: could not start Program Manager: {e}")),
+    }
+}
+
 /// The 3.1 style ended: nothing is remembered for the next time.
 pub fn forget() {
+    PROGMAN_STARTED.store(false, std::sync::atomic::Ordering::SeqCst);
     if let Ok(mut o) = ORDER.lock() {
         o.clear();
     }

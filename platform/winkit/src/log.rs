@@ -366,7 +366,7 @@ pub fn is_portable_folder(exe: &Path) -> bool {
 }
 
 /// The file names of Bevel95's own programs, the only ones `PORTABLE_FLAG` is passed to.
-const OWN_PROGRAMS: [&str; 11] = ["bevel95.exe", "folders.exe", "minefield.exe", "solitaire.exe", "hearts.exe", "calculator.exe", "bevel-help.exe", "explorer-web.exe", "paint.exe", "notepad.exe", "mail.exe"];
+const OWN_PROGRAMS: [&str; 12] = ["bevel95.exe", "folders.exe", "minefield.exe", "solitaire.exe", "hearts.exe", "calculator.exe", "bevel-help.exe", "explorer-web.exe", "paint.exe", "notepad.exe", "mail.exe", "progman.exe"];
 
 /// The argument to add when this run starts `target`: `PORTABLE_FLAG` when this is a portable
 /// run and `target` is one of this copy's own programs (in the copy's folder or its `programs\`),

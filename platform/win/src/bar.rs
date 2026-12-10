@@ -3593,11 +3593,16 @@ fn win31_icons() {
 /// be up (the minimized windows' icons, the Task List's double-click). Without it the person would
 /// have no way to their windows but Alt+Tab: Bevel95's 95 bar comes back for this run (`win31_fallback`).
 fn win31_check(bar: HWND) {
-    if desktop::is_up() {
-        log("Windows 3.1: its desktop is up 10 s after the start");
+    if !desktop::is_up() {
+        win31_fallback(bar, "its desktop did not come up");
         return;
     }
-    win31_fallback(bar, "its desktop did not come up");
+    // Program Manager is the look's shell: without it nothing starts a program but Quick Search.
+    if crate::win31::progman_window().is_none() {
+        win31_fallback(bar, "Program Manager did not come up");
+        return;
+    }
+    log("Windows 3.1: its desktop and Program Manager are up 10 s after the start");
 }
 
 /// The 3.1 style cannot be shown whole (`why`): nobody is left without a taskbar. Bevel95's Windows 95
@@ -3761,6 +3766,10 @@ fn tick(bar: HWND) {
     // Windows 3.1's desktop: the minimized windows looked at three times a second.
     if ticks.is_multiple_of(3) {
         win31_icons();
+    }
+    // Windows 3.1's Program Manager: started when the style comes up (looked at every 2 s).
+    if ticks % REFRESH_TICKS == 0 {
+        crate::win31::keep_progman(with_app(|app| app.ours && app.bar_style.is_bar_less()).unwrap_or(false));
     }
     check_activated();
     crate::find_window::close_if_turned_away();
@@ -4417,6 +4426,9 @@ fn run_command(bar: HWND, code: usize, shift: bool) {
             show_ours(bar);
         }
         BarCommand::Properties => properties_window::open(),
+        // Windows 3.1's Task List (Program Manager's Switch To...), centred as Ctrl+Esc opens it.
+        BarCommand::TaskList if ours && with_app(|app| app.bar_style.is_bar_less()).unwrap_or(false) => crate::task_list::open(None),
+        BarCommand::TaskList => log("menu: the Task List belongs to the Windows 3.1 style"),
         BarCommand::Settings => properties_window::open_settings(),
         BarCommand::Find => open_find(),
         BarCommand::Run => dialogs::open(DialogKind::Run),

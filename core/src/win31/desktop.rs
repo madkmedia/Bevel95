@@ -87,8 +87,13 @@ pub fn paint_icon(fb: &mut Framebuffer, x: i32, y: i32, picture: &Icon, label: &
     let color = if selected { s.highlight_text } else { s.window_text };
     // The letters 1 in from the box's left (3 from its right), each line centred with the space it
     // was broken at (`label_lines`).
-    let (lines, _) = label_lines(font, label);
-    for (k, (line, dx)) in lines.iter().enumerate() {
+    // The desktop's icon titles round a half pixel to the right (capture 35: "(Untitled)" under
+    // "Calendar - "), Program Manager's to the left (`progman::item_label`).
+    let (lines, w) = label_lines(font, label);
+    let (n, space) = (lines.len(), font.measure(" "));
+    for (k, (line, _)) in lines.iter().enumerate() {
+        let lw = font.measure(line) + if k + 1 < n { space } else { 0 };
+        let dx = (w - lw + 1) / 2;
         font.draw(fb, b.x + 1 + dx, b.y + k as i32 * font.height, line, color);
     }
 }

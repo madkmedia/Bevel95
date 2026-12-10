@@ -122,8 +122,10 @@ pub fn paint(fb: &mut Framebuffer, x: i32, y: i32, s: &Scheme, font: &Font, entr
                 if on {
                     fb.fill(er, s.highlight);
                 }
+                // A grayed entry's letters are silver on 3.1's VGA screen (capture 34: Size,
+                // Minimize, Maximize of a minimized Calculator), not the gray of gray text.
                 let color = if *grayed {
-                    s.gray_text
+                    SILVER
                 } else if on {
                     s.highlight_text
                 } else {

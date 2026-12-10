@@ -390,6 +390,47 @@ fn win31_progman_matches_the_reference_pc() {
     r.paint(&mut fb, theme, &fonts);
     line("run-clock-minimized", compare("run-clock-minimized", "30b-dialog-run-with-run-minimized-ticked.png", &fb, win31::run::REFERENCE_PLACE), rw * rh);
 
+    // Minimized windows: one (capture 30a), three (29) and the bottom row of fourteen (31). The
+    // Clock's icon on the PC is its live clock face; Bevel95 draws CLOCK.EXE's picture.
+    let row_of = |names: &[(&str, &str)], selected: Option<usize>| {
+        let mut fb = Framebuffer::new(640, 76, win31::DEFAULT.desktop);
+        for (k, (pic, label)) in names.iter().enumerate() {
+            let (x, y) = win31::desktop::picture_at(k, 640, 480);
+            let icon = win31::program_picture(pic).unwrap();
+            win31::desktop::paint_icon(&mut fb, x, y - 404, &icon, label, selected == Some(k), &win31::DEFAULT, win31::small());
+        }
+        fb
+    };
+    let all = [
+        ("program/clock", "Clock - 6/15"),
+        ("program/write", "Write - (Untitled)"),
+        ("program/notepad", "Notepad - (Untitled)"),
+        ("program/winfile", "File Manager"),
+        ("program/control", "Control Panel"),
+        ("program/calc", "Calculator"),
+        ("program/cardfile", "Cardfile - (Untitled)"),
+        ("program/calendar", "Calendar - (Untitled)"),
+    ];
+    for (case, capture, n) in [("icons-one", "30a-one-program-minimized-clock-progman-active.png", 1), ("icons-three", "29-three-programs-minimized.png", 3), ("icons-fourteen-bottom-row", "31-fourteen-programs-minimized-two-rows-behind-progman.png", 8)] {
+        let fb = row_of(&all[..n], None);
+        line(case, compare(case, capture, &fb, (0, 404)), fb.width * fb.height);
+    }
+
+    // The system menu of a minimized Calculator over the desktop (capture 34), found in the capture by
+    // its top black line; its first entry chosen.
+    let entries = win31::menu::system_menu(false, true, false, false);
+    let (mw, mh) = win31::menu::size(win31::system(), &entries);
+    let theirs = read_capture("34-minimized-icon-calculator-clicked-system-menu.png");
+    let found = (150..440).find_map(|y| (200..600 - mw).find(|&x| (x..x + mw).all(|i| theirs.get(i, y) & 0xFF_FFFF == 0) && theirs.get(x - 1, y) & 0xFF_FFFF != 0).map(|x| (x, y)));
+    if let Some((mx, my)) = found {
+        let mut fb = Framebuffer::new(mw + 1, mh + 1, win31::DEFAULT.desktop);
+        win31::menu::paint(&mut fb, 0, 0, &win31::DEFAULT, win31::system(), &entries, Some(0));
+        println!("  system-menu-over-desktop: the PC's menu at {mx},{my}");
+        line("system-menu-over-desktop", compare("system-menu-over-desktop", "34-minimized-icon-calculator-clicked-system-menu.png", &fb, (mx, my)), (mw + 1) * (mh + 1));
+    } else {
+        println!("system-menu-over-desktop: the menu was not found in the capture");
+    }
+
     std::fs::write(out_dir().join("report-progman.txt"), report).unwrap();
 }
 
@@ -442,6 +483,90 @@ fn write_win31_previews() {
     let mut w = Framebuffer::new(m.size().0, m.size().1, 0);
     m.paint(&mut w, theme, &fonts);
     write_png(&dir.join("exit-windows.png"), &w);
+}
+
+/// Preview pictures of Program Manager, Run, Quick Search in 3.1's dress and the About box
+/// (`private/probes/win31-pc/preview/`, size 1, 640x480 or the window's size): drawn by the real
+/// painters from the 3.1 PC's groups, nothing shown on the screen.
+#[test]
+#[ignore = "writes private preview pictures"]
+fn write_progman_previews() {
+    use bevel_core::fb::Rect;
+    use bevel_core::kit::Form;
+    use bevel_core::progman::{self, menus::Command, window::ProgmanWindow};
+    use bevel_core::win31;
+    let dir = private_dir().join("probes/win31-pc/preview");
+    std::fs::create_dir_all(&dir).unwrap();
+    let regular = bevel_core::text::stored("MS Sans Serif", 11, false).unwrap();
+    let bold = bevel_core::text::stored("MS Sans Serif", 11, true).unwrap();
+    let fonts = bevel_core::text::Fonts { regular: &regular, bold: &bold };
+    let theme = bevel_core::theme::theme_in(bevel_core::theme::Era::Win95, bevel_core::theme::Depth::Sixteen);
+    let place = progman::FIRST_PLACE;
+    let window = |setup: &dyn Fn(&mut ProgmanWindow)| {
+        let mut w = ProgmanWindow::new(progman::first_desk(reference_groups()), (place.w, place.h));
+        w.loaded = true;
+        setup(&mut w);
+        progman_picture(&w)
+    };
+    // The desktop: three minimized programs along the bottom, Program Manager over it.
+    let desktop = |pm: &Framebuffer| {
+        let mut fb = Framebuffer::new(640, 480, win31::DEFAULT.desktop);
+        for (i, (pic, label)) in [("program/clock", "Clock - 6/15"), ("program/write", "Write - (Untitled)"), ("program/notepad", "Notepad - (Untitled)")].iter().enumerate() {
+            let (x, y) = win31::desktop::picture_at(i, 640, 480);
+            win31::desktop::paint_icon(&mut fb, x, y, &win31::program_picture(pic).unwrap(), label, false, &win31::DEFAULT, win31::small());
+        }
+        fb.blit(pm, place.x, place.y);
+        fb
+    };
+    let first = window(&|_| {});
+    write_png(&dir.join("progman-desktop.png"), &desktop(&first));
+    // Two groups open, tiled.
+    let tiled = window(&|w| {
+        let acc = w.desk.by_name("Accessories").unwrap();
+        w.desk.restore(acc);
+        w.command(Command::Tile);
+    });
+    write_png(&dir.join("progman-two-groups-tiled.png"), &desktop(&tiled));
+    // A group maximized inside.
+    let maximized = window(&|w| {
+        let acc = w.desk.by_name("Accessories").unwrap();
+        w.desk.maximize(acc);
+    });
+    write_png(&dir.join("progman-group-maximized.png"), &desktop(&maximized));
+    // Run over Program Manager, "notepad" typed.
+    let mut fb = desktop(&first);
+    let mut r = win31::run::RunDialog::new();
+    r.set_text("notepad");
+    let mut run = Framebuffer::new(r.size().0, r.size().1, 0);
+    r.paint(&mut run, theme, &fonts);
+    fb.blit(&run, place.x + win31::run::FROM_OWNER.0, place.y + win31::run::FROM_OWNER.1);
+    write_png(&dir.join("progman-run.png"), &fb);
+    // Quick Search in 3.1's dress, "calc" typed, in the middle of the screen.
+    let programs: Vec<bevel_core::find::Program> = ["Calculator", "Calendar", "Character Map", "Paintbrush", "Notepad"]
+        .iter()
+        .map(|n| bevel_core::find::Program { name: n.to_string(), folder: "Programs\\Accessories".into(), target: format!("{n}.lnk"), own: false, command: None, words: &[], kind: bevel_core::find::Target::Program })
+        .collect();
+    let mut q = bevel_core::find::FindWindow::new(bevel_core::theme::Era::Win95, programs, true);
+    q.set_win31(true);
+    for ch in "ca".chars() {
+        q.typed(ch);
+    }
+    q.layout(&fonts);
+    let (qw, qh) = q.size();
+    let mut quick = Framebuffer::new(qw, qh, 0);
+    q.paint(&mut quick, theme, &fonts);
+    let mut fb = desktop(&first);
+    fb.blit(&quick, (640 - qw) / 2, (480 - qh) / 2);
+    write_png(&dir.join("quick-search-31.png"), &fb);
+    // About Program Manager (PROVISIONAL).
+    let about = win31::msgbox::MessageBox::new("About Program Manager", &progman::source::about_text("0.1.14", Some(50432)), win31::msgbox::Icon::Information, &["OK"], Some(0));
+    let (aw, ah) = about.size();
+    let mut a = Framebuffer::new(aw, ah, 0);
+    about.paint(&mut a, theme, &fonts);
+    let mut fb = desktop(&first);
+    fb.blit(&a, (640 - aw) / 2, (480 - ah) / 2);
+    write_png(&dir.join("progman-about.png"), &fb);
+    let _ = Rect::new(0, 0, 0, 0);
 }
 
 #[test]

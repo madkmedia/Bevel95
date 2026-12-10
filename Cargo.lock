@@ -195,6 +195,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "progman"
+version = "0.1.14"
+dependencies = [
+ "bevel-core",
+ "bevel-winkit",
+ "windows-sys",
+]
+
+[[package]]
 name = "restore-taskbar"
 version = "0.1.14"
 dependencies = [

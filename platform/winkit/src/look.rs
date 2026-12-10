@@ -127,6 +127,11 @@ pub fn colors() -> Depth {
     settings().colors
 }
 
+/// What the Programs menu shows (`programs` in settings.txt): Program Manager's groups follow it.
+pub fn programs_shown() -> bevel_core::programs::Shown {
+    settings().programs
+}
+
 /// The same letters and theme for a caller that supplies its own era and logical scale (in the
 /// colors Bevel95 is set to).
 pub fn for_era(era: Era, scale: Scale) -> Look {

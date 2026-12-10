@@ -411,68 +411,12 @@ fn enable_shutdown_privilege() {
 /// Starts what was typed in Run: a program (with arguments), a document, a folder or an
 /// address, as Windows' Run box does. Returns false if Windows could not start it.
 fn run_command(text: &str) -> bool {
-    let text = text.trim();
-    if text.is_empty() {
-        return false;
-    }
-    // A relative name means one in the person's own folder, as in Windows' Run (which starts
-    // programs there), then the PATH and the registered programs (ShellExecute); never one in
-    // Bevel95's own folder (the second safety review of 2026-11-18, C2).
-    let home = bevel_winkit::shell::profile_folder().unwrap_or_else(std::env::temp_dir);
-    let exists = |p: &str| {
-        let w = wide(&in_folder(&home, p).to_string_lossy());
-        // SAFETY: a null-terminated path.
-        unsafe { windows_sys::Win32::Storage::FileSystem::GetFileAttributesW(w.as_ptr()) != u32::MAX }
-    };
-    // "program" args, quoted; else the longest existing prefix before a space; else the first word.
-    let (program, args) = if let Some(rest) = text.strip_prefix('"') {
-        match rest.split_once('"') {
-            Some((p, a)) => (p.to_string(), a.trim().to_string()),
-            None => (rest.to_string(), String::new()),
-        }
-    } else if exists(text) || !text.contains(' ') {
-        (text.to_string(), String::new())
-    } else {
-        let split = text.match_indices(' ').map(|(i, _)| i).rev().find(|&i| exists(&text[..i]));
-        let i = split.unwrap_or_else(|| text.find(' ').unwrap_or(text.len()));
-        (text[..i].to_string(), text[i..].trim().to_string())
-    };
-    // Found in the person's folder: handed over whole. Otherwise as typed (the PATH, App Paths).
-    let program = if exists(&program) { in_folder(&home, &program).to_string_lossy().into_owned() } else { program };
-    // One of a portable copy's own programs, typed by its path, is told where its data is.
-    let args = match crate::log::flag_for(std::path::Path::new(&program)) {
-        Some(flag) if args.is_empty() => flag.to_string(),
-        Some(flag) => format!("{args} {flag}"),
-        None => args,
-    };
-    let (verb, file, params, folder) = (wide("open"), wide(&program), wide(&args), wide(&home.to_string_lossy()));
-    let params_ptr = if args.is_empty() { null() } else { params.as_ptr() };
-    // SAFETY: valid null-terminated strings.
-    let result = unsafe {
-        windows_sys::Win32::UI::Shell::ShellExecuteW(
-            null_mut(),
-            verb.as_ptr(),
-            file.as_ptr(),
-            params_ptr,
-            folder.as_ptr(),
-            windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
-        )
-    };
-    if result as usize <= 32 {
-        log(&format!("Run: could not start {} (ShellExecute error {})", crate::log::typed_kind(text), result as usize));
-        return false;
-    }
-    log(&format!("Run: started {}", crate::log::typed_kind(text)));
-    true
+    // The one way a typed command is started, shared with Program Manager's Run (`winkit::shell`).
+    bevel_winkit::shell::run_typed(text, false)
 }
 
-/// `name` in `folder` when it is relative (no drive, not starting with a backslash); a whole path,
-/// a web address or a Windows place (shell:, ::) as it is.
-fn in_folder(folder: &std::path::Path, name: &str) -> std::path::PathBuf {
-    let p = std::path::Path::new(name);
-    let whole = p.is_absolute() || name.starts_with(['\\', '/']) || name.get(1..2) == Some(":") || name.contains("://");
-    if whole || name.starts_with("shell:") || name.starts_with("::") { p.to_path_buf() } else { folder.join(name) }
-}
+#[cfg(test)]
+use bevel_winkit::shell::in_folder;
 
 fn history_path() -> std::path::PathBuf {
     data_dir().join("run-history.txt")

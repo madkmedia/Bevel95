@@ -60,6 +60,7 @@ fn description(program: &str) -> &'static str {
         "paint" => "Bevel95 Paint",
         "notepad" => "Bevel95 Notepad",
         "mail" => "Bevel95 mail reader",
+        "progman" => "Bevel95 Program Manager",
         "restore-taskbar" => "Bevel95 Restore Windows taskbar",
         _ => panic!("no description for {program}"),
     }
@@ -97,6 +98,11 @@ fn main() {
         "notepad" => (bevel_core::notepad::icon(16), bevel_core::notepad::icon(32)),
         // Outlook Express's envelope, its 4-bit 16x16 and 32x32 pictures (Windows 98's MSIMN.EXE, group 2).
         "mail" => (bevel_core::mail::file_icon(16), bevel_core::mail::file_icon(32)),
+        // Program Manager: 3.1's PROGMAN.EXE picture (32x32, 16 colors) and the 16 made from it.
+        "progman" => {
+            let big = bevel_core::win31::program_picture("program/progman").expect("3.1's Program Manager picture");
+            (bevel_core::win31::desktop::sixteen(&big.downscaled(16)), big)
+        }
         _ => panic!("no executable icon for {program}"),
     };
 
