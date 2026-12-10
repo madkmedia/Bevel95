@@ -411,6 +411,7 @@ fn main() {
     bevel_winkit::log::started();
     // A panic on a worker thread closes the windows: none is left looking alive (decisions.md).
     bevel_winkit::panic::install(bevel_winkit::panic::close_windows_after);
+    bevel_winkit::font::extra::install();
     // A reading or saving thread that panics gives the window back (the picture can be saved).
     bevel_winkit::off_thread::on_failure(files::work_failed);
     look::dpi_aware();

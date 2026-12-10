@@ -143,6 +143,10 @@ fn main() {
     // Never Bevel95's own folder as the working folder: what Run, an address bar or a program
     // started from the bar finds by a relative name (decisions.md, "Folder windows").
     bevel_winkit::shell::start_in_profile();
+    // Characters the stored letters lack (Chinese, Japanese, Korean, Thai ...) drawn by Windows when
+    // first needed; nothing is asked of Windows here (decisions.md, "Characters the old fonts do not
+    // have").
+    bevel_winkit::font::extra::install();
     let number = |i: usize| args.get(i).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
     // The version and build first, for the diagnoses (`--restore` writes its own above; the bar
     // writes its own when it starts, after Setup: a first run leaves nothing behind until it has a

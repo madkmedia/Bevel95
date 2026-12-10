@@ -552,8 +552,9 @@ pub(crate) fn drop_down(fb: &mut Framebuffer, r: Rect, c: &Colors, pressed: bool
 pub fn wrap(font: &Font, text: &str, width: i32) -> Vec<String> {
     let mut lines = Vec::new();
     let mut line = String::new();
-    for word in text.split(' ') {
-        let candidate = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+    // Chinese and Japanese text breaks between characters too (`text::pieces`).
+    for (first, word) in text.split(' ').flat_map(|w| crate::text::pieces(w).into_iter().enumerate().map(|(k, p)| (k == 0, p))) {
+        let candidate = if line.is_empty() { word.to_string() } else if first { format!("{line} {word}") } else { format!("{line}{word}") };
         if font.measure(&candidate) <= width {
             line = candidate;
             continue;

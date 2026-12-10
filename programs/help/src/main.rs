@@ -523,6 +523,7 @@ fn main() {
     bevel_winkit::log::started();
     // A panic on a worker thread closes the windows: none is left looking alive (decisions.md).
     bevel_winkit::panic::install(bevel_winkit::panic::close_windows_after);
+    bevel_winkit::font::extra::install();
     // A double-click carries no book and should not wait for a pipe that will never arrive.
     let Some((caller, target)) = Caller::parse(args) else { return };
     look::dpi_aware();

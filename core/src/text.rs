@@ -11,6 +11,8 @@ use std::sync::LazyLock;
 
 use crate::fb::Framebuffer;
 
+pub mod extra;
+
 /// The fixed MS Sans Serif face used by classic dialog templates and HTML Help controls,
 /// even when the system caption font is Tahoma: the stored letters (`stored`), with every
 /// alphabet's, in the programs and the headless tests alike.
@@ -84,7 +86,7 @@ pub fn segoe(px: i32, italic: bool) -> &'static Font {
     READ[k].get_or_init(|| {
         let (_, italic, bytes) = STORED_CLEARTYPE[k];
         match Font::from_stored_smooth(&bytes, if italic { "Segoe UI Italic" } else { "Segoe UI" }) {
-            Ok(font) => font,
+            Ok(font) => Font { em: EmPx(STORED_CLEARTYPE[k].0), ..font },
             Err(e) => panic!("Bevel95's built-in letters cannot be read (a mistake in the program): {e}"),
         }
     })
@@ -95,7 +97,7 @@ pub fn segoe(px: i32, italic: bool) -> &'static Font {
 /// (bevel-winkit's `font::gdi::tests::regenerate_xp_caption_letters`), read once and kept.
 pub fn xp_caption() -> &'static Font {
     static FONT: LazyLock<Font> = LazyLock::new(|| match Font::from_stored_gray(&XP_CAPTION, "Trebuchet MS", true) {
-        Ok(font) => font,
+        Ok(font) => Font { em: EmPx(13), ..font },
         Err(e) => panic!("Bevel95's built-in letters cannot be read (a mistake in the program): {e}"),
     });
     &FONT
@@ -127,9 +129,9 @@ pub fn stored_list() -> impl Iterator<Item = (&'static str, i32, bool)> {
 /// of the PC's (`every_stored_font_reads` proves they all read): it stops with the reason, not in
 /// silence (the review of brief 89).
 pub fn stored(face: &str, px: i32, bold: bool) -> Option<Font> {
-    let &(name, _, _, bytes) = STORED.iter().find(|&&(f, p, b, _)| f.eq_ignore_ascii_case(face) && p == px && b == bold)?;
+    let &(name, px, _, bytes) = STORED.iter().find(|&&(f, p, b, _)| f.eq_ignore_ascii_case(face) && p == px && b == bold)?;
     match Font::from_stored(&bytes, name, bold) {
-        Ok(font) => Some(font),
+        Ok(font) => Some(Font { em: EmPx(px), ..font }),
         Err(e) => panic!("Bevel95's built-in letters cannot be read (a mistake in the program): {e}"),
     }
 }
@@ -171,6 +173,32 @@ pub struct Font {
     /// glyph, in `glyphs`' order, its ink box's share of ink, 0..=255, per pixel row by row
     /// (`ink_w` × height); empty for every other font.
     gray: Vec<Vec<u8>>,
+    /// The pixels per em the letters were drawn at (the stored faces' size; 0 where not known, then
+    /// taken from the cell): what a character the font lacks is fetched beside (`extra`).
+    em: EmPx,
+}
+
+/// A font's pixels per em. Not part of the letters' equality: two fonts with the same letters are
+/// the same letters (the stored form keeps no em; the round trips compare letters).
+#[derive(Clone, Copy, Debug, Default)]
+struct EmPx(i32);
+
+impl PartialEq for EmPx {
+    fn eq(&self, _: &EmPx) -> bool {
+        true
+    }
+}
+
+impl Eq for EmPx {}
+
+/// Which glyph `Font::glyph` chose for a character.
+enum Pick {
+    /// One of the font's own (`glyphs[i]`).
+    Own(usize),
+    /// Fetched from today's Windows (`extra`).
+    Extra(&'static extra::Extra),
+    /// An invisible mark: nothing.
+    Nothing,
 }
 
 /// The regular and bold faces of one era's UI font.
@@ -298,6 +326,25 @@ pub fn same_name(a: &str, b: &str) -> bool {
     a.chars().map(upper).eq(b.chars().map(upper))
 }
 
+/// A word (text without spaces) cut where a line may break inside it: between East Asian
+/// characters (`extra::break_before`; Chinese and Japanese names have no spaces). A word of other
+/// letters comes back whole, so wrapping by `split(' ')` and then by these pieces breaks Western
+/// text exactly as before.
+pub fn pieces(word: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut before: Option<char> = None;
+    for (i, ch) in word.char_indices() {
+        if before.is_some_and(|b| extra::break_before(b, ch)) {
+            out.push(&word[start..i]);
+            start = i;
+        }
+        before = Some(ch);
+    }
+    out.push(&word[start..]);
+    out
+}
+
 /// `text` made safe to use as a menu label: its "&"s show as they are.
 pub fn escape_access_keys(text: &str) -> String {
     text.replace('&', "&&")
@@ -322,7 +369,7 @@ impl Font {
         if glyphs.binary_search_by_key(&FALLBACK, |g| g.ch).is_err() {
             return Err(format!("{name}: needs a '{FALLBACK}' glyph"));
         }
-        Ok(Font { name, bold, height, ascent, overhang: 0, glyphs, levels: Vec::new(), gray: Vec::new() })
+        Ok(Font { name, bold, height, ascent, overhang: 0, glyphs, levels: Vec::new(), gray: Vec::new(), em: EmPx(0) })
     }
 
     /// Smoothed letters (`gray`): `glyphs` with, per glyph, its ink box's share of ink (0..=255),
@@ -391,8 +438,11 @@ impl Font {
         let mut pen = x;
         let mut cover: std::collections::BTreeMap<(i32, i32), u8> = std::collections::BTreeMap::new();
         for ch in text.chars() {
-            let Some(i) = self.glyph_index(ch) else { continue };
-            let (g, a) = (&self.glyphs[i], &self.gray[i]);
+            let (g, a) = match self.pick(ch) {
+                Pick::Own(i) => (&self.glyphs[i], &self.gray[i]),
+                Pick::Extra(e) => (&e.glyph, &e.gray),
+                Pick::Nothing => continue,
+            };
             for row in 0..self.height {
                 for col in 0..g.ink_w {
                     let v = a[(row * g.ink_w + col) as usize];
@@ -619,23 +669,55 @@ impl Font {
     }
 
     /// The glyph for `ch`. If the font does not have it: nothing for an invisible mark
-    /// (`invisible`), else the glyph of its stand-in if the font has that (`stand_in`), else
-    /// '?'. Every width and every drawing goes through here, so labels, menus, tooltips and
-    /// text fields all agree, one glyph for each character.
+    /// (`invisible`); for an East Asian character, the one fetched from today's Windows
+    /// (`extra`); else the glyph of its stand-in if the font has that (`stand_in`); else one
+    /// fetched; else '?'. Every width and every drawing goes through here, so labels, menus,
+    /// tooltips and text fields all agree, one glyph for each character.
     pub fn glyph(&self, ch: char) -> &Glyph {
-        self.glyph_index(ch).map_or(&NOTHING, |i| &self.glyphs[i])
+        match self.pick(ch) {
+            Pick::Own(i) => &self.glyphs[i],
+            Pick::Extra(e) => &e.glyph,
+            Pick::Nothing => &NOTHING,
+        }
     }
 
-    /// Where `glyph`'s choice for `ch` stands in `glyphs` (`None`: an invisible mark, nothing).
-    fn glyph_index(&self, ch: char) -> Option<usize> {
+    /// `glyph`'s choice for `ch`. Without a source of fetched characters (the headless tests) it is
+    /// the choice of before, character for character.
+    fn pick(&self, ch: char) -> Pick {
         let find = |c: char| self.glyphs.binary_search_by_key(&c, |g| g.ch).ok();
         if let Some(i) = find(ch) {
-            return Some(i);
+            return Pick::Own(i);
         }
         if invisible(ch) {
-            return None;
+            return Pick::Nothing;
         }
-        Some(stand_in(ch).and_then(find).or_else(|| find(FALLBACK)).expect("Font::new checked that '?' exists"))
+        let fetched = |font: &Font| font.extra(ch).map(Pick::Extra);
+        // The round dots as the bullet first (Bevel95's own rule), then East Asian characters
+        // fetched before the best fit (a fullwidth letter stays fullwidth), then the best fit
+        // (Windows 95's near letter: Latin letters keep the old fonts), then any other fetched.
+        let dot = matches!(ch, '\u{25CF}' | '\u{2B24}' | '\u{26AB}');
+        if !dot
+            && extra::east_asian(ch)
+            && let Some(p) = fetched(self)
+        {
+            return p;
+        }
+        if let Some(i) = stand_in(ch).and_then(find) {
+            return Pick::Own(i);
+        }
+        if !dot
+            && !extra::east_asian(ch)
+            && let Some(p) = fetched(self)
+        {
+            return p;
+        }
+        Pick::Own(find(FALLBACK).expect("Font::new checked that '?' exists"))
+    }
+
+    /// The pixels per em of the letters (the stored faces' own; else the cell less 2, as MS Sans
+    /// Serif's and Tahoma's 8 pt in a cell of 13).
+    fn em_px(&self) -> i32 {
+        if self.em.0 > 0 { self.em.0 } else { (self.height - 2).max(1) }
     }
 
     /// Width of `text` in pixels (the sum of the advances).
@@ -673,8 +755,11 @@ impl Font {
         let mut pen = x;
         let mut cover: std::collections::BTreeMap<(i32, i32), [u8; 3]> = std::collections::BTreeMap::new();
         for ch in text.chars() {
-            let Some(i) = self.glyph_index(ch) else { continue };
-            let (g, l) = (&self.glyphs[i], &self.levels[i]);
+            let (g, l) = match self.pick(ch) {
+                Pick::Own(i) => (&self.glyphs[i], &self.levels[i]),
+                Pick::Extra(e) => (&e.glyph, &e.levels),
+                Pick::Nothing => continue,
+            };
             for row in 0..self.height {
                 for col in 0..g.ink_w {
                     let p = ((row * g.ink_w + col) * 3) as usize;
@@ -1110,6 +1195,16 @@ mod tests {    use super::*;
         assert!(same_name("Readme", "README"));
         assert!(!same_name("straße", "STRASSE"));
         assert!(!same_name("Файл", "Файлы"));
+    }
+
+    #[test]
+    fn east_asian_words_break_between_characters() {
+        assert_eq!(pieces("Projects"), ["Projects"]);
+        assert_eq!(pieces(""), [""]);
+        assert_eq!(pieces("日本語"), ["日", "本", "語"]);
+        assert_eq!(pieces("新しいフォルダ.txt"), ["新", "し", "い", "フォ", "ル", "ダ.txt"]);
+        assert_eq!(pieces("「資料」"), ["「資", "料」"]);
+        assert_eq!(pieces("C中文"), ["C", "中", "文"]);
     }
 
     #[test]

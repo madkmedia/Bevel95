@@ -3175,21 +3175,27 @@ pub fn label_lines(font: &Font, name: &str, era: Era, expanded: bool) -> Vec<Str
     if expanded || era == Era::Win95 || lines.len() <= 2 {
         return lines;
     }
-    // The second line is the rest of the name, ending in "..." where it no longer fits.
-    let rest = lines[1..].join(" ");
+    // The second line is the rest of the name, ending in "..." where it no longer fits. (A name
+    // with East Asian characters is cut where its first line ends, not joined again with spaces:
+    // its lines may have broken between characters.)
+    let rest = match name.strip_prefix(lines[0].as_str()) {
+        Some(rest) if name.chars().any(crate::text::extra::east_asian) => rest.trim_start_matches(' ').to_string(),
+        _ => lines[1..].join(" "),
+    };
     vec![lines[0].clone(), font.elide(&rest, WRAP_W)]
 }
 
 /// Word-wraps `text` to `WRAP_W`; a word too long for a line is broken between letters
-/// (`break_words`) or shortened with "...".
+/// (`break_words`) or shortened with "...". Chinese and Japanese names, which have no spaces, may
+/// break between any two of their characters (`text::pieces`), as East Asian Windows broke them.
 fn wrap(font: &Font, text: &str, break_words: bool) -> Vec<String> {
     let mut lines = Vec::new();
     // A name may begin with spaces (Windows 98 named a drive without a label " (C:)"): they stay
     // in front of the first line.
     let body = text.trim_start_matches(' ');
     let mut line = text[..text.len() - body.len()].to_string();
-    for word in body.split(' ') {
-        let candidate = if line.trim().is_empty() { format!("{line}{word}") } else { format!("{line} {word}") };
+    for (first, word) in body.split(' ').flat_map(|w| crate::text::pieces(w).into_iter().enumerate().map(|(k, p)| (k == 0, p))) {
+        let candidate = if line.trim().is_empty() || !first { format!("{line}{word}") } else { format!("{line} {word}") };
         if font.measure(&candidate) <= WRAP_W {
             line = candidate;
             continue;
@@ -3363,6 +3369,13 @@ mod tests {
         assert_eq!(label_lines(&f, word, Era::Win2000, true), ["Abcdefghijk", "lmnopqrstuv", "wxyz"]);
         assert_eq!(label_lines(&f, word, Era::Win2000, false), ["Abcdefgh..."]);
         assert_eq!(label_lines(&f, "", Era::Win98, false), [""]);
+        // A Japanese and Chinese name has no spaces: it breaks between characters (never before
+        // the small "ォ"), in every look, on two lines and then "..." as a Latin name.
+        let cjk = "日本語のフォルダと中文的文件";
+        for era in [Era::Win95, Era::Win98, Era::Win2000] {
+            assert_eq!(label_lines(&f, cjk, era, false), ["日本語のフォルダと中文", "的文件"], "{era:?}");
+        }
+        assert_eq!(label_lines(&f, "フォルダフォルダフォルダフォルダフォルダフォルダ", Era::Win98, false), ["フォルダフォルダフォル", "ダフォルダフォル..."]);
     }
 
     #[test]
