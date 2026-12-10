@@ -1,4 +1,4 @@
-# vm.ps1: the reference PCs. Real Windows 95, 98 and 2000, installed from the owner's discs,
+# vm.ps1: the reference PCs. Real Windows 95, 98, 2000 and Vista, installed from your own discs,
 # run in QEMU without a window; everything goes through QEMU's control port (QMP).
 # All of it lives in private\reference\ (never in git).
 #
@@ -47,10 +47,19 @@ foreach ($needed in @($Qemu, (Join-Path $VmRoot 'vm'), (Join-Path $VmRoot 'iso')
 # DIB engine, 2000's framebuf.dll) still draws every pixel. The disks keep a snapshot
 # "highcolor-cirrus" of the earlier Cirrus/High Color state (qemu-img snapshot -a to go back,
 # with Vga = 'cirrus').
+# Vista (32 bit) runs on QEMU's ordinary PC with two emulated cores (no hardware acceleration is
+# used), Windows' own Standard VGA Graphics Adapter on the standard VGA (no WDDM driver, so Vista
+# Basic and no glass; that driver keeps the screen at 800x600 True Color), a USB tablet for exact
+# pointer places (Move-Mouse with 800 600), and an HD Audio card that plays nothing (Vista's first
+# release finds no output on it and shows the speaker crossed out). Start it with a fixed -Clock
+# so the 30-day activation grace never runs out. Do not add -Sound: the audio device is already
+# in its flags.
+$VistaFlags = @('-smp', '2', '-accel', 'tcg,thread=multi', '-audiodev', 'none,id=snd0', '-device', 'intel-hda', '-device', 'hda-duplex,audiodev=snd0')
 $VmConfig = @{
     win95   = @{ Port = 4495; Mem = 64;  Cpu = 'pentium';  Disk = '512M'; Iso = 'win95_osr2*';  Tablet = $false; Bus = 'ide'; Machine = 'pc'; Vga = 'std'; Flags = @('-accel', 'tcg,one-insn-per-tb=on') }
     win98   = @{ Port = 4498; Mem = 128; Cpu = 'pentium2,-apic'; Disk = '1G'; Iso = 'win98_first*'; Tablet = $false; Bus = 'ide'; Machine = 'pc'; Vga = 'std'; Flags = @() }
     win2000 = @{ Port = 4420; Mem = 256; Cpu = 'pentium3,-apic'; Disk = '3G'; Iso = 'win2000*';   Tablet = $false; Bus = 'ide'; Machine = 'isapc'; Vga = 'std'; Flags = @('-win2k-hack') }
+    vista   = @{ Port = 4406; Mem = 1536; Cpu = 'core2duo'; Disk = '25G'; Iso = '*vista*';     Tablet = $true;  Bus = 'ide'; Machine = 'pc';    Vga = 'std'; Flags = $VistaFlags }
 }
 
 function Get-VmIso([string]$Pattern) {

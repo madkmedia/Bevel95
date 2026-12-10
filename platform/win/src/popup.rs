@@ -91,6 +91,8 @@ pub enum Kind {
     /// Windows 7's Start menu (brief 114): entry i is `seven_start::item_at(menu, i)`; the
     /// often-used programs' targets, in the menu's order.
     SevenStart(Vec<String>),
+    /// Vista's power menu (its Start menu's arrow button): entry i is `seven_start::vista_power_at(i)`.
+    VistaPower,
     /// A folder of the Programs or Favorites menus, by entry indices from that menu down.
     Folder(Tree, Vec<usize>),
     /// Your recently opened documents.
@@ -434,6 +436,14 @@ pub fn open_start(bar: HWND, by_keyboard: bool) {
     // The room above the Start button, in the look's pixels (the later Windows' menus shorten to
     // it: the review of brief 112, finding 3).
     let room = with_app(|app| app.scale.old_fit(button.y - app.monitor.top)).unwrap_or(bevel_core::xp_start::HEIGHT);
+    // Vista's own Start menu (2026-12-09): laid out at 100% in the look's pixels, enlarged whole
+    // with the bar above size 1.
+    if with_app(|app| app.vista()).unwrap_or(false) {
+        let (kind, mut menu) = vista_start_menu(room);
+        menu.show_keys = by_keyboard;
+        open_root(bar, kind, menu, MenuStyle::SevenStart, At::StartButton(button));
+        return;
+    }
     if let Some(dpi) = with_app(|app| app.seven_menu_dpi()).flatten() {
         // Windows 7's menu is laid out and drawn at the scale, in the screen's own pixels (brief
         // 119): its room is the screen's rows above the button.
@@ -514,6 +524,27 @@ fn seven_start_menu(room: i32, dpi: bevel_core::seven::Dpi) -> (Kind, Menu) {
     (Kind::SevenStart(often.into_iter().map(|(_, t)| t).collect()), menu)
 }
 
+/// Windows Vista's Start menu (2026-12-09): the 7 menu's often-used programs and pictures (Vista's
+/// pinned Internet and E-mail not built), Vista's entries without Games (as the 7 style leaves it
+/// out: today's Windows has no such place), for a room `room` rows high at 100%.
+fn vista_start_menu(room: i32) -> (Kind, Menu) {
+    use bevel_core::seven_start;
+    let often: Vec<(String, String)> = crate::often::top(12);
+    let (_, p) = seven_start::vista_fit(often.len(), room, false);
+    let often: Vec<(String, String)> = often.into_iter().take(p).collect();
+    let files: Vec<String> = often.iter().map(|(_, t)| t.clone()).chain([crate::seven_store::DEFAULT_PROGRAM.to_string()]).collect();
+    crate::seven_store::want(crate::seven_store::Asker::Menu, &files);
+    let rows: Vec<(String, Option<bevel_core::fb::Icon>)> = often
+        .iter()
+        .map(|(n, t)| {
+            let own = is_media_player(t).then(|| bevel_core::style_pictures::seven_media_player(32));
+            (n.clone(), own.or_else(|| crate::seven_store::picture_or_default(t)))
+        })
+        .collect();
+    let menu = seven_start::vista_menu(&start_menu::user_name(), &rows, room, false);
+    (Kind::SevenStart(often.into_iter().map(|(_, t)| t).collect()), menu)
+}
+
 /// A picture with every pixel doubled (the shell's 16×16 as XP's 32×32 places).
 fn doubled(icon: &bevel_core::fb::Icon) -> bevel_core::fb::Icon {
     let (w, h) = (icon.width * 2, icon.height * 2);
@@ -539,7 +570,8 @@ fn start_menu_shown(era: Era, opts: bevel_core::config::StartOptions, small: boo
 /// Under 7 above 2 (2026-12-08) Windows 7's menus are laid out at the measured size and enlarged by
 /// its factor (`App::seven_factor`; 1 up to 2).
 fn popup_scale(app: &crate::bar::App, style: MenuStyle) -> Scale {
-    if is_seven(style) { app.seven_factor() } else { app.scale }
+    // (Vista's, 2026-12-09: their 100% picture enlarged whole, as its bar)
+    if is_seven(style) && !app.vista() { app.seven_factor() } else { app.scale }
 }
 
 fn is_seven(style: MenuStyle) -> bool {
@@ -550,16 +582,19 @@ fn is_seven(style: MenuStyle) -> bool {
 /// Windows 7's menus above 2, whose pictures are drawn at the measured size and enlarged with the
 /// menu (2026-12-08), so 1.
 fn finals_scale(app: &crate::bar::App, style: MenuStyle) -> Scale {
-    if is_seven(style) { Scale::ONE } else { popup_scale(app, style) }
+    if is_seven(style) && !app.vista() { Scale::ONE } else { popup_scale(app, style) }
 }
 
 /// Under the 7 style (brief 120): Windows' own popup menus in Windows 7's look, and a stack's list
 /// of windows as Windows 7 Basic's dark list, both at the scale in the screen's own pixels. Every
 /// other menu, and every menu under the other styles, keeps its style.
 fn seven_look(kind: &Kind, style: MenuStyle, menu: &mut Menu) -> MenuStyle {
-    let Some(dpi) = with_app(|app| app.seven_menu_dpi()).flatten() else {
+    // Under the Vista style (2026-12-09) the same menus at 100% in Vista's pictures.
+    let vista = with_app(|app| app.vista()).unwrap_or(false);
+    let Some(dpi) = with_app(|app| app.seven_menu_dpi()).flatten().or(vista.then_some(bevel_core::seven::Dpi::P100)) else {
         return style;
     };
+    menu.vista = vista;
     let seven = match (kind, style) {
         (Kind::Windows(_), _) => MenuStyle::SevenList,
         (_, MenuStyle::Popup) => MenuStyle::SevenPopup,
@@ -697,6 +732,11 @@ fn show_root(bar: HWND, kind: Kind, menu: Menu, style: MenuStyle, layout: MenuLa
             InvalidateRect(bar, null(), 0); // the Start button (or the "»") is drawn pressed now
         }
     }
+    // Vista: the orb's rows above the bar stand over the Start menu's foot, as on Vista.
+    if start {
+        crate::orb_cap::raise();
+        crate::monitor_lines::raise();
+    }
 }
 
 /// The live test's long menu (`bar::WM_TEST_LONG_MENU`, brief 92): two folders ("Long Folder",
@@ -827,6 +867,8 @@ fn submenu_of(level: usize, index: usize) -> Option<(Kind, Menu, MenuStyle)> {
             // 7's All Programs: the classic Programs cascade beside it (PROVISIONAL).
             Kind::SevenStart(..) => match bevel_core::seven_start::item_at(&parent.menu, index)? {
                 bevel_core::seven_start::Item::AllPrograms => Want::Folder(Tree::Programs, Vec::new(), app.start_programs.clone()),
+                // Vista's arrow button: its power menu, in Vista's popup look (`seven_look`).
+                bevel_core::seven_start::Item::PowerMenu => Want::Ready(Kind::VistaPower, bevel_core::seven_start::vista_power_menu(), MenuStyle::Popup),
                 _ => return None,
             },
             Kind::Test(path) => {
@@ -1525,6 +1567,16 @@ fn choose(level: usize, index: usize) {
             },
             None => return,
         },
+        // Vista's power menu: Lock, Switch User and Sleep at once; Restart, Shut Down and Log Off
+        // through their question (`dialogs::vista_power`).
+        Kind::VistaPower => {
+            let Some(choice) = bevel_core::seven_start::vista_power_at(index) else {
+                return;
+            };
+            close(false);
+            crate::dialogs::vista_power(choice);
+            return;
+        }
         Kind::Folder(tree, path) => {
             let target = with_app(|app| match app.start_tree(tree).folder_at(&path)?.entry(index)? {
                 Entry::Item(item) => Some((item.name.clone(), item.target.clone())),
@@ -1632,7 +1684,9 @@ fn choose(level: usize, index: usize) {
         Action::Theme(index) => {
             close(true);
             // SAFETY: posting to our own bar window.
-            unsafe { PostMessageW(bar, WM_BAR_THEME.id(), index, 0) };
+            // (the look by its code, `theme::look_code`: the menu's places change when Vista is offered)
+            let code = bar_menu::theme_at(index).map_or(0, |(era, style)| bevel_core::theme::look_code(era, style));
+            unsafe { PostMessageW(bar, WM_BAR_THEME.id(), code, 0) };
         }
         Action::Colors(index) => {
             close(true);
@@ -1926,6 +1980,33 @@ fn show_keys() {
     }
 }
 
+/// Vista's Start menu is open with nothing opened from it.
+fn vista_root_deepest() -> bool {
+    with_app(|app| app.menus.len() == 1 && matches!(app.menus[0].kind, Kind::SevenStart(..)) && app.menus[0].menu.seven.is_some_and(|s| s.vista)).unwrap_or(false)
+}
+
+/// Vista's Start menu (2026-12-09): Right from the left column goes to the right column's first
+/// entry (the user's name), Left from the right column back to the left column's first entry (a
+/// program, else All Programs). `None`: the key does what it does in every menu.
+fn vista_column_key(vk: u16, hover: Option<usize>) -> Option<usize> {
+    use bevel_core::seven_start::Item;
+    if !vista_root_deepest() {
+        return None;
+    }
+    with_app(|app| {
+        let menu = &app.menus[0].menu;
+        let item = hover.and_then(|i| bevel_core::seven_start::item_at(menu, i));
+        let index_of = |want: Item| (0..menu.entries.len()).find(|&i| bevel_core::seven_start::item_at(menu, i) == Some(want));
+        let left = matches!(item, None | Some(Item::Program(_) | Item::Row(_) | Item::Search | Item::Back));
+        match vk {
+            VK_RIGHT if left && menu.seven_list.is_none() => index_of(Item::User),
+            VK_LEFT if !left && !matches!(item, Some(Item::AllPrograms)) => index_of(Item::Program(0)).or_else(|| index_of(Item::AllPrograms)),
+            _ => None,
+        }
+    })
+    .flatten()
+}
+
 /// Keys always act on the deepest open menu: Up/Down move (wrapping), Right/Enter open a
 /// submenu, Left/Esc go back one level (Esc on the root closes), Enter chooses.
 fn key(vk: u16) {
@@ -1967,6 +2048,10 @@ fn key(vk: u16) {
             return seven_reveal(level);
         }
         _ => {}
+    }
+    if let Some(next) = vista_column_key(vk, hover) {
+        set_hover(level, Some(next));
+        return;
     }
     match vk {
         VK_ESCAPE if level == 0 => close(true),
@@ -2321,7 +2406,12 @@ pub unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
         }
         WM_CHAR => {
             if let Some(ch) = char::from_u32(wparam as u32).filter(|c| !c.is_control()) {
-                access_key(ch);
+                // Vista's Start menu: typing goes to its search box (Quick Search).
+                if vista_root_deepest() {
+                    crate::bar::open_find_typed(ch);
+                } else {
+                    access_key(ch);
+                }
             }
             return 0;
         }

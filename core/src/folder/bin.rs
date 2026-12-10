@@ -8,7 +8,7 @@ use crate::theme::{BarStyle, Era};
 /// style it is always Windows' own window (each look stays pure; the review of 2026-12-06, finding
 /// 2). The one rule every way into the Recycle Bin asks.
 pub fn ours_under(style: BarStyle) -> bool {
-    style != BarStyle::Seven
+    !style.is_seven_like()
 }
 
 /// What a refused command was.

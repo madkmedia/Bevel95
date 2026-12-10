@@ -486,7 +486,7 @@ mod tests {
         assert_eq!(crate::config::parse("").0.bar_style, BarStyle::Classic);
         assert_eq!(crate::config::parse("bar_style = xp\n").0.bar_style, BarStyle::Xp);
         assert_eq!(crate::config::parse("bar_style = classic\n").0.bar_style, BarStyle::Classic);
-        let (c, warnings) = crate::config::parse("bar_style = vista\n");
+        let (c, warnings) = crate::config::parse("bar_style = 8\n");
         assert_eq!(c.bar_style, BarStyle::Classic);
         assert!(!warnings.is_empty());
         assert_eq!(BarStyle::from_setting(BarStyle::Xp.setting()), Some(BarStyle::Xp));

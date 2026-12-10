@@ -50,6 +50,9 @@ pub struct Values {
     pub programs: Shown,
     /// What a lone press of the Windows key opens (Bevel95 Settings, Taskbar page).
     pub windows_key: WindowsKey,
+    /// Windows key + E opens Bevel95's own Windows Explorer (Bevel95 Settings, Taskbar page, in the
+    /// Windows key group; `win_e = classic`, 2026-12-09); off, Windows' own File Explorer.
+    pub win_e_classic: bool,
     /// A program's windows share one task button (Bevel95 Settings, Taskbar page).
     pub group: bool,
     /// Quick Search lists every entry of the Programs menu, not only its programs (Bevel95
@@ -161,6 +164,9 @@ pub enum Check {
     Desktop,
     /// Bevel95 Settings, Taskbar page: a program's windows share one button.
     Group,
+    /// Bevel95 Settings, Taskbar page, in the Windows key group: Win+E opens Bevel95's own Windows
+    /// Explorer (2026-12-09).
+    WinE,
     /// Bevel95 Settings, Taskbar page: Quick Search lists documents and web pages too.
     QuickSearchAll,
     /// Bevel95 Settings, Taskbar page: the battery's percentage beside its icon.
@@ -294,6 +300,8 @@ pub enum Part {
     LookXp,
     /// Windows 7: the 2000 look with Windows 7's taskbar and Start menu (brief 114).
     LookSeven,
+    /// Windows Vista: the 2000 look with Vista Basic's taskbar and Start menu (2026-12-09).
+    LookVista,
     /// Bevel95 Settings: the option buttons of the colors.
     Colors(Depth),
     /// Bevel95 Settings, General page: the drop-down list of the sizes (every size the menus
@@ -377,7 +385,7 @@ impl Part {
     pub fn is_option(self) -> bool {
         matches!(
             self,
-            Part::Look(_) | Part::LookXp | Part::LookSeven | Part::Colors(_) | Part::XpDrawn(_) | Part::WinKey(_) | Part::Lines(_) | Part::Shown(_)
+            Part::Look(_) | Part::LookXp | Part::LookSeven | Part::LookVista | Part::Colors(_) | Part::XpDrawn(_) | Part::WinKey(_) | Part::Lines(_) | Part::Shown(_)
         )
     }
 
@@ -428,6 +436,8 @@ fn check_label(check: Check) -> &'static str {
         Check::Desktop => "&Show the classic desktop",
         // Windows XP's own wording.
         Check::Group => "&Group similar taskbar buttons",
+        // Ours (PROVISIONAL, 2026-12-09), beside the Windows key's two choices.
+        Check::WinE => "Win+&E opens Explorer",
         // Ours (PROVISIONAL), under the group's title "Quick Search".
         Check::QuickSearchAll => "Also list &documents, web pages and uninstallers",
         // Ours (PROVISIONAL), under the group's title "Notification area" (until GitHub issue 13
@@ -564,6 +574,7 @@ fn label_of(era: Era, part: Part) -> Option<String> {
         Part::Look(e) => Some(look_label(e).to_string()),
         Part::LookXp => Some("Windows &XP".to_string()),
         Part::LookSeven => Some("Windows &7".to_string()),
+        Part::LookVista => Some("Windows &Vista".to_string()),
         Part::Colors(d) => Some(colors_label(d).to_string()),
         Part::WinKey(k) => Some(windows_key_label(k).to_string()),
         Part::Lines(s) => Some(lines_label(s).to_string()),
@@ -1026,6 +1037,10 @@ impl Properties {
                 v.era = Era::Win2000;
                 v.bar_style = crate::theme::BarStyle::Seven;
             }
+            Part::LookVista => {
+                v.era = Era::Win2000;
+                v.bar_style = crate::theme::BarStyle::Vista;
+            }
             Part::Colors(depth) => v.colors = depth,
             Part::XpDrawn(up) => v.xp_upscaled = up,
             Part::WinKey(key) => v.windows_key = key,
@@ -1106,7 +1121,7 @@ impl Properties {
         let mut stops = vec![Part::Tab(self.page)];
         for part in controls(self.era, self.xp(), self.current_page()) {
             let stop = match part {
-                Part::Look(_) | Part::LookXp | Part::LookSeven => look_part(&self.values),
+                Part::Look(_) | Part::LookXp | Part::LookSeven | Part::LookVista => look_part(&self.values),
                 Part::Colors(_) => Part::Colors(self.values.colors),
                 Part::XpDrawn(_) => Part::XpDrawn(self.values.xp_upscaled),
                 Part::WinKey(_) => Part::WinKey(self.values.windows_key),
@@ -1137,7 +1152,7 @@ impl Properties {
     /// The option button an arrow key moves to from `part` (within its group), if any.
     pub fn arrow(&self, part: Part, forward: bool) -> Option<Part> {
         let group: Vec<Part> = match part {
-            Part::Look(_) | Part::LookXp | Part::LookSeven => look_parts(),
+            Part::Look(_) | Part::LookXp | Part::LookSeven | Part::LookVista => look_parts(),
             Part::Colors(_) => Depth::ALL.iter().map(|&d| Part::Colors(d)).collect(),
             Part::XpDrawn(_) => vec![Part::XpDrawn(false), Part::XpDrawn(true)],
             Part::WinKey(_) => WindowsKey::ALL.iter().map(|&k| Part::WinKey(k)).collect(),
@@ -1240,6 +1255,7 @@ fn check_value(v: &mut Values, c: Check) -> &mut bool {
         Check::StartWithWindows => &mut v.start_with_windows,
         Check::Desktop => &mut v.desktop,
         Check::Group => &mut v.group,
+        Check::WinE => &mut v.win_e_classic,
         Check::QuickSearchAll => &mut v.quick_search_all,
         Check::BatteryPercent => &mut v.battery_percent,
         Check::UpdateCheck => &mut v.update_check,
@@ -1263,7 +1279,8 @@ fn setting_value(start: &mut StartOptions, s: Setting) -> Option<&mut bool> {
 /// The Look group's option buttons: the three classic looks, then Windows XP and Windows 7 (briefs
 /// 112, 114; hidden in 0.1.7, always offered since 0.1.8).
 fn look_parts() -> Vec<Part> {
-    Era::ALL.iter().map(|&e| Part::Look(e)).chain([Part::LookXp, Part::LookSeven]).collect()
+    let later: &[Part] = if crate::theme::VISTA_OFFERED { &[Part::LookXp, Part::LookVista, Part::LookSeven] } else { &[Part::LookXp, Part::LookSeven] };
+    Era::ALL.iter().map(|&e| Part::Look(e)).chain(later.iter().copied()).collect()
 }
 
 /// The Look group's chosen button for `values`.
@@ -1271,6 +1288,7 @@ fn look_part(values: &Values) -> Part {
     match values.bar_style {
         crate::theme::BarStyle::Xp => Part::LookXp,
         crate::theme::BarStyle::Seven => Part::LookSeven,
+        crate::theme::BarStyle::Vista => Part::LookVista,
         crate::theme::BarStyle::Classic => Part::Look(values.era),
     }
 }
@@ -1304,6 +1322,7 @@ fn controls(era: Era, xp: bool, page: Page) -> Vec<Part> {
                 .iter()
                 .map(|&k| Part::WinKey(k))
                 .chain([
+                    Part::Check(Check::WinE),
                     Part::Check(Check::Group),
                     Part::Check(Check::QuickLaunch),
                     Part::Check(Check::QuickSearchAll),
@@ -1499,8 +1518,12 @@ struct ThemeForm {
     /// The looks' option rows (part, x, y) and their click areas' height.
     looks: &'static [(Part, i32, i32)],
     look_h: i32,
-    /// The line under the groups (`XP_NOTE`), its row.
+    /// The Look and Colors groups (taller with Vista's row: `SIX_LOOKS`).
+    look_group: Rect,
+    colors_group: Rect,
+    /// The line under the groups (`XP_NOTE`, with Vista `SIX_NOTE`), its row.
     note_y: Option<i32>,
+    note: &'static str,
     size_group: Rect,
     /// The lists (21 high, as Run's and Shut Down's fields), their labels on the fields' text
     /// line (4 below the field's top).
@@ -1522,7 +1545,10 @@ const FIVE_LOOKS: ThemeForm = ThemeForm {
         (Part::LookSeven, 36, 140),
     ],
     look_h: 15,
+    look_group: LOOK_GROUP,
+    colors_group: COLORS_GROUP,
     note_y: Some(159),
+    note: XP_NOTE,
     size_group: Rect::new(24, 178, 296, 93),
     size_field: Rect::new(LIST_X, 192, 58, 21),
     way_field: Rect::new(LIST_X, 219, 312 - LIST_X, 21),
@@ -1530,9 +1556,32 @@ const FIVE_LOOKS: ThemeForm = ThemeForm {
     style_y: 279,
 };
 
+/// With Windows Vista offered (`theme::VISTA_OFFERED`, 2026-12-09): its row between XP and 7, the
+/// groups 15 taller and everything below them 15 lower.
+const SIX_LOOKS: ThemeForm = ThemeForm {
+    looks: &[
+        (Part::Look(Era::Win95), 36, 80),
+        (Part::Look(Era::Win98), 36, 95),
+        (Part::Look(Era::Win2000), 36, 110),
+        (Part::LookXp, 36, 125),
+        (Part::LookVista, 36, 140),
+        (Part::LookSeven, 36, 155),
+    ],
+    look_h: 15,
+    look_group: Rect::new(24, 68, 144, 104),
+    colors_group: Rect::new(176, 68, 144, 104),
+    note_y: Some(174),
+    note: SIX_NOTE,
+    size_group: Rect::new(24, 193, 296, 93),
+    size_field: Rect::new(LIST_X, 207, 58, 21),
+    way_field: Rect::new(LIST_X, 234, 312 - LIST_X, 21),
+    quarters_check: (36, 262),
+    style_y: 294,
+};
+
 /// The Theme page's form (one since 0.1.8; `p` kept so the callers read as before).
 fn theme_form(_p: &Properties) -> &'static ThemeForm {
-    &FIVE_LOOKS
+    if crate::theme::VISTA_OFFERED { &SIX_LOOKS } else { &FIVE_LOOKS }
 }
 
 /// The XP style's group under the Size group: its two option buttons on one row, and the plain
@@ -1543,6 +1592,7 @@ const XP_DRAWN_X: [i32; 2] = [36, 196];
 
 /// Under the Look and Colors groups: what XP and 7 are, in one plain line.
 const XP_NOTE: &str = "XP and 7: their taskbar and Start menu only, a first version.";
+const SIX_NOTE: &str = "XP, Vista and 7: taskbar and Start menu only, a first version.";
 /// The line in the XP group: whose enlargement the upscaled pictures are (brief 121).
 const XP_UPSCALED_NOTE: &str = "Upscaled: Bevel95's own enlargement, not Microsoft's.";
 const SIZE_LABEL_X: i32 = 36;
@@ -1573,6 +1623,10 @@ fn drop_frame(font: &Font, p: &Properties, list: Part) -> Option<Rect> {
 /// below it the Buttons group with its check box (as Startup's) and a line of text (as Size's).
 const KEY_GROUP: Rect = Rect::new(24, 68, 296, 68);
 const KEY_ROWS: [(WindowsKey, i32, i32); 2] = [(WindowsKey::Find, 36, 84), (WindowsKey::Start, 36, 105)];
+/// Beside the two choices (ours, PROVISIONAL, 2026-12-09): the Win+E check box on the first row and
+/// a line under its label saying what Shift does.
+const WIN_E_CHECK: (i32, i32) = (178, 84);
+const WIN_E_TEXT: &str = "Shift: Windows' own";
 /// The Buttons group holds Quick Launch's check box too, 21 below the line of text (PROVISIONAL:
 /// ours), and is 21 taller for it.
 const BUTTONS_GROUP: Rect = Rect::new(24, 144, 296, 90);
@@ -1776,6 +1830,7 @@ pub fn layout(p: &Properties, fonts: &Fonts) -> PropertiesLayout {
                 let part = Part::WinKey(key);
                 parts.push((part, Rect::new(x, y, 17 + label_w(part) + 1, 16)));
             }
+            parts.push(check(Part::Check(Check::WinE), WIN_E_CHECK.0, WIN_E_CHECK.1));
             parts.push(check(Part::Check(Check::Group), GROUP_CHECK.0, GROUP_CHECK.1));
             parts.push(check(Part::Check(Check::QuickLaunch), QUICK_LAUNCH_CHECK.0, QUICK_LAUNCH_CHECK.1));
             parts.push(check(Part::Check(Check::QuickSearchAll), SEARCH_CHECK.0, SEARCH_CHECK.1));
@@ -2205,15 +2260,15 @@ pub fn paint(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, p: &Properties,
         }
         Page::Theme => {
             let g = theme_form(p);
-            group_box(fb, c, font, LOOK_GROUP, "Look", false);
+            group_box(fb, c, font, g.look_group, "Look", false);
             for &(part, x, y) in g.looks {
                 option(fb, part, look_part(&p.values) == part, x, y);
             }
             // Brief 112: one plain line under the looks, while XP and 7 are offered.
             if let Some(y) = g.note_y {
-                lines(fb, LOOK_GROUP.x, y, &[XP_NOTE]);
+                lines(fb, g.look_group.x, y, &[g.note]);
             }
-            group_box(fb, c, font, COLORS_GROUP, "Colors", false);
+            group_box(fb, c, font, g.colors_group, "Colors", false);
             for (d, x, y) in COLORS_ROWS {
                 option(fb, Part::Colors(d), p.values.colors == d, x, y);
             }
@@ -2247,6 +2302,8 @@ pub fn paint(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, p: &Properties,
             for (key, x, y) in KEY_ROWS {
                 option(fb, Part::WinKey(key), p.values.windows_key == key, x, y);
             }
+            check(fb, Part::Check(Check::WinE), WIN_E_CHECK.0, WIN_E_CHECK.1);
+            lines(fb, WIN_E_CHECK.0 + 17, WIN_E_CHECK.1 + 22, &[WIN_E_TEXT]);
             group_box(fb, c, font, BUTTONS_GROUP, "Buttons", false);
             check(fb, Part::Check(Check::Group), GROUP_CHECK.0, GROUP_CHECK.1);
             lines(fb, 36, GROUP_CHECK.1 + 22, &[GROUP_TEXT]);
@@ -2822,6 +2879,7 @@ mod tests {
             desktop: true,
             programs: Shown::Everything,
             windows_key: WindowsKey::Find,
+            win_e_classic: true,
             group: true,
             quick_search_all: false,
             battery_percent: false,
@@ -2967,6 +3025,7 @@ mod tests {
         let stops = [
             Part::Tab(2),
             Part::WinKey(WindowsKey::Find),
+            Part::Check(Check::WinE),
             Part::Check(Check::Group),
             Part::Check(Check::QuickLaunch),
             Part::Check(Check::QuickSearchAll),
@@ -2997,6 +3056,32 @@ mod tests {
         let now = Values { group: false, ..values() };
         assert!(!Sheet::Taskbar.merge(values(), now).group);
         assert!(Sheet::Bevel95.merge(values(), now).group);
+    }
+
+    /// Win+E (2026-12-09): its box beside the Windows key's two choices, ticked by default (classic),
+    /// its access key E, its line inside the group; Bevel95 Settings puts it into effect, Taskbar
+    /// Properties leaves it as it is.
+    #[test]
+    fn the_windows_key_group_has_the_win_e_box() {
+        let mut p = Properties::new(Sheet::Bevel95, Era::Win98, values());
+        p.show_page(2);
+        assert!(p.is_checked(Check::WinE), "classic by default");
+        assert_eq!(p.access_key('e'), Some(Part::Check(Check::WinE)));
+        let tahoma = Font::parse(include_str!("../tests/fixtures/tahoma-11px.font")).unwrap();
+        for font in [crate::text::ms_sans_serif(), &tahoma] {
+            let l = layout(&p, &Fonts { regular: font, bold: font });
+            let r = l.rect(Part::Check(Check::WinE)).unwrap();
+            assert!(KEY_GROUP.contains(r.x, r.y) && r.right() <= KEY_GROUP.right() - 4, "{r:?} inside the group");
+            for (key, ..) in KEY_ROWS {
+                assert!(l.rect(Part::WinKey(key)).unwrap().right() <= r.x, "beside the choices, not over them");
+            }
+            assert!(WIN_E_CHECK.0 + 17 + font.measure(WIN_E_TEXT) <= KEY_GROUP.right() - 4, "its line fits the group");
+        }
+        assert!(p.choose(Part::Check(Check::WinE)));
+        assert!(!p.values.win_e_classic && p.enabled(Part::Apply));
+        let now = Values { win_e_classic: false, ..values() };
+        assert!(!Sheet::Bevel95.merge(now, values()).win_e_classic);
+        assert!(!Sheet::Taskbar.merge(values(), now).win_e_classic, "Taskbar Properties leaves it as in effect");
     }
 
     #[test]
@@ -3397,7 +3482,7 @@ mod tests {
     fn the_drawn_as_field_holds_every_way() {
         for face in [include_str!("../tests/fixtures/ms-sans-serif-11px.font"), include_str!("../tests/fixtures/tahoma-11px.font")] {
             let font = Font::parse(face).unwrap();
-            for g in [&FIVE_LOOKS] {
+            for g in [&FIVE_LOOKS, &SIX_LOOKS] {
                 assert!(g.way_field.right() <= g.size_group.right() - 8, "inside the group");
                 for label in [WAY_LIST_LABEL, SIZE_LIST_LABEL] {
                     assert!(SIZE_LABEL_X + font.measure_label(label) + 3 <= g.way_field.x, "after {label}");
@@ -3497,7 +3582,7 @@ mod tests {
         match part {
             Part::Check(c) => p.is_checked(c),
             Part::ListRow(i) => p.is_on(SETTINGS[i]),
-            Part::Look(_) | Part::LookXp | Part::LookSeven => look_part(v) == part,
+            Part::Look(_) | Part::LookXp | Part::LookSeven | Part::LookVista => look_part(v) == part,
             Part::Colors(d) => v.colors == d,
             Part::XpDrawn(up) => v.xp_upscaled == up,
             Part::WinKey(k) => v.windows_key == k,
@@ -3723,11 +3808,12 @@ mod tests {
         assert_eq!(crate::config::parse("bar_style = 7\n").0.bar_style, BarStyle::Seven);
         let font = Font::parse(include_str!("../tests/fixtures/tahoma-11px.font")).unwrap();
         assert!(LOOK_GROUP.x + font.measure(XP_NOTE) <= COLORS_GROUP.right(), "the line fits");
+        assert!(LOOK_GROUP.x + font.measure(SIX_NOTE) <= COLORS_GROUP.right(), "Vista's line fits");
         assert!(LOOK_GROUP.x + font.measure(XP_UPSCALED_NOTE) <= COLORS_GROUP.right(), "the upscaled line fits");
         // The review of brief 114: the Look buttons' click areas do not overlap; each row's every
         // pixel row picks its own look.
         let bold = Font::parse(include_str!("../tests/fixtures/tahoma-11px-bold.font")).unwrap();
-        for g in [&FIVE_LOOKS] {
+        for g in [theme_form(&p)] {
             let l = layout(&p, &Fonts { regular: &font, bold: &bold });
             let rects: Vec<Rect> = g.looks.iter().map(|&(part, ..)| l.rect(part).unwrap()).collect();
             for pair in rects.windows(2) {
@@ -3756,7 +3842,8 @@ mod tests {
             assert_eq!(p.arrow(Part::Look(Era::Win2000), true), Some(Part::LookXp));
             let l = layout(&p, &fonts);
             assert!(l.rect(Part::LookXp).is_some() && l.rect(Part::LookSeven).is_some(), "{era:?}");
-            assert_eq!(l.rect(Part::SizeList), Some(FIVE_LOOKS.size_field));
+            assert_eq!(l.rect(Part::SizeList), Some(theme_form(&p).size_field));
+            assert!(l.rect(Part::LookVista).is_some(), "{era:?}: Vista offered since 2026-12-09");
         }
         for line in ["later_looks = yes\n", "later_looks = no\n", "later_looks = maybe\n"] {
             let (config, warnings) = crate::config::parse(line);

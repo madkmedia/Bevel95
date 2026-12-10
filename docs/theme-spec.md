@@ -2560,3 +2560,38 @@ number (halfway up), the hot spot in the middle of its block; 7's 48-pixel pictu
 
 The 95 to XP pointers are black, white, see-through and inverted (the I-beam and the cross invert the screen); 7's
 I-beam and cross too; 7's others have alpha. The pictures side by side: `core/tests/golden/pointers-*.png`.
+
+## Windows Vista Basic's taskbar (measured 2026-12-09 on the Vista Reference PC, 800x600, 96 DPI; `core::vista`, `core/tests/vista_pc.rs`)
+
+| Part | Value |
+|---|---|
+| Bar | 30 rows; the theme's 1x30 picture (TaskBar part 1) repeated across, no fades; rows 545454, B4B5B5, a gradient 8B8C8C..48494A, 1B1D1F..17191A, last 131415 |
+| Orb | the theme's picture at x 0, 8 rows above the bar (Windows' own window); its part inside the bar x 0..59 |
+| Start button (for pointing) | x 0..53 |
+| Quick Launch | locked: buttons 23 wide over the bar's height from x 62; icon 3 in, 7 down; hot and pressed: TaskBar::Toolbar part 1 (6 states of 29, margins 6, 6, 15, 13); the task buttons from x 160 whatever the icons; the chevron 17 wide ending 2 before x 160 |
+| Task button | TaskBand::Toolbar part 1 (134x29, 6 states: normal, hot, pressed, -, front, front hot), margins 5, 5, 15, 13, laid over the bar's 30 rows from its top (rows by Windows' row rule, columns from the source column under each one's centre); its first and last columns see-through |
+| Task widths | 151 while there is room; else the room shared, the columns left over one each to the last buttons (471 columns: five of 94, 94, 94, 94, 95; four of 117, 118, 118, 118); 41 at least (the icon alone, no label), then pages with the arrows 17 wide before the notification area |
+| Button content | icon 16x16 10 in and 7 down; label 30 in, white Segoe UI 9 pt ClearType, capitals rows 10..18; cut short with "..." to 14 before the picture's right edge; pressed and in front: icon and label 1 right and 1 down |
+| Group | label "10 Notepad" (Vista's count bold); a white arrow of 7, 5, 3, 1 columns on rows 13..16, its right column 5 before the picture's right edge |
+| Notification area | no picture of its own; the arrow for hidden icons (19x20, 3 states) at its left edge, 5 down; icons 18 apart, 7 down, from 2 in (20 after the arrow); the system's icons (network, speaker) after a gap of 10 |
+| Clock | one line, white Segoe UI 9 pt ClearType, capitals rows 10..18, ending 13 before the screen's edge; its part the widest time and 18 |
+| Popup menus | Windows 7's at 100% (border 3, gutter 28, entries 22, separators 8) with Vista's own entry under the pointer (13x21, margins 6, 6, 4, 4), separator (144x6) and check background; unavailable letters 808080; shortcut texts end 9 before the edge |
+| Group list | dark (TaskBandGroupMenu part 0, margins 2, 3, 2, 3); entries 26 apart, no room above or below; icon 12 in, centred; letters 7 after it, white; 25 right of the longest name |
+| Tooltip | Tooltip part 1 (margins 4), the letters' width and 13, 20 high, letters 575757 6 in |
+
+### Windows Vista Basic's Start menu (measured 2026-12-09, `core::vista_start`)
+
+| Part | Measured |
+|---|---|
+| Window | 406 x 569 at 800x600, from the screen's left edge, its foot on the bar; shaped by its pictures' alpha (below 10 of 255 see-through), painted over black; at 100%, enlarged whole above size 1 |
+| Left part | x 0..260: StartPanel part 4 (20x360, margins 13, 6, 13, 0) to All Programs' rows; those 30 rows part 2 (20x23, margins 13, 6, 4, 18); then the search band, 37 rows: black, a 737373 line in column 1 and on the row above the foot, column 0 and the foot black |
+| Right part | x 261..405: StartPanel part 6 (8x427, margins 0, 7, 7, 2) over the whole height |
+| Pane line | part 5 (232x2) at x 20, two rows above All Programs' rows; separators part 7 (133x2) at x 269, 3 rows each |
+| Program rows | from row 11, 38 apart, the box x 11, 246 x 36; picture 32x32 2 in; name pen at x 49, its cell 10 below the box's top, 282828; at most 9 programs |
+| Right entries | from row 75 (11 without the user tile), 35 apart, +3 at a separator; box x 268, 132 x 33; name pen at x 276, cell 9 below, white; Recent Items' arrow a white triangle of 1, 2, 3, 4, 3, 2, 1 columns 12 in from the box's right and top |
+| Under the pointer | StartMenuHover::TreeView part 1 state 2 (7x74, margins 3) over the row's box, both columns and the tree; All Programs: part 12 state 1 (5x23 a state, margins 2, 2, 11, 6) at x 11, 3 below its rows' top, 246 x 23 |
+| All Programs | arrow part 3 (18x18 at 96 DPI) at x 13; "All Programs" Segoe UI bold 9 pt ClearType, ink box 71x12 at x 49, 10 below its rows' top; Back: part 17's arrow, "Back" 28x9 likewise |
+| Tree (All Programs in place) | rows 19 apart from row 11, its window as tall as its whole rows (25 rows at 569); picture 16x16 at x 13 + 19 a step, name 5 after it, its cell 2 below the row, black; scroll bar 17 wide at the pane's right edge (Windows 7's pictures) |
+| Search box | SearchBox part 1 state 4 (9x23, margins 3, 5, 5, 5) at x 7, 6 below the band's top, 254 x 24; magnifier 17x17 at the box's x + 233, y + 3; hint "Start Search" Segoe UI italic in 575757 at x + 9, y + 8 (its ink box) |
+| Buttons | explorer.exe 7051/7052/7053 (53x24 a button: normal, pressed, under the pointer; straight alpha): power at x 266, lock at x 319, 6 below the band's top; the arrow button part 19 (23x30, 3 states, margins 3) at x 372, 23 x 24, its glyph part 19's 7x9 centred |
+| User tile | its frame and picture 62x62 at x 303, row 5 || Orb above the bar | StartBottom::Button 872 (60x46 a state) laid at x 0, 8 rows above the bar's top: its 8 rows above the bar shown over what is behind with their own alpha (a window of its own, as Vista's), above the Start menu's foot |

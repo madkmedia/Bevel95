@@ -165,6 +165,23 @@ impl Dialog {
         d
     }
 
+    /// Shut Down with `choice` chosen instead of the usual first one (the Vista style's power menu:
+    /// Restart and Shut Down ask here before anything happens, 2026-12-09); a choice the look does
+    /// not list leaves the dialog as it was. The focus follows an option button to it (95, 98).
+    pub fn preselect(&mut self, choice: ShutDownChoice) {
+        if self.kind != DialogKind::ShutDown || self.xp {
+            return;
+        }
+        let Some(i) = shut_down_choices(self.era).iter().position(|c| c.0 == choice) else {
+            return;
+        };
+        self.choice = i;
+        self.list_hover = i;
+        if let Part::Option(_) = self.focus {
+            self.focus = Part::Option(i);
+        }
+    }
+
     /// How many choices the dialog offers (its option buttons, its list, or XP's buttons).
     fn choice_count(&self) -> usize {
         if self.xp { xp_choices(self.kind).len() } else { shut_down_choices(self.era).len() }
@@ -1488,6 +1505,35 @@ mod tests {
         let mut fb = Framebuffer::new(60, 20, classic.face);
         grayed_label(&mut fb, &font, classic, (2, 2), "Grayed", false);
         assert!(fb.pixels.contains(&classic.etch) && fb.pixels.contains(&classic.shadow));
+    }
+
+    /// The Vista style's power menu opens Shut Down with its choice chosen (2026-12-09): Restart
+    /// and Shut Down are asked, never carried out from one click.
+    #[test]
+    fn shut_down_opens_with_a_chosen_choice() {
+        for era in Era::ALL {
+            for &(choice, ..) in shut_down_choices(era) {
+                let mut d = Dialog::new(DialogKind::ShutDown, era);
+                d.preselect(choice);
+                assert_eq!(shut_down_choices(era)[d.choice].0, choice, "{era:?}");
+                assert_eq!(d.list_hover, d.choice);
+                if era != Era::Win2000 {
+                    assert_eq!(d.focus, Part::Option(d.choice), "{era:?}");
+                } else {
+                    assert_eq!(d.focus, Part::Choice);
+                }
+            }
+        }
+        // A choice the look does not list, Run, Log Off and XP's own windows stay as they open.
+        let mut d = Dialog::new(DialogKind::ShutDown, Era::Win2000);
+        d.preselect(ShutDownChoice::RestartDos);
+        assert_eq!(d.choice, 1);
+        let mut d = Dialog::new(DialogKind::LogOff, Era::Win2000);
+        d.preselect(ShutDownChoice::Restart);
+        assert_eq!(d.choice, 0);
+        let mut d = Dialog::new_xp(DialogKind::ShutDown);
+        d.preselect(ShutDownChoice::Restart);
+        assert_eq!(d.choice, 1);
     }
 
     #[test]

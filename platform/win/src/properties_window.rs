@@ -112,6 +112,7 @@ fn current_values() -> Option<(Values, bevel_core::theme::Era)> {
             desktop: app.desktop,
             programs: app.programs_shown,
             windows_key: app.windows_key,
+            win_e_classic: app.win_e == bevel_core::config::WinE::Classic,
             group: app.group,
             quick_search_all: app.quick_search == bevel_core::config::QuickSearch::Everything,
             battery_percent: app.battery_percent,

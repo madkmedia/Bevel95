@@ -76,9 +76,35 @@ pub fn read_again() {
     AGAIN.store(true, Ordering::SeqCst);
 }
 
-/// The owner's Desktop folder (where the desktop's New makes things).
+/// The owner's Desktop folder (where the desktop's New makes things). A live test's scratch copy
+/// shows a test folder instead (`test_desktop`).
 pub fn desktop_folder() -> Option<PathBuf> {
-    crate::start_menu::known_folder(&FOLDERID_Desktop)
+    test_folder().or_else(|| crate::start_menu::known_folder(&FOLDERID_Desktop))
+}
+
+/// A live test's own desktop folder (2026-12-09): `BEVEL95_TEST_DESKTOP` names it, and only a
+/// portable copy takes it, only a folder named "Bevel95 test..." that exists. The classic desktop then
+/// shows that folder alone (not the person's Desktop folder nor the Public Desktop), and its New,
+/// Paste and drops go there, so a live test never touches the person's own icons.
+fn test_folder() -> Option<PathBuf> {
+    static FOLDER: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    FOLDER
+        .get_or_init(|| {
+            let named = std::env::var_os("BEVEL95_TEST_DESKTOP").map(PathBuf::from);
+            let chosen = test_desktop(named, crate::portable_links::portable_folder().is_some()).filter(|p| p.is_dir());
+            if chosen.is_some() {
+                log("desktop: a live test's own desktop folder is shown (BEVEL95_TEST_DESKTOP, a portable copy)");
+            }
+            chosen
+        })
+        .clone()
+}
+
+/// The rule of `test_folder`, without the drive: the named folder, if this is a portable copy and
+/// the folder's own name begins with "Bevel95 test".
+fn test_desktop(named: Option<PathBuf>, portable: bool) -> Option<PathBuf> {
+    let named = named.filter(|_| portable)?;
+    named.file_name().is_some_and(|n| n.to_string_lossy().starts_with("Bevel95 test")).then_some(named)
 }
 
 fn run() {
@@ -151,7 +177,7 @@ fn run() {
         // download written to the Desktop sends a storm of them); a watch that fails is dropped
         // for good and the folders are read by time (the review of 2026-12-03, B2).
         pace.read_at(ms());
-        if watches.len() != WATCHED && !watch_failed {
+        if watches.len() != watched() && !watch_failed {
             watches = watch_folders();
         }
         loop {
@@ -169,7 +195,7 @@ fn run() {
                 log("desktop: Windows stopped watching a desktop folder; it is read by time");
                 watches.clear();
             }
-            let every = if watches.len() == WATCHED { BACKSTOP } else { EVERY };
+            let every = if watches.len() == watched() { BACKSTOP } else { EVERY };
             if pace.due(ms(), every.as_millis() as u64) {
                 break;
             }
@@ -182,11 +208,15 @@ fn run() {
 /// How long the desktop waits between readings while Windows watches both its folders.
 const BACKSTOP: Duration = Duration::from_secs(5);
 /// The folders watched: the owner's Desktop and the Public Desktop.
-const WATCHED: usize = 2;
+/// (A live test's own desktop folder alone: one.)
+fn watched() -> usize {
+    if test_folder().is_some() { 1 } else { 2 }
+}
 
 /// Windows' watches on the two desktop folders (fewer when one cannot be watched).
 fn watch_folders() -> Vec<bevel_winkit::change_watch::ChangeWatch> {
-    [desktop_folder(), crate::start_menu::known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_PublicDesktop)]
+    let public = if test_folder().is_some() { None } else { crate::start_menu::known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_PublicDesktop) };
+    [desktop_folder(), public]
         .into_iter()
         .flatten()
         .filter_map(|f| bevel_winkit::change_watch::ChangeWatch::new(&f))
@@ -198,7 +228,8 @@ fn watch_folders() -> Vec<bevel_winkit::change_watch::ChangeWatch> {
 /// not be read.
 fn list() -> Option<Vec<Seen>> {
     let mut out = Vec::new();
-    let folders = [crate::start_menu::known_folder(&FOLDERID_Desktop), crate::start_menu::known_folder(&FOLDERID_PublicDesktop)];
+    let public = if test_folder().is_some() { None } else { crate::start_menu::known_folder(&FOLDERID_PublicDesktop) };
+    let folders = [desktop_folder(), public];
     for (n, dir) in folders.into_iter().enumerate() {
         let Some(dir) = dir else { continue };
         match shell::list_folder(&dir) {
@@ -234,6 +265,16 @@ fn recycle_full() -> bool {
 mod tests {
     use super::*;
     use std::fs;
+
+    /// A live test's own desktop folder only in a portable copy and only by a "Bevel95 test" name.
+    #[test]
+    fn a_tests_desktop_folder_is_taken_only_so() {
+        let named = || Some(PathBuf::from(r"C:\scratch\Bevel95 test desktop"));
+        assert_eq!(test_desktop(named(), true), named());
+        assert_eq!(test_desktop(named(), false), None, "never in the installed copy");
+        assert_eq!(test_desktop(Some(PathBuf::from(r"C:\Users\Someone\Desktop")), true), None, "never another folder");
+        assert_eq!(test_desktop(None, true), None);
+    }
 
     /// The classic desktop leaves out the shortcut that starts this copy's bar (no argument, or only
     /// the portable flag), whatever its name, and keeps the exit shortcut, a shortcut to the bar

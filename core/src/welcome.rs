@@ -168,7 +168,8 @@ pub fn settings_text(answers: &Answers, held: &str) -> String {
 
 /// The settings the welcome shows or changes (the look, the bar style, each style's size, the desktop
 /// and its own boxes' lines).
-pub const ITS_KEYS: [&str; 9] = ["era", "bar_style", "scale", "scale_xp", "scale_7", "desktop", "windows_key", "update_check", "pointers"];
+pub const ITS_KEYS: [&str; 10] =
+    ["era", "bar_style", "scale", "scale_xp", "scale_7", "scale_vista", "desktop", "windows_key", "update_check", "pointers"];
 
 /// The key of a settings line (`None`: a comment or blank line).
 fn key_of(line: &str) -> Option<String> {
@@ -234,13 +235,23 @@ const SIZE_GROUP: &str = "Size";
 const KEY_GROUP: &str = "The Windows key opens";
 /// The looks, in the Theme menu's order (`theme::LOOKS`): the three classic ones in the group's
 /// first row, Windows XP and 7 in its second, under the first two.
-pub const LOOKS: [(Era, BarStyle, &str); 5] = [
+const SIX_LOOKS: [(Era, BarStyle, &str); 6] = [
+    (Era::Win95, BarStyle::Classic, "Windows 9&5"),
+    (Era::Win98, BarStyle::Classic, "Windows 9&8"),
+    (Era::Win2000, BarStyle::Classic, "Windows &2000"),
+    (Era::Win2000, BarStyle::Xp, "Windows &XP"),
+    (Era::Win2000, BarStyle::Vista, "Windows &Vista"),
+    (Era::Win2000, BarStyle::Seven, "Windows &7"),
+];
+const FIVE_LOOKS: [(Era, BarStyle, &str); 5] = [
     (Era::Win95, BarStyle::Classic, "Windows 9&5"),
     (Era::Win98, BarStyle::Classic, "Windows 9&8"),
     (Era::Win2000, BarStyle::Classic, "Windows &2000"),
     (Era::Win2000, BarStyle::Xp, "Windows &XP"),
     (Era::Win2000, BarStyle::Seven, "Windows &7"),
 ];
+/// Vista between XP and 7 once it is offered (`theme::VISTA_OFFERED`).
+pub const LOOKS: &[(Era, BarStyle, &str)] = if crate::theme::VISTA_OFFERED { &SIX_LOOKS } else { &FIVE_LOOKS };
 const LOOKS_PER_ROW: usize = 3;
 /// The whole sizes of the Size menu (`config::MENU_SCALES`): 1× to 4×. The welcome lists only those
 /// at which it fits the screen (`sizes_that_fit`), always 1×.
@@ -390,7 +401,7 @@ impl Welcome {
         match part {
             // Windows 7 shows no desktop of Bevel95's (`BarCommand::shows_nothing_under`): the
             // box is grayed with its tick kept (XP has its own desktop).
-            Part::Desktop => self.answers.style != BarStyle::Seven,
+            Part::Desktop => !self.answers.style.is_seven_like(),
             // Windows' accessibility pointers are never touched (`system_pointers::decide`).
             Part::Pointers => !self.answers.pointers.facts.accessibility,
             _ => true,
@@ -402,7 +413,7 @@ impl Welcome {
         match part {
             Part::Look(i) => {
                 let (era, style, _) = *LOOKS.get(i)?;
-                crate::theme::LOOKS.iter().position(|&l| l == (era, style)).map(Change::Look)
+                Some(Change::Look(crate::theme::look_code(era, style)))
             }
             Part::Size(i) => SIZES[..self.listed].get(i).map(|&s| Change::Size(s)),
             Part::Desktop => Some(Change::Desktop(if self.answers.desktop {
@@ -899,7 +910,7 @@ mod tests {
             }
             assert_eq!(effects, vec![Effect::Activate(Part::Look(i))], "{i}");
             let Some(Change::Look(index)) = w.welcome.change_of(Part::Look(i)) else { panic!("{i}") };
-            assert_eq!(bar_menu::theme_at(index), Some((era, style)), "the Theme menu's entry {index}");
+            assert_eq!(crate::theme::look_of_code(index), Some((era, style)), "the look's code {index}");
             c.mouse_up(&mut w, r.x + 2, r.y + 4);
         }
         // Every size: the Size menu's entry with the same size.

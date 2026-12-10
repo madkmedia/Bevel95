@@ -154,6 +154,7 @@ pub const SETTINGS_FOLDER: &str = "Windows Settings";
 const LOOK_WORDS: &[&str] = &["theme", "look", "style", "classic", "era"];
 const XP_WORDS: &[&str] = &["theme", "look", "style", "xp", "luna"];
 const SEVEN_WORDS: &[&str] = &["theme", "look", "style", "7", "seven"];
+const VISTA_WORDS: &[&str] = &["theme", "look", "style", "vista"];
 const SIZE_WORDS: &[&str] = &["size", "scale", "zoom", "bigger", "smaller", "dpi"];
 const COLORS_WORDS: &[&str] = &["color", "colors", "colour", "colours", "vga"];
 const MONITOR_LINES_WORDS: &[&str] = &["monitor lines", "monitor", "lines", "crt", "scanlines", "scan lines"];
@@ -177,11 +178,13 @@ pub fn commands() -> Vec<Command> {
     ];
     // Every look the Theme menu offers, Windows XP and Windows 7 after the classic ones (the review
     // of brief 114, a taste point the owner met: "I don't see the new themes in quick search").
-    for (era, style) in crate::theme::LOOKS {
+    // (Vista among them, also while the menus do not offer it yet: `theme::VISTA_OFFERED`)
+    for (era, style) in crate::theme::EVERY_LOOK {
         let (words, key) = match style {
             BarStyle::Classic => (LOOK_WORDS, era.setting()),
             BarStyle::Xp => (XP_WORDS, style.setting()),
             BarStyle::Seven => (SEVEN_WORDS, style.setting()),
+            BarStyle::Vista => (VISTA_WORDS, style.setting()),
         };
         out.push(Command {
             name: format!("{} look", crate::theme::look_title(era, style)),
@@ -282,6 +285,7 @@ pub fn set_style(style: BarStyle) {
         BarStyle::Classic => 0,
         BarStyle::Xp => 1,
         BarStyle::Seven => 2,
+        BarStyle::Vista => 3,
     };
     STYLE.store(n, std::sync::atomic::Ordering::Relaxed);
 }
@@ -291,6 +295,7 @@ pub fn style() -> BarStyle {
     match STYLE.load(std::sync::atomic::Ordering::Relaxed) {
         1 => BarStyle::Xp,
         2 => BarStyle::Seven,
+        3 => BarStyle::Vista,
         _ => BarStyle::Classic,
     }
 }
@@ -434,6 +439,7 @@ mod tests {
                 "Windows 98 look",
                 "Windows 2000 look",
                 "Windows XP look",
+                "Windows Vista look",
                 "Windows 7 look",
                 "Size 1\u{d7}",
                 "Size 1.25\u{d7}",
@@ -493,7 +499,7 @@ mod tests {
         assert_eq!(keys.len(), all.len());
         assert!(all.iter().all(|c| c.key.starts_with(if c.folder == FOLDER { "bevel95:" } else { "windows:" })));
         // Each look and size the menus offer.
-        for (era, style) in crate::theme::LOOKS {
+        for &(era, style) in crate::theme::LOOKS {
             assert!(all.iter().any(|c| c.action == Action::Look(era, style)));
         }
         let seven = all.iter().find(|c| c.action == Action::Look(Era::Win2000, BarStyle::Seven)).unwrap();

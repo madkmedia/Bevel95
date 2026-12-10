@@ -85,6 +85,11 @@ impl Hosted for DialogHost {
 
 /// Opens a dialog (closing one that is already open).
 pub fn open(kind: DialogKind) {
+    open_choosing(kind, None);
+}
+
+/// Opens a dialog with Shut Down's `choice` chosen (the Vista style's power menu).
+fn open_choosing(kind: DialogKind, choice: Option<ShutDownChoice>) {
     close();
     let Some((era, monitor, bar_top, style)) = with_app(|app| (app.era, app.monitor, app.bar_top_on_screen(), app.bar_style)) else {
         return;
@@ -101,7 +106,10 @@ pub fn open(kind: DialogKind) {
         DIM.with(|d| *d.borrow_mut() = Some(dim));
     }
     let history = if kind == DialogKind::Run { history() } else { Vec::new() };
-    let dialog = if xp { Dialog::new_xp(kind) } else { Dialog::new(kind, era) };
+    let mut dialog = if xp { Dialog::new_xp(kind) } else { Dialog::new(kind, era) };
+    if let Some(choice) = choice {
+        dialog.preselect(choice);
+    }
     let mut form = DialogWindow::new(dialog, history);
     // Run's list opens above the field where it would reach past the screen's bottom edge
     // (Windows' rule, measured on the reference PCs: the screen's edge, not the taskbar's top).
@@ -303,6 +311,27 @@ fn activate(part: Part) {
         _ => {}
     }
 }
+/// Carries out an entry of the Vista style's power menu (its Start menu's arrow button). Lock and
+/// Switch User both lock the session at once (today's Windows signs another account in from its lock
+/// screen); Sleep is Stand by, at once. Restart and Shut Down open the Shut Down window with that
+/// choice chosen, and Log Off the look's Log Off question, as Bevel95's other looks ask (2026-12-09:
+/// never a restart, a shut down or a log off from one click; Vista itself did them at once).
+pub fn vista_power(choice: bevel_core::seven_start::VistaPower) {
+    use bevel_core::seven_start::VistaPower;
+    match choice {
+        VistaPower::SwitchUser | VistaPower::Lock => shut_down(ShutDownChoice::SwitchUser),
+        VistaPower::Sleep => shut_down(ShutDownChoice::StandBy),
+        VistaPower::LogOff => open(DialogKind::LogOff),
+        VistaPower::Restart => open_choosing(DialogKind::ShutDown, Some(ShutDownChoice::Restart)),
+        VistaPower::ShutDown => open_choosing(DialogKind::ShutDown, Some(ShutDownChoice::ShutDown)),
+    }
+}
+
+/// Locks the session (Vista's lock button): Windows' own lock screen.
+pub fn lock() {
+    shut_down(ShutDownChoice::SwitchUser);
+}
+
 /// Shuts down, restarts, logs off or sleeps. (Windows' own shutdown.exe does the first two,
 /// so Windows asks programs with unsaved work as usual.)
 fn shut_down(choice: ShutDownChoice) {

@@ -92,6 +92,9 @@ pub struct Bar {
     /// while an icon is hidden (`Some`), and whether the area is opened out to show them all
     /// (`Some(true)`: the arrow points right). `None`: no arrow, as before.
     pub xp_arrow: Option<bool>,
+    /// Under the Vista style (2026-12-09): how many of `tray`'s last icons are the system's (the
+    /// network, the speaker, the battery), which Vista set apart from the programs' by a gap.
+    pub system_icons: usize,
 }
 
 /// A part of the bar under the pointer (XP's and 7's styles).
@@ -126,6 +129,7 @@ pub fn live_icon_boxes(theme: &Theme, fonts: &Fonts, width: i32, bar: &Bar) -> V
     match theme.bar_style {
         crate::theme::BarStyle::Xp => crate::xp::live_icon_boxes(theme, fonts, width, bar),
         crate::theme::BarStyle::Seven => crate::seven_bar::live_icon_boxes(fonts, width, bar),
+        crate::theme::BarStyle::Vista => crate::vista::live_icon_boxes(fonts, width, bar),
         crate::theme::BarStyle::Classic => Vec::new(),
     }
 }
@@ -158,6 +162,7 @@ pub fn bar_layout(theme: &Theme, fonts: &Fonts, width: i32, bar: &Bar) -> BarLay
     match theme.bar_style {
         crate::theme::BarStyle::Xp => return crate::xp::bar_layout(theme, fonts, width, bar),
         crate::theme::BarStyle::Seven => return crate::seven_bar::bar_layout(fonts, width, bar),
+        crate::theme::BarStyle::Vista => return crate::vista::bar_layout(fonts, width, bar),
         crate::theme::BarStyle::Classic => {}
     }
     let number = bar.tray_number.as_ref().filter(|(_, text)| !text.is_empty()).map(|&(i, _)| i);
@@ -171,6 +176,7 @@ pub fn paint_bar(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, bar: &Bar) 
     match theme.bar_style {
         crate::theme::BarStyle::Xp => return crate::xp::paint_bar(fb, theme, fonts, bar),
         crate::theme::BarStyle::Seven => return crate::seven_bar::paint_bar(fb, fonts, bar),
+        crate::theme::BarStyle::Vista => return crate::vista::paint_bar(fb, fonts, bar),
         crate::theme::BarStyle::Classic => {}
     }
     let c = &theme.colors;
@@ -679,6 +685,10 @@ pub struct Menu {
     pub seven_saved: Vec<MenuEntry>,
     /// The scale Windows 7's popup menus and list are drawn at (`MenuStyle::SevenPopup`, `SevenList`).
     pub seven_dpi: Option<crate::seven::Dpi>,
+    /// Under the Vista style (2026-12-09): a `SevenPopup` or `SevenList` menu in Vista's pictures
+    /// (its entry under the pointer, separator and check background; its group list) where they
+    /// differ from Windows 7's.
+    pub vista: bool,
 }
 
 /// Runs `f` with the fonts `menu` is drawn with: Explorer's bold for an Explorer menu.
@@ -1163,6 +1173,7 @@ fn paint_scrolled(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, menu: &Men
         seven_list: None,
         seven_saved: Vec::new(),
         seven_dpi: menu.seven_dpi,
+        vista: menu.vista,
     };
     let part_layout = MenuLayout {
         rects: showing.iter().filter_map(|&i| layout.rects.get(i)).map(|r| Rect::new(r.x, r.y - scroll.offset, r.w, r.h)).collect(),

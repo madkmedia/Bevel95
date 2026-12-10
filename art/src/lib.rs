@@ -42,6 +42,7 @@ mod start;
 mod system_pointers;
 mod taskbar;
 mod tray;
+mod vista;
 mod web;
 mod winhelp;
 mod xp;
@@ -60,6 +61,9 @@ pub enum Look {
     /// Windows 7 with the Windows 7 Basic theme (its taskbar and Start menu only; a first pass
     /// from published screenshots, `seven.rs`).
     Win7,
+    /// Windows Vista with the Windows Vista Basic theme (its taskbar and Start menu only; from the
+    /// Reference PC made from the person's own disc, `vista.rs`).
+    Vista,
 }
 
 /// The screen it was taken from: True Color, or that Windows on a 16-color or 256-color screen.
@@ -151,6 +155,7 @@ const GROUPS: &[&[Entry]] = &[
     xp_kinds::ENTRIES,
     xp_window::ENTRIES,
     seven::ENTRIES,
+    vista::ENTRIES,
 ];
 
 /// The picture `what` of `look` at `depth`, if there is one.
@@ -185,6 +190,7 @@ pub const IN_FILE: &[&str] = &[
     "xp/",
     "xp4/",
     "seven/",
+    "vista/",
     // The letters of every face and size but the classic looks' own (`IN_EVERY_PROGRAM`).
     "letters/",
     // The classic wallpapers (the classic desktop and Paint's Set As Wallpaper).

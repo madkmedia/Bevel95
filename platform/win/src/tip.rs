@@ -58,6 +58,28 @@ type Placer<'a> = dyn Fn(i32, i32, Rect, Rect, bevel_core::theme::Era, i32, Scal
 /// the picture is see-through and drew the rest over the tooltip's white: exact on the clock's
 /// tooltip at 100%); else the look's, enlarged, opaque.
 fn picture(app: &crate::bar::App, text: &str) -> (Framebuffer, Vec<u8>) {
+    // Vista's tooltip (2026-12-09): its own picture at 100%, its see-through corners as 7's, the
+    // whole enlarged by the size as its bar.
+    if app.vista() {
+        let (w, h) = bevel_core::seven::popup::tooltip_size_vista(text);
+        let paint = |fb: &mut Framebuffer| {
+            let behind = fb.pixels.first().copied().unwrap_or(0xFF00_0000);
+            bevel_core::seven::popup::tooltip_paint_vista(fb, text, behind);
+        };
+        let shape: Vec<u8> = crate::layered::coverage_of(w, h, paint).into_iter().map(|c| if c == 0 { 0 } else { 255 }).collect();
+        let mut fb = Framebuffer::new(w, h, 0xFFFF_FFFF);
+        paint(&mut fb);
+        let s = app.scale;
+        if s.quarters() > 4 {
+            let big = s.enlarge(&fb);
+            let big_shape = (0..big.height)
+                .flat_map(|y| (0..big.width).map(move |x| (x, y)))
+                .map(|(x, y)| shape[(s.old_in(y, h) * w + s.old_in(x, w)) as usize])
+                .collect();
+            return (big, big_shape);
+        }
+        return (fb, shape);
+    }
     if let Some(dpi) = app.seven_menu_dpi() {
         let (w, h) = bevel_core::seven::popup::tooltip_size(dpi, text);
         let paint = |fb: &mut Framebuffer| {

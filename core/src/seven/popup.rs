@@ -67,12 +67,27 @@ const RESTORE: Pic = Pic::new(11, 10, crate::art::pic_exactly::<{ 11 * 20 * 4 }>
 const LIST_FACE: Pic = Pic::new(5, 5, crate::art::pic_exactly::<{ 5 * 5 * 4 }>("seven/stack-list-1045-pm", Look::Win7));
 const LIST_HOT: Pic = Pic::new(7, 14, crate::art::pic_exactly::<{ 7 * 70 * 4 }>("seven/stack-list-hot-1034-pm", Look::Win7));
 const TIP: Pic = Pic::new(9, 22, crate::art::pic_exactly::<{ 9 * 22 * 4 }>("seven/tooltip-881-pm", Look::Win7));
+// Windows Vista's own where they differ (2026-12-09; the Reference PC's aero.msstyles): the entry
+// under the pointer (859: 13 wide, 4 states of 21, margins 6, 6, 4, 4), the separator (860: 144x6,
+// margins 0, 0, 3, 1), the check's background (857); the group's dark list (898: margins 2, 3, 2,
+// 3) and its entry under the pointer (899: 3 states of 27, margins 1, 2, 1, 1); the tooltip (771:
+// margins 4).
+const VISTA_ITEM: Pic = Pic::new(13, 21, crate::art::pic_exactly::<{ 13 * 84 * 4 }>("vista/menu-hot-pm", Look::Vista));
+const VISTA_SEPARATOR: Pic = Pic::new(144, 6, crate::art::pic_exactly::<{ 144 * 6 * 4 }>("vista/menu-separator-pm", Look::Vista));
+const VISTA_CHECK_BACK: Pic = Pic::new(7, 7, crate::art::pic_exactly::<{ 7 * 21 * 4 }>("vista/menu-check-back-pm", Look::Vista));
+const VISTA_LIST_FACE: Pic = Pic::new(53, 49, crate::art::pic_exactly::<{ 53 * 49 * 4 }>("vista/group-list-pm", Look::Vista));
+const VISTA_LIST_HOT: Pic = Pic::new(106, 27, crate::art::pic_exactly::<{ 106 * 81 * 4 }>("vista/group-list-hot-pm", Look::Vista));
+const VISTA_TIP: Pic = Pic::new(10, 22, crate::art::pic_exactly::<{ 10 * 22 * 4 }>("vista/tooltip-pm", Look::Vista));
 
 /// The letters' colours: an entry, an unavailable one (Menu part 8's), the list's, a tooltip's.
 pub const TEXT: u32 = 0xFF00_0000;
 pub const DISABLED: u32 = 0xFF6D_6D6D;
 pub const LIST_TEXT: u32 = 0xFFFF_FFFF;
 pub const TIP_TEXT: u32 = 0xFF57_5757;
+/// Vista's unavailable entries' letters (Menu part 8, states 4 to 6) and how far its shortcut
+/// texts end before the menu's right edge (the window menu's "Alt+F4").
+pub const VISTA_DISABLED: u32 = 0xFF80_8080;
+const VISTA_SHORTCUT_RIGHT: i32 = 9;
 
 /// A value measured at 100..200% (`table[q - 4]`), carried on past 200% by its last step.
 const fn measured(q: i32, table: [i32; 5]) -> i32 {
@@ -208,6 +223,11 @@ pub fn paint(fb: &mut Framebuffer, menu: &Menu, l: &MenuLayout, dpi: Dpi) {
     nine(fb, GUTTER, 0, Rect::new(g.border, g.border, g.gutter, inner.h), (0, 2, 0, 0));
     let check = CHECKS[if q <= 4 { 0 } else { 1 }];
     for (i, (e, r)) in menu.entries.iter().zip(&l.rects).enumerate() {
+        if e.kind == EntryKind::Separator && menu.vista {
+            // Vista's separator picture stretched across from the gutter (its own height, 6).
+            nine(fb, VISTA_SEPARATOR, 0, Rect::new(g.border + g.gutter, r.y + 1, w - 2 * g.border - g.gutter, VISTA_SEPARATOR.h), (0, 0, 3, 1));
+            continue;
+        }
         if e.kind == EntryKind::Separator {
             for x in g.border + g.gutter..w - g.border {
                 for sy in 0..SEPARATOR.h {
@@ -217,7 +237,9 @@ pub fn paint(fb: &mut Framebuffer, menu: &Menu, l: &MenuLayout, dpi: Dpi) {
             continue;
         }
         let hot = menu.hover == Some(i);
-        if hot {
+        if hot && menu.vista {
+            nine(fb, VISTA_ITEM, if e.disabled { 3 } else { 1 }, *r, (6, 6, 4, 4));
+        } else if hot {
             nine(fb, ITEM, if e.disabled { 3 } else { 1 }, *r, (3, 3, 3, 3));
         }
         let off = i32::from(e.disabled);
@@ -226,7 +248,7 @@ pub fn paint(fb: &mut Framebuffer, menu: &Menu, l: &MenuLayout, dpi: Dpi) {
             let side = g.check + 6;
             let back = Rect::new(g.border, r.y + (r.h - side) / 2, side, side);
             // (its states: unavailable, normal)
-            nine(fb, CHECK_BACK, 1 - off, back, (3, 3, 3, 3));
+            nine(fb, if menu.vista { VISTA_CHECK_BACK } else { CHECK_BACK }, 1 - off, back, (3, 3, 3, 3));
             let state = match mark {
                 Mark::Check => off,
                 Mark::Bullet => 2 + off,
@@ -242,12 +264,19 @@ pub fn paint(fb: &mut Framebuffer, menu: &Menu, l: &MenuLayout, dpi: Dpi) {
             };
             at_size(fb, pic, off, g.border + (g.gutter - pic.w) / 2, r.y + (r.h - pic.h) / 2);
         }
-        let color = if e.disabled { DISABLED } else { TEXT };
+        // (Vista's unavailable entries in 808080, Menu part 8's; its shortcut texts nearer the
+        // right edge: the window menu's "Alt+F4")
+        let color = match (e.disabled, menu.vista) {
+            (true, true) => VISTA_DISABLED,
+            (true, false) => DISABLED,
+            _ => TEXT,
+        };
         let (text, shortcut) = e.parts();
         let y = text_top(font, r.y, r.h, text_dy(q));
         draw_label(fb, font, g.text_x, y, text, color, menu.show_keys);
         if let Some(s) = shortcut {
-            font.draw(fb, w - g.border - 22 - font.measure(s), y, s, color);
+            let right = if menu.vista { VISTA_SHORTCUT_RIGHT } else { g.border + 22 };
+            font.draw(fb, w - right - font.measure(s), y, s, color);
         }
         if e.kind == EntryKind::Submenu {
             at_size(fb, ARROW, off, w - 19, r.y + (r.h - ARROW.h) / 2);
@@ -283,6 +312,9 @@ impl ListGeo {
 
 /// Where the list's entries go at `dpi`: one per window, each its row for pointing.
 pub fn list_layout(menu: &Menu, dpi: Dpi) -> MenuLayout {
+    if menu.vista {
+        return vista_list_layout(menu);
+    }
     let g = ListGeo::of(dpi);
     let font = dpi.letters(false);
     let letters = font.taskbar(dpi.segoe_px());
@@ -297,6 +329,9 @@ pub fn list_layout(menu: &Menu, dpi: Dpi) -> MenuLayout {
 
 /// Paints the list (`fb` as `list_layout` makes it).
 pub fn list_paint(fb: &mut Framebuffer, menu: &Menu, l: &MenuLayout, dpi: Dpi) {
+    if menu.vista {
+        return vista_list_paint(fb, menu, l);
+    }
     let g = ListGeo::of(dpi);
     let font = dpi.letters(false);
     nine(fb, LIST_FACE, 0, Rect::new(0, 0, l.width, l.height), (2, 2, 2, 2));
@@ -315,6 +350,39 @@ pub fn list_paint(fb: &mut Framebuffer, menu: &Menu, l: &MenuLayout, dpi: Dpi) {
     }
 }
 
+/// Windows Vista Basic's group list at 100% (2026-12-09; the Reference PC's capture of a group of
+/// two Notepads): entries 26 apart with no room above and below, the picture 12 in and centred in
+/// its entry, the letters 7 after it; 25 right of the longest name (PROVISIONAL: one capture).
+const VISTA_LIST_PITCH: i32 = 26;
+const VISTA_LIST_ICON_X: i32 = 12;
+const VISTA_LIST_TEXT_GAP: i32 = 7;
+const VISTA_LIST_RIGHT: i32 = 25;
+
+fn vista_list_layout(menu: &Menu) -> MenuLayout {
+    let font = Dpi::P100.letters(false);
+    let widest = menu.entries.iter().map(|e| font.measure(&split_access_key(&e.label).0)).max().unwrap_or(0);
+    let width = VISTA_LIST_ICON_X + 16 + VISTA_LIST_TEXT_GAP + widest + VISTA_LIST_RIGHT;
+    let rects: Vec<Rect> = (0..menu.entries.len() as i32).map(|k| Rect::new(0, k * VISTA_LIST_PITCH, width, VISTA_LIST_PITCH)).collect();
+    let height = VISTA_LIST_PITCH * menu.entries.len() as i32;
+    MenuLayout { width, height, rects, shortcut_x: 0, frame: 0, columns: vec![(0, width)], lines: Vec::new(), scroll: None }
+}
+
+fn vista_list_paint(fb: &mut Framebuffer, menu: &Menu, l: &MenuLayout) {
+    let font = Dpi::P100.letters(false);
+    nine(fb, VISTA_LIST_FACE, 0, Rect::new(0, 0, l.width, l.height), (2, 3, 2, 3));
+    for (i, (e, r)) in menu.entries.iter().zip(&l.rects).enumerate() {
+        if menu.hover == Some(i) {
+            // (its second state: PROVISIONAL, no capture shows an entry under the pointer)
+            nine(fb, VISTA_LIST_HOT, 1, Rect::new(r.x + 2, r.y + 1, r.w - 4, r.h - 1), (1, 2, 1, 1));
+        }
+        if let Some(icon) = &e.icon {
+            fb.draw_icon(icon, r.x + VISTA_LIST_ICON_X + (16 - icon.width) / 2, r.y + (r.h - icon.height) / 2);
+        }
+        let y = text_top(font, r.y, r.h, 0);
+        draw_label(fb, font, r.x + VISTA_LIST_ICON_X + 16 + VISTA_LIST_TEXT_GAP, y, &e.label, LIST_TEXT, false);
+    }
+}
+
 // ---- tooltips ----
 
 /// A tooltip's size for `text` at `dpi` (measured at 100%: the letters' width and 12, 21 high;
@@ -330,6 +398,26 @@ pub fn tooltip_size(dpi: Dpi, text: &str) -> (i32, i32) {
 
 /// Paints a tooltip for `text` filling `fb` (made `tooltip_size`) over `behind` (the colour its
 /// see-through corners show).
+/// Vista's tooltip's size for `text` at 100% (2026-12-09; Quick Launch's "Show desktop" on the
+/// Reference PC): the letters' width and 13, 20 high.
+pub fn tooltip_size_vista(text: &str) -> (i32, i32) {
+    (Dpi::P100.letters(false).measure(text) + 13, 20)
+}
+
+/// Paints Vista's tooltip for `text` at 100% (`tooltip_size_vista`): its own picture (771), the
+/// letters in 575757 (TooltipStyle) 6 in.
+pub fn tooltip_paint_vista(fb: &mut Framebuffer, text: &str, behind: u32) {
+    let (w, h) = (fb.width, fb.height);
+    let font = Dpi::P100.letters(false);
+    for y in 0..h {
+        for x in 0..w {
+            fb.set(x, y, behind);
+        }
+    }
+    nine(fb, VISTA_TIP, 0, Rect::new(0, 0, w, h), (4, 4, 4, 4));
+    font.draw(fb, 6, text_top(font, 0, h, 0), text, TIP_TEXT);
+}
+
 pub fn tooltip_paint(fb: &mut Framebuffer, dpi: Dpi, text: &str, behind: u32) {
     let (w, h) = (fb.width, fb.height);
     let font = dpi.letters(false);

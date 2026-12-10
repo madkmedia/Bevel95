@@ -161,10 +161,11 @@ fn window() -> Option<HWND> {
     (!hwnd.is_null()).then_some(hwnd)
 }
 
-/// Whether `hwnd` is the classic desktop (the bar's own reading of the windows leaves it out
-/// without sending it anything: its thread may be held up by Explorer's).
+/// Whether `hwnd` is the classic desktop or its keyboard window (the bar's own reading of the
+/// windows leaves both out without sending them anything: their thread may be held up by
+/// Explorer's).
 pub fn is_ours(hwnd: HWND) -> bool {
-    window() == Some(hwnd)
+    !hwnd.is_null() && (window() == Some(hwnd) || keys() == Some(hwnd))
 }
 
 /// What the desktop is drawn with: the bar's look, its font and its scale.
@@ -284,6 +285,16 @@ fn run() {
         rebuild(hwnd, true);
         place(hwnd);
         ShowWindow(hwnd, SW_SHOWNA);
+        // The keyboard window: it takes the front and the keyboard at a click on the desktop
+        // (`activate`), so the screen-sized window never does. Owned by nobody (owned by the desktop
+        // window, its activation made Windows try to lift the desktop window with it: once a press,
+        // measured 2026-12-09), at the bottom of all windows, under Windows' own desktop window,
+        // where it can never cover anything; it goes with the desktop window (`WM_DESTROY`).
+        let keys = make_keys_window(null_mut(), keys_place(hwnd));
+        if !keys.is_null() {
+            SetWindowPos(keys, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        KEYS.store(keys as usize, Ordering::SeqCst);
         listen();
         // Cut icons show faded until something else goes onto the clipboard.
         if windows_sys::Win32::System::DataExchange::AddClipboardFormatListener(hwnd) == 0 {
@@ -339,6 +350,32 @@ pub fn hide() {
     }
 }
 
+/// Asks Windows' own desktop to paint itself once, wallpaper and icons, after ours went (2026-12-09:
+/// a person saw Windows' desktop without its wallpaper after Bevel95's went away; the cause is not
+/// proven, this is a safeguard). Progman, and the window holding the icons if that is another,
+/// with all their children, are marked to be painted again (no waiting: nothing is painted here,
+/// RDW_UPDATENOW is not asked). Bevel95 never sets or changes the wallpaper itself.
+fn repaint_windows_desktop() {
+    use windows_sys::Win32::Graphics::Gdi::{RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE, RedrawWindow};
+    let progman = wide("Progman");
+    // SAFETY: plain calls on windows found by class; a window that went meanwhile makes them fail.
+    let (shell, icons) = unsafe { (FindWindowW(progman.as_ptr(), null()), windows_desktop()) };
+    let mut asked = 0;
+    let second = if icons == shell { null_mut() } else { icons };
+    for w in [shell, second] {
+        if w.is_null() {
+            continue;
+        }
+        // SAFETY: as above.
+        if unsafe { RedrawWindow(w, null(), null_mut(), RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN) } == 0 {
+            log_win32("RedrawWindow(Windows' desktop)");
+        } else {
+            asked += 1;
+        }
+    }
+    log(&format!("desktop: Windows' own desktop asked to paint itself again ({asked} window(s))"));
+}
+
 /// All screens together, in screen pixels.
 fn virtual_screen() -> RECT {
     // SAFETY: plain queries.
@@ -387,6 +424,12 @@ fn place(hwnd: HWND) {
         if SetWindowPos(hwnd, after, r.left, r.top, rect_w(&r), rect_h(&r), flags) == 0 {
             log_win32("SetWindowPos(desktop)");
         }
+        // The keyboard window on the screen Windows counts the desktop window on (so the menus it
+        // owns are kept on the same screen as before it existed).
+        if let Some(keys) = keys() {
+            let (x, y) = keys_place(hwnd);
+            SetWindowPos(keys, null_mut(), x, y, 0, 0, SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
         // It must never be one of the windows that stay above all others (it would hide them).
         if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 {
             SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -394,6 +437,19 @@ fn place(hwnd: HWND) {
         }
         PLACING.store(false, Ordering::SeqCst);
     }
+}
+
+/// Where the keyboard window goes: the top-left corner of the screen Windows counts the desktop
+/// window on (the one it overlaps most).
+fn keys_place(desk: HWND) -> (i32, i32) {
+    use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: a valid out-pointer; any window handle.
+    if unsafe { GetMonitorInfoW(MonitorFromWindow(desk, MONITOR_DEFAULTTONEAREST), &mut info) } == 0 {
+        let r = virtual_screen();
+        return (r.left, r.top);
+    }
+    (info.rcMonitor.left, info.rcMonitor.top)
 }
 
 /// Why the window was found out of its place (`check`); each has its own count in the log.
@@ -420,6 +476,14 @@ impl Off {
 
 /// How often each `Off` was found (for the log's "time n").
 static FOUND: [AtomicU32; 5] = [const { AtomicU32::new(0) }; 5];
+/// How often anyone but `place` tried to change the desktop window's place among the windows (a
+/// WM_WINDOWPOSCHANGING without SWP_NOZORDER), and how many of those were refused during an
+/// activation (2026-12-09: the measure of "the desktop lifted at a press").
+static Z_MOVES: AtomicU32 = AtomicU32::new(0);
+static Z_REFUSED: AtomicU32 = AtomicU32::new(0);
+/// Sent by a live test (`private/probes/desktop-keys`): answers a count and changes nothing:
+/// wParam 0 `Z_MOVES`, 1 `Z_REFUSED`, 2 the times `check` found the window out of its place.
+pub static WM_COUNTS: Private = Private::new("Bevel95.Desktop.Counts");
 /// When the tick last checked (milliseconds since `started`), to tell how late a tick came.
 static LAST_TICK_MS: AtomicU64 = AtomicU64::new(0);
 /// The window-event hooks that let `check` run at once (0 while there are none).
@@ -1045,8 +1109,9 @@ thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
 }
 
-/// The desktop is being activated by Windows (seen by `cbt` before Windows moves it): the move
-/// to the top of all windows that comes with activation is refused in `WM_WINDOWPOSCHANGING`.
+/// The keyboard window (or, if anyone ever does it, the screen-sized window itself) is being
+/// activated by Windows (seen by `cbt` before Windows moves it): the move to the top of all windows
+/// that comes with activation is refused in both windows' `WM_WINDOWPOSCHANGING`.
 static ACTIVATING: AtomicBool = AtomicBool::new(false);
 /// The thread's CBT hook (0 while there is none). Without it the desktop never takes the
 /// keyboard (`activate`).
@@ -1431,15 +1496,24 @@ fn present(hdc: windows_sys::Win32::Graphics::Gdi::HDC, st: &State, rc: &RECT) {
 }
 
 /// Takes the keyboard for the desktop, as a click on the real one did (the window in front then
-/// looks inactive), without bringing it forward: the CBT hook (`cbt`) sees the activation coming
-/// and `WM_WINDOWPOSCHANGING` refuses the move to the top that Windows makes with it. Without the
-/// hook the desktop does not take the keyboard at all.
-fn activate(hwnd: HWND) {
+/// looks inactive), without bringing anything forward. Since 2026-12-09 the screen-sized window is
+/// never made the window in front: the keyboard window (`keys`, 1x1, see-through, owned by it) is,
+/// and hands every key to the desktop's own key handling. Windows announced the screen-sized window
+/// as a fullscreen program when it came to the front, and two people saw all windows blink at a
+/// click on the desktop. The CBT hook (`cbt`) sees the activation coming and `WM_WINDOWPOSCHANGING`
+/// refuses the move to the top that Windows makes with it. Without the hook or the keyboard window
+/// the desktop does not take the keyboard at all.
+fn activate(_hwnd: HWND) {
     if CBT_HOOK.load(Ordering::SeqCst) == 0 {
         return;
     }
+    let Some(keys) = keys() else {
+        static NO_KEYS: AtomicU32 = AtomicU32::new(0);
+        counted(&NO_KEYS, "desktop: there is no keyboard window, so the desktop does not take the keyboard");
+        return;
+    };
     // SAFETY: our own window, on its own thread, right after the user's click.
-    if unsafe { SetForegroundWindow(hwnd) } == 0 {
+    if unsafe { SetForegroundWindow(keys) } == 0 {
         // Counted every time, with only the kind of window that kept the front, in Bevel95's own
         // words (brief 90; never its class: the review's R5).
         static REFUSED: AtomicU32 = AtomicU32::new(0);
@@ -1449,13 +1523,153 @@ fn activate(hwnd: HWND) {
     ACTIVATING.store(false, Ordering::SeqCst);
 }
 
-/// The thread's CBT hook: notes that Windows is about to activate the desktop.
+/// The thread's CBT hook: notes that Windows is about to activate the keyboard window (or the
+/// screen-sized window, which nothing of Bevel95's asks for any more).
 unsafe extern "system" fn cbt(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code == HCBT_ACTIVATE as i32 && window() == Some(wparam as HWND) {
+    if code == HCBT_ACTIVATE as i32 && is_ours(wparam as HWND) {
         ACTIVATING.store(true, Ordering::SeqCst);
     }
     // SAFETY: passing the hook on, as every hook must.
     unsafe { CallNextHookEx(null_mut(), code, wparam, lparam) }
+}
+
+/// The class of the desktop's keyboard window (`keys`).
+pub const KEYS_CLASS: &str = "Bevel95DesktopKeys";
+/// The keyboard window (0 while there is none): 1x1 pixel, fully see-through, never under the
+/// pointer (WS_EX_TRANSPARENT), owned by nobody and kept at the bottom of all windows (owned by the
+/// desktop window, as first built, its activation made Windows try to lift the desktop window once a
+/// press), destroyed with the desktop window, a tool window (never in Alt+Tab or on a taskbar) that
+/// Windows never activates by itself (WS_EX_NOACTIVATE: SetForegroundWindow still makes it the window
+/// in front; only `activate` and the menus giving the front back do).
+/// It is the window in front while the desktop has the keyboard, and hands every key to the
+/// desktop window's procedure.
+static KEYS: AtomicUsize = AtomicUsize::new(0);
+
+fn keys() -> Option<HWND> {
+    let hwnd = KEYS.load(Ordering::SeqCst) as HWND;
+    (!hwnd.is_null()).then_some(hwnd)
+}
+
+/// Makes the keyboard window over `owner` (at the screens' top-left corner `at`), shown, and
+/// fully see-through. Null if Windows refused (logged).
+fn make_keys_window(owner: HWND, at: (i32, i32)) -> HWND {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{LWA_ALPHA, SetLayeredWindowAttributes, WS_EX_LAYERED, WS_EX_TRANSPARENT};
+    // Named as the desktop window is, so a screen reader announces the desktop as before when the
+    // keyboard window takes the front (the review of e1b1c96).
+    let (class, mark, title) = (wide(KEYS_CLASS), wide("NonRudeHWND"), wide("Bevel95 Desktop"));
+    // SAFETY: a class registered by bar::run with `keys_proc`; the handle is checked.
+    unsafe {
+        let hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+            class.as_ptr(),
+            title.as_ptr(),
+            WS_POPUP,
+            at.0,
+            at.1,
+            1,
+            1,
+            owner,
+            null_mut(),
+            GetModuleHandleW(null()),
+            null(),
+        );
+        if hwnd.is_null() {
+            log_win32("CreateWindowExW(the desktop's keyboard window): the desktop will not take the keyboard");
+            return hwnd;
+        }
+        if SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA) == 0 {
+            log_win32("SetLayeredWindowAttributes(the desktop's keyboard window)");
+        }
+        SetPropW(hwnd, mark.as_ptr(), 1 as HANDLE);
+        ShowWindow(hwnd, SW_SHOWNA);
+        hwnd
+    }
+}
+
+/// Whether a `WM_WINDOWPOSCHANGING` of the desktop window or its keyboard window keeps its place
+/// among the windows (SWP_NOZORDER added): a move into the topmost windows always, and every move
+/// while Windows activates one of them (the move to the top that comes with activation). Any other
+/// move (the one Windows makes with the owner at Show desktop) goes through.
+fn keeps_its_place(into_topmost: bool, activating: bool) -> bool {
+    into_topmost || activating
+}
+
+/// Which messages the keyboard window hands to the desktop window's procedure: every keyboard
+/// message (WM_KEYDOWN to WM_UNICHAR: keys, characters, system keys, dead keys).
+fn handed_to_desktop(msg: u32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WM_KEYFIRST, WM_KEYLAST};
+    (WM_KEYFIRST..=WM_KEYLAST).contains(&msg)
+}
+
+/// The desktop has the keyboard while one of its two windows is active, or while Bevel95's own menu
+/// of it (the rename box's) is open; `other` is the window that lost or gains the activation.
+fn activation_kept(becomes_active: bool, other_is_ours: bool, other_is_its_menu: bool) -> bool {
+    becomes_active || other_is_ours || other_is_its_menu
+}
+
+/// The desktop's two windows gained or lost the activation (`WM_ACTIVATE` of the keyboard window,
+/// or of the screen-sized window if anyone activated it): the selection is drawn active or
+/// inactive, and a rename ends with the name typed when another window takes the keyboard.
+fn activation_changed(desk: HWND, wparam: WPARAM, lparam: LPARAM) {
+    let other = lparam as HWND;
+    let active = activation_kept(
+        (wparam & 0xFFFF) as u32 != WA_INACTIVE,
+        is_ours(other),
+        bevel_winkit::menu::is_ours(other, keys().unwrap_or(desk)),
+    );
+    // Another window took the keyboard while a label was renamed: the name typed is taken, as
+    // Windows did.
+    if !active && STATE.with(|c| c.borrow().as_ref().is_some_and(|st| st.view.renaming().is_some())) {
+        finish_rename(desk, true, false);
+    }
+    with_state(desk, |st, font| st.view.update(font, |v| v.active = active).1);
+}
+
+/// Posted to the desktop window by itself: it was made the active window (by someone else: nothing
+/// of Bevel95's asks for it); the keyboard window takes the front instead.
+static WM_KEYS_TAKE: Private = Private::new("Bevel95.Desktop.KeysTake");
+
+/// The window procedure of the desktop's keyboard window (`KEYS_CLASS`).
+///
+/// # Safety
+/// Called by Windows as the window procedure of `KEYS_CLASS` windows.
+pub unsafe extern "system" fn keys_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        _ if handed_to_desktop(msg) => {
+            if let Some(desk) = window() {
+                // SAFETY: the desktop window's procedure, on its own thread (this window's).
+                return unsafe { desktop_proc(desk, msg, wparam, lparam) };
+            }
+        }
+        WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
+        WM_WINDOWPOSCHANGING if lparam != 0 => {
+            // SAFETY: Windows passes a WINDOWPOS it lets the window change.
+            unsafe {
+                let pos = &mut *(lparam as *mut WINDOWPOS);
+                if keeps_its_place(pos.hwndInsertAfter == HWND_TOPMOST, ACTIVATING.load(Ordering::SeqCst)) {
+                    pos.flags |= SWP_NOZORDER;
+                }
+            }
+            return 0;
+        }
+        WM_ACTIVATE => {
+            ACTIVATING.store(false, Ordering::SeqCst);
+            if let Some(desk) = window() {
+                activation_changed(desk, wparam, lparam);
+            }
+            return 0;
+        }
+        WM_DESTROY => {
+            let _ = KEYS.compare_exchange(hwnd as usize, 0, Ordering::SeqCst, Ordering::SeqCst);
+            return 0;
+        }
+        // Nobody closes the keyboard window from outside (it goes with the desktop window), as
+        // nobody closes the desktop window (the review of e1b1c96).
+        WM_CLOSE => return 0,
+        _ => {}
+    }
+    // SAFETY: default handling for everything else.
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
 /// Opens a desktop icon as Explorer would (its default command), on a thread of its own so the
@@ -1874,7 +2088,9 @@ fn rename_menu(hwnd: HWND, keyboard: bool) {
         }
     };
     let above = keyboard.then_some(at.1);
-    let request = bevel_winkit::menu::Request { owner: hwnd, menu, style: bevel_core::paint::MenuStyle::Popup, at, above, titles: &[] };
+    // Owned by the keyboard window: when the menu goes, Windows gives the front back to it.
+    let owner = keys().unwrap_or(hwnd);
+    let request = bevel_winkit::menu::Request { owner, menu, style: bevel_core::paint::MenuStyle::Popup, at, above, titles: &[] };
     let outcome = bevel_winkit::menu::track(&look, request).outcome;
     // The menu ended because another program was clicked: the desktop no longer has the keyboard,
     // so the rename ends as whenever another window takes it (brief 98).
@@ -1890,6 +2106,14 @@ fn rename_menu(hwnd: HWND, keyboard: bool) {
     if other_program && renaming_now() {
         finish_rename(hwnd, true, false);
         return;
+    }
+    // The box keeps the keyboard: Windows hands the front back to the menu's owner, the keyboard
+    // window. Taken back here only if nothing else came to the front meanwhile (no window in front,
+    // or the desktop window itself): any other window that came forward keeps it (the review of
+    // e1b1c96).
+    let front = crate::window_list::foreground();
+    if renaming_now() && keys().is_some_and(|k| front != k) && (front.is_null() || window() == Some(front)) {
+        activate(hwnd);
     }
     if let bevel_winkit::menu::Outcome::Chosen(i) = outcome {
         bevel_winkit::kit::cut_for(hwnd);
@@ -1936,7 +2160,9 @@ fn right_drop_menu(
     // SAFETY: a valid out-pointer.
     unsafe { GetCursorPos(&mut p) };
     let request = bevel_winkit::menu::Request {
-        owner: hwnd,
+        // (owned by the keyboard window, as the rename box's menu: the screen-sized window is never
+        // the one Windows gives the front back to)
+        owner: keys().unwrap_or(hwnd),
         menu,
         style: bevel_core::paint::MenuStyle::Popup,
         at: (p.x, p.y),
@@ -2259,28 +2485,55 @@ pub unsafe extern "system" fn desktop_proc(hwnd: HWND, msg: u32, wparam: WPARAM,
         // Windows moves the window with its owner (that is the point of being owned: up at
         // Show desktop, down again after it), so it may change its place among the windows;
         // only a move into the topmost windows is refused, and the move to the top that comes
-        // with being activated (`activate`; `place` and `check` put anything else right).
+        // with activating the keyboard window (kept since 2026-12-09: whether Windows would carry
+        // the owner up with an activated owned window is not proven either way) or this window
+        // itself (`place` and `check` put anything else right).
         WM_WINDOWPOSCHANGING if lparam != 0 && !PLACING.load(Ordering::SeqCst) => {
             // SAFETY: Windows passes a WINDOWPOS it lets the window change.
             unsafe {
                 let pos = &mut *(lparam as *mut WINDOWPOS);
-                if pos.hwndInsertAfter == HWND_TOPMOST || ACTIVATING.load(Ordering::SeqCst) {
+                let topmost = pos.hwndInsertAfter == HWND_TOPMOST;
+                let moves_in_order = pos.flags & SWP_NOZORDER == 0;
+                if moves_in_order {
+                    Z_MOVES.fetch_add(1, Ordering::SeqCst);
+                }
+                if keeps_its_place(topmost, ACTIVATING.load(Ordering::SeqCst)) {
+                    if !topmost && moves_in_order {
+                        Z_REFUSED.fetch_add(1, Ordering::SeqCst);
+                        static HELD: AtomicU32 = AtomicU32::new(0);
+                        counted(&HELD, "desktop: a move of the desktop window to the top during an activation was refused");
+                    }
                     pos.flags |= SWP_NOZORDER;
                 }
             }
             return 0;
         }
+        m if m == WM_COUNTS.id() => {
+            return match wparam {
+                0 => Z_MOVES.load(Ordering::SeqCst),
+                1 => Z_REFUSED.load(Ordering::SeqCst),
+                _ => FOUND.iter().map(|f| f.load(Ordering::SeqCst)).sum(),
+            } as LRESULT;
+        }
+        // The screen-sized window itself made the active window: nothing of Bevel95's asks for
+        // that since 2026-12-09 (its WS_EX_NOACTIVATE and MA_NOACTIVATE keep Windows from doing it
+        // at a click or when a window closes). If anyone does, the keyboard window takes the front
+        // over at once, and the log counts it.
         WM_ACTIVATE => {
             ACTIVATING.store(false, Ordering::SeqCst);
-            // Bevel95's own menu of this window (the rename box's) keeps it active, as the kit's
-            // host does (brief 97): the rename goes on while the box's menu is open.
-            let active = (wparam & 0xFFFF) as u32 != WA_INACTIVE || bevel_winkit::menu::is_ours(lparam as HWND, hwnd);
-            // Another window took the keyboard while a label was renamed: the name typed is
-            // taken, as Windows did.
-            if !active && STATE.with(|c| c.borrow().as_ref().is_some_and(|st| st.view.renaming().is_some())) {
-                finish_rename(hwnd, true, false);
+            if (wparam & 0xFFFF) as u32 != WA_INACTIVE {
+                static MADE_ACTIVE: AtomicU32 = AtomicU32::new(0);
+                counted(&MADE_ACTIVE, "desktop: the desktop window itself was made the active window; the keyboard window takes over");
+                // SAFETY: a message to our own window.
+                unsafe { PostMessageW(hwnd, WM_KEYS_TAKE.id(), 0, 0) };
             }
-            with_state(hwnd, |st, font| st.view.update(font, |v| v.active = active).1);
+            activation_changed(hwnd, wparam, lparam);
+            return 0;
+        }
+        m if m == WM_KEYS_TAKE.id() => {
+            if crate::window_list::foreground() == hwnd {
+                activate(hwnd);
+            }
             return 0;
         }
         // A press: Windows' flyouts, our menus and the volume control close (the bar does it,
@@ -2763,10 +3016,17 @@ pub unsafe extern "system" fn desktop_proc(hwnd: HWND, msg: u32, wparam: WPARAM,
         m if m == WM_GO.id() => {
             // SAFETY: our own window, on its own thread.
             unsafe { DestroyWindow(hwnd) };
+            repaint_windows_desktop();
             return 0;
         }
         WM_DESTROY => {
             bevel_winkit::dragdrop::revoke(hwnd);
+            // The keyboard window is nobody's owned window: it goes with the desktop window here.
+            let keys = KEYS.swap(0, Ordering::SeqCst) as HWND;
+            if !keys.is_null() {
+                // SAFETY: our own window, on this thread.
+                unsafe { DestroyWindow(keys) };
+            }
             // Not by `hide` (which forgets the window first): Windows destroyed it with its
             // owner, Explorer's desktop window. The bar's tick makes it again.
             if DESKTOP.compare_exchange(hwnd as usize, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
@@ -2790,6 +3050,120 @@ mod tests {
         colorref, command_of_param, command_param, id_code, items_wait, point_of_param, point_param, press_holds, remember_targets, targets_of,
         worth_a_line,
     };
+
+    /// The keyboard window (2026-12-09): every keyboard message goes on to the desktop's own key
+    /// handling, nothing else; the two windows keep their place among the windows when moved into
+    /// the topmost ones or while one is being activated, and follow any other move (Windows' move
+    /// with the owner at Show desktop); the desktop keeps the keyboard while the activation passes
+    /// between its two windows or to its own menu.
+    #[test]
+    fn the_keyboard_window_hands_on_keys_and_never_rises() {
+        use super::{activation_kept, handed_to_desktop, keeps_its_place};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            WM_ACTIVATE, WM_CHAR, WM_DEADCHAR, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_SYSCHAR, WM_SYSKEYDOWN,
+            WM_SYSKEYUP, WM_UNICHAR,
+        };
+        for msg in [WM_KEYDOWN, WM_KEYUP, WM_CHAR, WM_DEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_SYSCHAR, WM_UNICHAR] {
+            assert!(handed_to_desktop(msg), "{msg:#x}");
+        }
+        for msg in [WM_ACTIVATE, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, 0x0281 /* WM_IME_SETCONTEXT */] {
+            assert!(!handed_to_desktop(msg), "{msg:#x}");
+        }
+        assert!(keeps_its_place(true, false), "never among the topmost windows");
+        assert!(keeps_its_place(false, true), "no move to the top with an activation");
+        assert!(!keeps_its_place(false, false), "the move with the owner goes through");
+        // (becomes active, the other window is one of the desktop's two, it is the rename box's menu)
+        assert!(activation_kept(true, false, false));
+        assert!(activation_kept(false, true, false), "the keyboard window and the desktop window hand it on");
+        assert!(activation_kept(false, false, true), "the rename box's menu keeps the rename going");
+        assert!(!activation_kept(false, false, false), "another window took the keyboard");
+    }
+
+    /// Making and destroying the keyboard window 20 times leaves no window or drawing object behind.
+    /// Runs alone in a process of its own (the counts are the process's).
+    #[test]
+    fn the_keyboard_window_leaks_nothing() {
+        let me = std::env::current_exe().unwrap();
+        let out = bevel_winkit::quiet::command(me)
+            .args(["--ignored", "--exact", "desktop::tests::the_keyboard_window_leaks_nothing_alone", "--test-threads=1"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && text.contains("1 passed"), "{text}{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// The keyboard window's class, registered once for this test process.
+    fn register_keys_class() {
+        use std::ptr::null;
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{RegisterClassExW, WNDCLASSEXW};
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let class = crate::util::wide(super::KEYS_CLASS);
+            let wc = WNDCLASSEXW {
+                cbSize: size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(super::keys_proc),
+                // SAFETY: this program's own module.
+                hInstance: unsafe { GetModuleHandleW(null()) },
+                lpszClassName: class.as_ptr(),
+                ..Default::default()
+            };
+            // SAFETY: a valid class description; the name lives through the call.
+            assert_ne!(unsafe { RegisterClassExW(&wc) }, 0);
+        });
+    }
+
+    /// The keyboard window as made (since the follow-up of 2026-12-09: owned by nobody) is never a
+    /// task button on Bevel95's bar (`window_list::belongs_on_taskbar`: also without being named by
+    /// `desktop::is_ours`, by its own styles) and, an unowned tool window without WS_EX_APPWINDOW, never
+    /// in Windows' Alt+Tab or on Windows' taskbar; it is 1x1, see-through and owned by nobody.
+    #[test]
+    fn the_keyboard_window_is_never_a_task_button() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            DestroyWindow, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongPtrW, GetWindowRect, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_LAYERED,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+        };
+        register_keys_class();
+        let keys = super::make_keys_window(std::ptr::null_mut(), (-30000, -30000));
+        assert!(!keys.is_null());
+        // SAFETY: read-only queries on the window just made, then its end.
+        unsafe {
+            let ex = GetWindowLongPtrW(keys, GWL_EXSTYLE) as u32;
+            let want = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT;
+            assert_eq!(ex & want, want, "a see-through tool window Windows never activates by itself");
+            assert_eq!(ex & WS_EX_APPWINDOW, 0, "never forced into Alt+Tab or onto a taskbar");
+            assert!(GetWindow(keys, GW_OWNER).is_null(), "owned by nobody: no owner for Windows to lift with it");
+            assert_ne!(IsWindowVisible(keys), 0);
+            let mut r = windows_sys::Win32::Foundation::RECT::default();
+            GetWindowRect(keys, &mut r);
+            assert_eq!((r.right - r.left, r.bottom - r.top), (1, 1), "never screen-sized");
+            assert!(!crate::window_list::belongs_on_taskbar(keys), "no task button on Bevel95's bar");
+            DestroyWindow(keys);
+        }
+    }
+
+    #[test]
+    #[ignore = "run alone by the_keyboard_window_leaks_nothing"]
+    fn the_keyboard_window_leaks_nothing_alone() {
+        use windows_sys::Win32::System::Threading::{GR_GDIOBJECTS, GR_USEROBJECTS, GetCurrentProcess, GetGuiResources};
+        use windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow;
+        register_keys_class();
+        // SAFETY: plain queries on this process.
+        let count = || unsafe { (GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS), GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS)) };
+        let round = || {
+            let keys = super::make_keys_window(std::ptr::null_mut(), (-30000, -30000));
+            assert!(!keys.is_null());
+            // SAFETY: the window just made.
+            unsafe { DestroyWindow(keys) };
+        };
+        round();
+        let before = count();
+        for _ in 0..20 {
+            round();
+        }
+        let after = count();
+        assert_eq!(after, before, "GDI and USER objects before and after 20 keyboard windows");
+    }
 
     /// A recorded press holds new icons back only while a button is down: a right press let go
     /// over another window is given up at the next reading (the review of brief 90, R4).
@@ -2836,7 +3210,7 @@ mod tests {
             &super::WM_DESKTOP_PRESS, &super::WM_DESKTOP_MENU, &super::WM_DESKTOP_ITEM_MENU, &super::WM_DESKTOP_RENAME_ASK,
             &super::WM_RENAME_ANSWER, &super::WM_RENAME, &super::WM_CUT, &super::WM_RENAMED, &super::WM_CHECK, &super::WM_GO,
             &super::WM_LOOK, &super::WM_ITEMS, &super::WM_ARRANGE, &super::WM_ICON_AT, &super::WM_ICON_PLACE, &super::WM_TEST_COMMAND,
-            &super::WM_OWN_ICONS,
+            &super::WM_OWN_ICONS, &super::WM_KEYS_TAKE, &super::WM_COUNTS,
         ];
         let mut ids: Vec<u32> = all.iter().map(|m| m.id()).collect();
         assert!(ids.iter().all(|&id| (0xC000..=0xFFFF).contains(&id)), "registered messages: {ids:x?}");
