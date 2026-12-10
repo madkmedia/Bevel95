@@ -15,13 +15,14 @@ const PAD_X: i32 = 2;
 const PAD_Y: i32 = 1;
 
 /// The lines of a tooltip: a program's text may hold line breaks.
-fn lines(text: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn lines(text: &str) -> impl Iterator<Item = &str> {
     text.split('\n').map(|line| line.trim_end_matches('\r'))
 }
 
 /// The tooltip's size for `text`, border included.
 pub fn size(font: &Font, text: &str) -> (i32, i32) {
-    let widest = lines(text).map(|line| font.measure(line)).max().unwrap_or(0);
+    let letters = font.taskbar(12);
+    let widest = lines(text).map(|line| letters.measure(line)).max().unwrap_or(0);
     let count = lines(text).count() as i32;
     (1 + PAD_X + widest + PAD_X + 1, 1 + PAD_Y + count * font.height + PAD_Y + 1)
 }
@@ -73,8 +74,9 @@ pub fn paint(fb: &mut Framebuffer, theme: &Theme, font: &Font, text: &str) {
     let all = Rect::new(0, 0, fb.width, fb.height);
     crate::colors16::fill(fb, theme, all, c.tip_face);
     fb.frame(all, c.tip_border, c.tip_border);
+    let letters = font.taskbar(12);
     for (i, line) in lines(text).enumerate() {
-        font.draw(fb, 1 + PAD_X, 1 + PAD_Y + i as i32 * font.height, line, c.tip_text);
+        letters.draw(fb, 1 + PAD_X, 1 + PAD_Y + i as i32 * font.height, line, c.tip_text);
     }
 }
 

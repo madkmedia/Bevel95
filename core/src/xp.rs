@@ -13,7 +13,7 @@ use crate::art::{self, Look};
 use crate::fb::{Framebuffer, Icon, Rect};
 use crate::layout::{self, BarLayout};
 use crate::paint::{Bar, LiveIcon, PointerPart, TaskState};
-use crate::text::{Font, Fonts};
+use crate::text::Fonts;
 use crate::theme::{Theme, WINXP};
 
 
@@ -342,12 +342,9 @@ fn paint_task(fb: &mut Framebuffer, fonts: &Fonts, r: Rect, task: &crate::paint:
         None => r.x + TASK_ICON_X + d,
     };
     let font = fonts.regular;
-    let text = font.elide(&task.title, r.right() - TASK_LABEL_RIGHT + d - x);
-    label(fb, font, x, d, &text);
-}
-
-fn label(fb: &mut Framebuffer, font: &Font, x: i32, dy: i32, text: &str) {
-    font.draw(fb, x, BASELINE + dy - font.ascent, text, crate::theme::rgb(0xFFFFFF));
+    let letters = font.taskbar(12);
+    let text = letters.elide(&task.title, r.right() - TASK_LABEL_RIGHT + d - x);
+    letters.draw(fb, x, BASELINE + d - font.ascent, &text, crate::theme::rgb(0xFFFFFF));
 }
 
 /// The notification area: its picture (23 left, the stretched fill, 20 right), the icons, the
@@ -383,6 +380,7 @@ fn paint_tray(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, layout: &BarLa
 
 #[cfg(test)]
 mod tests {
+    use crate::text::Font;
     use super::*;
 
     /// XP's theme engine (brief 117): the margins as they are, the middle stretched nearest with

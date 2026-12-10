@@ -172,6 +172,8 @@ Bevel95 is free and will stay free. If you have enjoyed it and would like to sup
 
 Bevel95's own code and upscaled interface components are released under GPL-3.0-or-later ([LICENSE](LICENSE)). The Windows artwork (its pictures, sounds and the letters of its screen fonts) belongs to Microsoft and is not covered by it.
 
+The taskbar's Chinese fallback is a bitmap subset of [Z Labs Pixel 12px](https://github.com/Astro-2539/ZLabs-Pixel-12px), copyright Astro_2539, distributed under the [SIL Open Font License 1.1](art/assets/fonts/taskbar-han-OFL.txt).
+
 # See also
 
 Other projects that keep the classic Windows look alive:

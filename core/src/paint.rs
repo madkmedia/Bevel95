@@ -491,8 +491,9 @@ fn paint_task(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, r: Rect, task:
     };
     // Measured as GDI measures it: the bold it makes up from MS Sans Serif one pixel wider
     // than the letters (its overhang), so a pressed button's label is cut a letter sooner.
-    let text = font.elide(&task.title, content.right() - t.label_margin_right - x - font.overhang);
-    label(fb, font, x, content.y, theme.text.label_baseline, &text, color);
+    let letters = font.taskbar(12);
+    let text = letters.elide(&task.title, content.right() - t.label_margin_right - x - font.overhang);
+    letters.draw(fb, x, content.y + theme.text.label_baseline - font.ascent, &text, color);
 }
 
 /// The notification area: its sunken well, the icons, the clock.

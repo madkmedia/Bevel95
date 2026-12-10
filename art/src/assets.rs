@@ -16,6 +16,9 @@ macro_rules! file {
 
 #[rustfmt::skip]
 pub(crate) const ENTRIES: &[Entry] = &[
+    // The taskbar's Chinese fallback and its OFL notice travel together in bevel95.dat.
+    file!("letters/taskbar-han", EVERY_LOOK, TrueColor, "fonts/taskbar-han.bin"),
+    file!("letters/taskbar-han-license", EVERY_LOOK, TrueColor, "fonts/taskbar-han-OFL.txt"),
     // The letters every program draws with (`core::text::stored`, brief 89): each face, size and
     // weight in use, with every alphabet Bevel95 has letters for, as Windows 11's own fonts draw
     // them at 96 DPI without smoothing (the same pixels the programs drew from Windows before;

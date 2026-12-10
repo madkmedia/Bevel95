@@ -11,6 +11,8 @@ use std::sync::LazyLock;
 
 use crate::fb::Framebuffer;
 
+mod taskbar;
+
 /// The fixed MS Sans Serif face used by classic dialog templates and HTML Help controls,
 /// even when the system caption font is Tahoma: the stored letters (`stored`), with every
 /// alphabet's, in the programs and the headless tests alike.
@@ -746,20 +748,24 @@ impl Font {
     /// `text` shortened to fit `max_w` pixels, ending in "..." like Windows' DrawText with
     /// DT_END_ELLIPSIS. Unchanged if it already fits.
     pub fn elide(&self, text: &str, max_w: i32) -> String {
-        if self.measure(text) <= max_w {
+        Self::elide_by(text, max_w, |ch| self.glyph(ch).advance)
+    }
+
+    fn elide_by(text: &str, max_w: i32, advance: impl Fn(char) -> i32) -> String {
+        if text.chars().map(&advance).sum::<i32>() <= max_w {
             return text.to_string();
         }
-        let dots_w = self.measure("...");
+        let dot = advance('.');
+        let dots_w = 3 * dot;
         let mut out = String::new();
         if dots_w > max_w {
             // Not even "..." fits: show as many dots as do.
-            let dot = self.glyph('.').advance.max(1);
-            out.extend(std::iter::repeat_n('.', (max_w / dot).clamp(0, 3) as usize));
+            out.extend(std::iter::repeat_n('.', (max_w / dot.max(1)).clamp(0, 3) as usize));
             return out;
         }
         let mut w = 0;
         for ch in text.chars() {
-            let a = self.glyph(ch).advance;
+            let a = advance(ch);
             if w + a + dots_w > max_w {
                 break;
             }

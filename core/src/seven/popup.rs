@@ -285,7 +285,8 @@ impl ListGeo {
 pub fn list_layout(menu: &Menu, dpi: Dpi) -> MenuLayout {
     let g = ListGeo::of(dpi);
     let font = dpi.letters(false);
-    let widest = menu.entries.iter().map(|e| font.measure(&split_access_key(&e.label).0)).max().unwrap_or(0);
+    let letters = font.taskbar(dpi.segoe_px());
+    let widest = menu.entries.iter().map(|e| letters.measure(&split_access_key(&e.label).0)).max().unwrap_or(0);
     // (the room right of the letters for Windows' close button: 7, 14, 7; PROVISIONAL)
     let entry_w = (g.icon_x + g.icon + g.gap + widest + 28 * dpi.quarters() / 4).max(g.least);
     let width = g.left + entry_w + g.right;
@@ -310,7 +311,7 @@ pub fn list_paint(fb: &mut Framebuffer, menu: &Menu, l: &MenuLayout, dpi: Dpi) {
             fb.draw_icon(icon, x + (g.icon - icon.width) / 2, y + (g.icon - icon.height) / 2);
         }
         let y = text_top(font, row.y, row.h, 1);
-        draw_label(fb, font, r.x + g.icon_x + g.icon + g.gap, y, &e.label, LIST_TEXT, false);
+        font.taskbar(dpi.segoe_px()).draw(fb, r.x + g.icon_x + g.icon + g.gap, y, &split_access_key(&e.label).0, LIST_TEXT);
     }
 }
 
@@ -321,7 +322,10 @@ pub fn list_paint(fb: &mut Framebuffer, menu: &Menu, l: &MenuLayout, dpi: Dpi) {
 pub fn tooltip_size(dpi: Dpi, text: &str) -> (i32, i32) {
     let q = dpi.quarters();
     let font = dpi.letters(false);
-    (font.measure(text) + 12 * q / 4, 21 * q / 4)
+    let letters = font.taskbar(dpi.segoe_px());
+    let widest = crate::tooltip::lines(text).map(|line| letters.measure(line)).max().unwrap_or(0);
+    let extra_lines = crate::tooltip::lines(text).count() as i32 - 1;
+    (widest + 12 * q / 4, 21 * q / 4 + extra_lines * font.height)
 }
 
 /// Paints a tooltip for `text` filling `fb` (made `tooltip_size`) over `behind` (the colour its
@@ -335,7 +339,11 @@ pub fn tooltip_paint(fb: &mut Framebuffer, dpi: Dpi, text: &str, behind: u32) {
         }
     }
     nine(fb, TIP, 0, Rect::new(0, 0, w, h), (4, 4, 4, 4));
-    font.draw(fb, 6 * dpi.quarters() / 4, text_top(font, 0, h, 0), text, TIP_TEXT);
+    let letters = font.taskbar(dpi.segoe_px());
+    let top = text_top(font, 0, 21 * dpi.quarters() / 4, 0);
+    for (i, line) in crate::tooltip::lines(text).enumerate() {
+        letters.draw(fb, 6 * dpi.quarters() / 4, top + i as i32 * font.height, line, TIP_TEXT);
+    }
 }
 
 #[cfg(test)]
