@@ -983,10 +983,9 @@ pub fn run() -> u32 {
     crate::seven_store::set_later(style.is_later());
     // 7's wireless picture shows the signal's bars (read off this thread, seldom).
     crate::status::want_signal(style.is_seven_like());
-    // Windows XP's bar style goes with the 2000 look for everything else (brief 112).
-    if settings.bar_style.is_later() {
-        settings.era = Era::Win2000;
-    }
+    // Windows XP's bar style goes with the 2000 look for everything else (brief 112); Windows 3.1's
+    // with the 95 look (its borrowed windows).
+    settings.era = theme::era_under(settings.era, settings.bar_style);
     zones::set_clock(settings.clock_zone, settings.clock_dst);
     let theme = theme::bar_theme(settings.era, settings.colors, settings.bar_style);
     start_menu::set_xp_style(settings.bar_style == theme::BarStyle::Xp);
@@ -1546,9 +1545,14 @@ fn show_ours(bar: HWND) {
     keys::set_active(true);
     reposition_anew(bar);
     refresh(bar);
-    // SAFETY: our own window.
-    unsafe { ShowWindow(bar, SW_SHOWNA) };
-    // The notification area: programs are asked for their icons once the bar is in place.
+    // Windows 3.1 has no taskbar: the bar's window stays hidden and reserves nothing (`reposition`).
+    let bar_less = with_app(|app| app.bar_style.is_bar_less()).unwrap_or(false);
+    if !bar_less {
+        // SAFETY: our own window.
+        unsafe { ShowWindow(bar, SW_SHOWNA) };
+    }
+    // The notification area: programs are asked for their icons once the bar is in place (under
+    // 3.1 the stand-in takes them and shows none, as 3.1 had none: its strip of no height).
     if let Some(placed) = with_app(|app| app.placed) {
         tray::start(bar, placed);
     }
@@ -1559,7 +1563,14 @@ fn show_ours(bar: HWND) {
 /// Whether the classic desktop shows (switched on, and the bar is Bevel95's): `sync_desktop`'s
 /// test.
 pub fn classic_desktop_shows() -> bool {
-    with_app(|app| app.ours && app.desktop && !app.bar_style.is_seven_like()).unwrap_or(false)
+    with_app(|app| app.ours && desktop_wanted(app)).unwrap_or(false)
+}
+
+/// Whether the classic desktop is wanted: switched on (not under 7 and Vista), or always under
+/// Windows 3.1 (2026-12-10: its desktop holds the minimized windows; the `desktop` setting itself
+/// is not changed).
+fn desktop_wanted(app: &App) -> bool {
+    app.bar_style.is_bar_less() || (app.desktop && !app.bar_style.is_seven_like())
 }
 
 /// Bevel95's own desktop shows while it is switched on and our bar is showing, in the color of
@@ -1568,7 +1579,7 @@ pub fn classic_desktop_shows() -> bool {
 /// whose setting says yes sees it at once); never under 7's (brief 114: "no apps etc").
 pub fn sync_desktop() {
     let Some(look) = with_app(|app| {
-        (app.ours && app.desktop && !app.bar_style.is_seven_like()).then(|| desktop::Look {
+        (app.ours && desktop_wanted(app)).then(|| desktop::Look {
             era: app.era,
             theme: app.theme,
             font: app.regular.clone(),
@@ -1579,6 +1590,7 @@ pub fn sync_desktop() {
             // picture; `xp_desktop::ground_for`).
             background: if app.bar_style == theme::BarStyle::Xp { crate::display_window::xp_choice() } else { crate::display_window::choice(app.era) },
             picture: None,
+            win31: app.bar_style.is_bar_less(),
         })
     }) else {
         return;
@@ -1819,7 +1831,8 @@ fn refresh(bar: HWND) {
             std::mem::take(&mut app.programs),
             app.icons.keys().copied().collect::<HashSet<u64>>(),
             app.big_window_icons.keys().copied().collect::<HashSet<u64>>(),
-            app.bar_style.is_later(),
+            // (Windows 3.1's desktop shows the minimized windows' 32 x 32 pictures too.)
+            app.bar_style.is_later() || app.bar_style.is_bar_less(),
         )
     }) else {
         return;
@@ -3172,6 +3185,44 @@ fn reposition(bar: HWND) {
         return;
     }
     let (monitor, dpi) = primary_monitor();
+    // Windows 3.1 (2026-12-10; `bar_place::stand`): no bar is shown and no strip reserved, so the
+    // whole screen is the work area; the bar's window stays (its messages, the notification area's
+    // stand-in, the keys) but hidden. Its place is a strip of no height at the screen's bottom.
+    let bar_less = with_app(|app| {
+        app.monitor = monitor;
+        app.dpi = dpi;
+        app.scale = config::scale_in_force_for(app.bar_style, app.scale_setting, app.scaling, dpi);
+        bevel_core::bar_place::stand(app.bar_style, app.options.auto_hide) == bevel_core::bar_place::Stand::Hidden
+    })
+    .unwrap_or(false);
+    if bar_less {
+        // SAFETY: our own timer and window (KillTimer is harmless when the timer is not running).
+        unsafe {
+            KillTimer(bar, SLIDE);
+            ShowWindow(bar, SW_HIDE);
+        }
+        appbar::remove(bar);
+        let rc = RECT { left: monitor.left, top: monitor.bottom, right: monitor.right, bottom: monitor.bottom };
+        let moved = with_app(|app| !same_rect(&std::mem::replace(&mut app.placed, rc), &rc)).unwrap_or(true);
+        if moved {
+            log(&format!(
+                "the bar is not shown and reserves nothing (Windows 3.1 has no taskbar; screen {}x{}, {dpi} DPI)",
+                rect_w(&monitor),
+                rect_h(&monitor)
+            ));
+        }
+        sync_desktop();
+        sync_lines();
+        crate::monitor_lines::raise();
+        return;
+    }
+    // Back from the 3.1 style: the bar shows again.
+    // SAFETY: plain query and our own window.
+    unsafe {
+        if windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(bar) == 0 {
+            ShowWindow(bar, SW_SHOWNA);
+        }
+    }
     let Some((height, conceded, scale, options, shown)) = with_app(|app| {
         app.monitor = monitor;
         app.dpi = dpi;
@@ -3242,7 +3293,8 @@ fn z_order(conceded: bool, options: TaskbarOptions) -> HWND {
 /// Auto hide: starts sliding the bar onto the screen (`show`) or off it.
 fn slide(bar: HWND, show: bool) {
     let start = with_app(|app| {
-        if !app.options.auto_hide {
+        // (Windows 3.1 has no bar to slide.)
+        if !app.options.auto_hide || app.bar_style.is_bar_less() {
             return false;
         }
         let target = if show { app.bar_scale().len(app.bar_rows()) } else { app.bar_scale().len(HIDDEN_ROWS) };
@@ -3291,6 +3343,9 @@ fn bring_up(bar: HWND) {
     let Some((options, hidden)) = with_app(|app| (app.options, app.shown_px < app.bar_scale().len(app.bar_rows()))) else {
         return;
     };
+    if with_app(|app| app.bar_style.is_bar_less()).unwrap_or(false) {
+        return;
+    }
     if options.auto_hide && hidden {
         with_app(|app| {
             app.target_px = app.bar_scale().len(app.bar_rows());
@@ -3510,6 +3565,71 @@ pub fn apply_properties(values: bevel_core::properties::Values) {
 }
 
 /// The checks that run every TICK_MS while our bar is showing.
+/// Under the 3.1 style: the windows of the bar's list that are minimized go to the desktop as icons
+/// (`win31::windows_read`), with their titles, program files and large pictures.
+fn win31_icons() {
+    let Some(windows) = with_app(|app| {
+        (app.ours && app.bar_style.is_bar_less()).then(|| {
+            let ids: Vec<(u64, String)> = app.windows.iter().map(|w| (w.id, w.title.clone())).collect();
+            ids.into_iter()
+                .map(|(id, title)| {
+                    let path = app.programs.of(id as HWND).path.clone();
+                    let big = app.big_window_icons.get(&id).cloned().flatten();
+                    (id, title, path, big)
+                })
+                .collect::<Vec<_>>()
+        })
+    })
+    .flatten() else {
+        return;
+    };
+    // Asking whether each is minimized is a plain query, outside the app state.
+    let read: Vec<(u64, String, String, Option<Icon>, bool)> =
+        windows.into_iter().map(|(id, title, path, big)| (id, title, path, big, window_list::is_minimized(id as HWND))).collect();
+    crate::win31::windows_read(&read);
+}
+
+/// Windows 3.1's look at itself 10 s after the start (and after a switch into it): its desktop must
+/// be up (the minimized windows' icons, the Task List's double-click). Without it the person would
+/// have no way to their windows but Alt+Tab: Bevel95's 95 bar comes back for this run (`win31_fallback`).
+fn win31_check(bar: HWND) {
+    if desktop::is_up() {
+        log("Windows 3.1: its desktop is up 10 s after the start");
+        return;
+    }
+    win31_fallback(bar, "its desktop did not come up");
+}
+
+/// The 3.1 style cannot be shown whole (`why`): nobody is left without a taskbar. Bevel95's Windows 95
+/// bar shows for this run (settings.txt keeps `bar_style = win31`), the failure's mark makes the
+/// next start the classic bar once with its message (`failsafe`), and a plain Windows message says
+/// what happened and what to do.
+fn win31_fallback(bar: HWND, why: &str) {
+    if !with_app(|app| app.bar_style.is_bar_less()).unwrap_or(false) {
+        return;
+    }
+    log(&format!("Windows 3.1: {why}; Bevel95's Windows 95 taskbar is shown for this run"));
+    crate::failsafe::bar_failed();
+    with_app(|app| app.saved_style = theme::BarStyle::Classic);
+    set_era(bar, Era::Win95, theme::BarStyle::Classic);
+    with_app(|app| app.saved_style = theme::BarStyle::Win31);
+    let title = bevel_winkit::util::wide(bevel_core::about::NAME);
+    let text = bevel_winkit::util::wide(
+        "The Windows 3.1 look could not be shown whole, so Bevel95 shows its Windows 95 taskbar for now.\n\nTo leave the Windows 3.1 look, choose another look under the taskbar's Bevel95 menu > Theme, or in Bevel95 Settings.",
+    );
+    // SAFETY: valid null-terminated strings; Windows' own box, owned by nobody.
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
+            null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            windows_sys::Win32::UI::WindowsAndMessaging::MB_OK
+                | windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONINFORMATION
+                | windows_sys::Win32::UI::WindowsAndMessaging::MB_SETFOREGROUND,
+        )
+    };
+}
+
 /// When the bar looks at itself after its start: 10 s (in ticks of 100 ms), and 2 s after a try
 /// to put itself right.
 const SIGHT_TICKS: u32 = 100;
@@ -3528,6 +3648,12 @@ fn look_after_start(bar: HWND, second: bool) {
     let Some((ours, behind, scale, style)) = with_app(|app| (app.ours, app.fullscreen.is_behind(), app.scale, app.bar_style)) else {
         return;
     };
+    // Windows 3.1 has no bar to look at: what must be there is its desktop (the minimized windows,
+    // the Task List by a double-click) and Program Manager (`win31_check`).
+    if ours && style.is_bar_less() {
+        win31_check(bar);
+        return;
+    }
     let mut window = RECT::default();
     // SAFETY: plain queries on our own window and the main screen.
     let (visible, screen, work) = unsafe {
@@ -3631,6 +3757,10 @@ fn tick(bar: HWND) {
     // when another window comes to the front.
     if ticks % REFRESH_TICKS == 0 || window_list::active_window() as u64 != last_front {
         refresh(bar);
+    }
+    // Windows 3.1's desktop: the minimized windows looked at three times a second.
+    if ticks.is_multiple_of(3) {
+        win31_icons();
     }
     check_activated();
     crate::find_window::close_if_turned_away();
@@ -4543,8 +4673,8 @@ fn size_changed(bar: HWND) {
 /// Theme menu: switches to another look at once (its colors, sizes and font) and remembers
 /// it in settings.txt.
 fn set_era(bar: HWND, era: Era, style: theme::BarStyle) {
-    // Windows XP's bar style goes with the 2000 look (brief 112).
-    let era = if style.is_later() { Era::Win2000 } else { era };
+    // Windows XP's bar style goes with the 2000 look (brief 112); Windows 3.1's with the 95 look.
+    let era = theme::era_under(era, style);
     let Some((apply, write_style)) = with_app(|app| theme::look_chosen((app.era, app.bar_style), app.saved_style, (era, style))) else {
         return;
     };
@@ -4614,8 +4744,12 @@ fn set_era(bar: HWND, era: Era, style: theme::BarStyle) {
     // Under XP the classic look the person had stays in settings.txt as it was (the review of
     // brief 112, finding 9): XP runs over 2000 whatever `era` says, and the earlier look is
     // there to see on the way back.
-    if !style.is_later() {
+    // Likewise under 3.1, which runs over 95 for its borrowed windows.
+    if style == theme::BarStyle::Classic {
         save_setting("era", era.setting());
+    }
+    if !style.is_bar_less() {
+        crate::win31::forget();
     }
     log(&format!("look: {}", theme::look_title(era, style)));
     // The desktop takes the new look's color.
@@ -5519,6 +5653,42 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         m if m == WM_START_ACTION.id() => {
             start_action(wparam);
+            return 0;
+        }
+        // Windows 3.1 has no Start menu: Ctrl+Esc opens (or closes) the Task List, as in 3.1; the
+        // Windows key opens Quick Search in 3.1's dress whatever `windows_key` says.
+        m if m == keys::WM_START_KEY.id() && with_app(|app| app.bar_style.is_bar_less()).unwrap_or(false) => {
+            popup::close(false);
+            if wparam == 0 {
+                if crate::task_list::is_open() {
+                    crate::task_list::close();
+                } else if ours() {
+                    crate::task_list::open(None);
+                }
+            } else if find_window::in_front() {
+                find_window::close();
+            } else if ours() {
+                open_find();
+            }
+            return 0;
+        }
+        m if m == desktop::WM_WIN31_ICON_MENU.id() => {
+            let (x, y) = desktop::point_of_param(lparam);
+            if ours() && window_list::exists(wparam as HWND) {
+                popup::open_win31_system_menu(bar, wparam as u64, x, y);
+            }
+            return 0;
+        }
+        m if m == desktop::WM_WIN31_RESTORE.id() => {
+            if ours() && window_list::exists(wparam as HWND) {
+                window_list::activate(wparam as HWND);
+            }
+            return 0;
+        }
+        m if m == desktop::WM_WIN31_TASK_LIST.id() => {
+            if ours() {
+                crate::task_list::open(Some(desktop::point_of_param(lparam)));
+            }
             return 0;
         }
         // The Windows key (wParam: the key) with windows_key = find: Find opens, or closes

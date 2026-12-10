@@ -69,11 +69,13 @@ mod tip;
 mod tray;
 mod tray_box;
 mod tray_choice;
+mod task_list;
 mod update_check;
 mod volume_popup;
 mod wallpaper_browse;
 mod watcher;
 mod welcome_window;
+mod win31;
 mod window_list;
 mod zones;
 

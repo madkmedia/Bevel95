@@ -81,11 +81,11 @@ fn with_icon_style(settings: config::Config) -> config::Config {
 }
 
 /// Under Windows XP's bar style (brief 112) every program shows the 2000 look in True Color.
+/// Under Windows 3.1's (2026-12-10) the 95 look in 16 colors (`BarStyle::windows_look`).
 fn xp_as_2000(mut settings: config::Config) -> config::Config {
-    if settings.bar_style.is_later() {
-        settings.era = Era::Win2000;
-        settings.colors = Depth::TrueColor;
-    }
+    let (era, colors) = settings.bar_style.windows_look(settings.era, settings.colors);
+    settings.era = era;
+    settings.colors = colors;
     settings
 }
 

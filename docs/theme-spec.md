@@ -2635,3 +2635,27 @@ I-beam and cross too; 7's others have alpha. The pictures side by side: `core/te
 | Search box | SearchBox part 1 state 4 (9x23, margins 3, 5, 5, 5) at x 7, 6 below the band's top, 254 x 24; magnifier 17x17 at the box's x + 233, y + 3; hint "Start Search" Segoe UI italic in 575757 at x + 9, y + 8 (its ink box) |
 | Buttons | explorer.exe 7051/7052/7053 (53x24 a button: normal, pressed, under the pointer; straight alpha): power at x 266, lock at x 319, 6 below the band's top; the arrow button part 19 (23x30, 3 states, margins 3) at x 372, 23 x 24, its glyph part 19's 7x9 centred |
 | User tile | its frame and picture 62x62 at x 303, row 5 || Orb above the bar | StartBottom::Button 872 (60x46 a state) laid at x 0, 8 rows above the bar's top: its 8 rows above the bar shown over what is behind with their own alpha (a window of its own, as Vista's), above the Start menu's foot |
+
+## Windows 3.1 (measured 2026-12-10 on the 3.1 Reference PC, VGA 640x480, 16 colors; `core::win31`, `core/tests/win31_pc.rs`)
+
+Windows' logical 16 colors throughout (the captures' emulated VGA palette is translated back: navy
+0000A8 -> 000080, gray C0C7C8 -> C0C0C0, dark gray 87888F -> 808080, as for the 95 look's 16-color
+captures). The Windows Default scheme: desktop C0C0C0, application workspace, window and menu FFFFFF,
+active caption 000080 with white text, inactive caption FFFFFF with black text, borders C0C0C0, frame
+000000, button face C0C0C0, shadow 808080, highlight 000080 with white text, gray text 808080.
+
+| Part | Value |
+|---|---|
+| Sizable frame | 1 black, 2 border color, 1 black; black ticks across the border 22 px from each corner |
+| Caption | 18 rows + 1 black row; title in the System font (VGASYS.FON, 16 px), centred between the system box's line and the buttons, its cell 1 below the caption's top |
+| System box | 18 x 18 (VGA.DRV OBM_CLOSE: top-level bar 13 x 3, MDI child's 7 x 3), a black column right of it |
+| Minimize / maximize | 19 x 18 each including a black column at the left (VGA.DRV OBM_REDUCE/ZOOM/RESTORE) |
+| Menu bar | 18 rows + 1 black row; a title is its letters + 8 on each side; chosen: navy, white letters; access key underlined one row under the baseline, the letter's advance wide |
+| Dialog frame | 1 black, the caption color 4 wide (3 at the top), a 1 px white line; caption at +6, +5 |
+| Drop-down menu | white, 1 px black border, 1 px C0C0C0 shadow right and below (from 1 in); items 18 rows, the label's pen 16 from the border, shortcuts 8 after the widest label, the border 15 after the widest line; separator 7 rows, black line on the 4th across the whole menu; grayed items gray and selectable |
+| Push button | 1 black outline, corners cut; default: a second full outline inside; 2 white rows/columns at the top and left, 2 gray at the bottom and right; label x = (w - text - 3) / 2; focus dots from 3 left / 1 above the label's cell to 3 right / 1 below it |
+| Dialog letters | a template's named font: MS Sans Serif 8 BOLD (Exit Windows, the Task List); a message box: the System font |
+| Exit Windows | 290 x 110; icon (VGA.DRV's information icon) at client +8,+8; text at client +52, its cell 8 below the icon's top; OK and Cancel 70 x 23, 35 apart, centred, 49 below the client's top |
+| Task List | 290 x 203; list box 9,28 272 x 93 (rows 13, 7 shown; dotted focus by palette inversion); Switch To 7,138 / End Task 96,138 (79 x 23) / Cancel 185,138 (96 x 23); a 2-row black line at 165; Cascade, Tile, Arrange Icons at y 170 |
+| Desktop icons | cells 75 x 72 from the bottom-left; picture at x = 75 i + 23, the bottom row's picture 70 above the screen's bottom; label MS Sans Serif 8, its first cell 2 below the picture; wrap at 72 px; the selected label's navy box the widest line + 4, the letters 1 in from its left |
+| Scroll bar | 17 wide, both black edges counted; arrows VGA.DRV's 17 x 17 |
