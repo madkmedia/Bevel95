@@ -50,6 +50,10 @@ pub const MENU_CLASS: &str = "Bevel95Menu";
 
 /// Hovering a submenu entry this long opens it (Windows' default menu show delay is 400).
 const HOVER_MS: u32 = 300;
+/// XP's Start menu and its fold-outs (2026-12-09): the XP Reference PC's MenuShowDelay, 400 (read
+/// there; the emulated PC took 1.1 to 1.4 s to show the first pixel of a fold-out, fading it in
+/// over about 0.4 s: its slowness, PROVISIONAL).
+const XP_HOVER_MS: u32 = 400;
 const HOVER_TIMER: usize = 1;
 /// A scrolling menu steps while the pointer rests on one of its strips (`paint::scroll_pace`).
 const SCROLL_TIMER: usize = 2;
@@ -97,6 +101,8 @@ pub enum Kind {
     Folder(Tree, Vec<usize>),
     /// Your recently opened documents.
     Documents(Vec<Item>),
+    /// XP's My Recent Documents (2026-12-09): entry i is document i (no "My Documents" row).
+    XpDocuments(Vec<Item>),
     /// Settings, or Find (Search): entry i opens `start::fixed_target(entry, era, i)`.
     Fixed(StartEntry),
     /// The speaker's right-click menu: Open Volume Controls, Adjust Audio Properties.
@@ -800,17 +806,22 @@ fn test_menu(era: Era, path: &[usize], n: usize) -> Menu {
 /// The submenu that entry `index` of the menu at `level` opens: what it is, its entries and
 /// its style. Reading icons talks to the shell, so it happens outside the app state.
 fn submenu_of(level: usize, index: usize) -> Option<(Kind, Menu, MenuStyle)> {
+    // (one short-lived value while a submenu opens: its size does not matter)
+    #[allow(clippy::large_enum_variant)]
     enum Want {
         Ready(Kind, Menu, MenuStyle),
         Folder(Tree, Vec<usize>, Folder),
         Documents,
         Fixed(StartEntry),
     }
-    let (want, era, show_keys, xp) = with_app(|app| {
+    let (want, era, show_keys, xp, xp_cascade) = with_app(|app| {
         let parent = app.menus.get(level)?;
         if parent.menu.entries.get(index)?.kind != EntryKind::Submenu {
             return None;
         }
+        // XP's Start menu fold-outs (2026-12-09): All Programs, its folders and My Recent Documents
+        // in XP's own look, every level.
+        let xp_cascade = matches!(parent.kind, Kind::XpStart(..)) || parent.style == MenuStyle::XpCascade;
         let want = match &parent.kind {
             Kind::BarMenu(clock, newer) if bar_menu::entry_for(app.era, *clock, *newer, index) == Some(BarEntry::Bevel95) => {
                 let own = bar_menu::Own { desktop: app.desktop, desktop_key: crate::bar::desktop_key(), find_key: app.windows_key == bevel_core::config::WindowsKey::Find };
@@ -857,8 +868,7 @@ fn submenu_of(level: usize, index: usize) -> Option<(Kind, Menu, MenuStyle)> {
                 e @ (StartEntry::Settings | StartEntry::Find) => Want::Fixed(e),
                 _ => return None,
             },
-            // XP's All Programs and My Recent Documents: the classic cascades (2000's look for now,
-            // PROVISIONAL).
+            // XP's All Programs and My Recent Documents (in XP's look since 2026-12-09).
             Kind::XpStart(..) => match bevel_core::xp_start::item_at(&parent.menu, index)? {
                 bevel_core::xp_start::Item::AllPrograms => Want::Folder(Tree::Programs, Vec::new(), app.start_programs.clone()),
                 bevel_core::xp_start::Item::Right(bevel_core::xp_start::Right::MyRecentDocuments) => Want::Documents,
@@ -884,7 +894,7 @@ fn submenu_of(level: usize, index: usize) -> Option<(Kind, Menu, MenuStyle)> {
             }
             _ => return None,
         };
-        Some((want, app.era, parent.menu.show_keys, app.bar_style == bevel_core::theme::BarStyle::Xp))
+        Some((want, app.era, parent.menu.show_keys, app.bar_style == bevel_core::theme::BarStyle::Xp, xp_cascade))
     })
     .flatten()?;
     let started = std::time::Instant::now();
@@ -898,7 +908,13 @@ fn submenu_of(level: usize, index: usize) -> Option<(Kind, Menu, MenuStyle)> {
                 Tree::Favorites => icons::favorites_folder(),
             };
             let menu = folder.menu(Some(&folder_icon), |item| start_menu::file_icon(era, &item.target));
-            (Kind::Folder(tree, path), menu, MenuStyle::Cascade)
+            (Kind::Folder(tree, path), menu, if xp_cascade { MenuStyle::XpCascade } else { MenuStyle::Cascade })
+        }
+        // XP's My Recent Documents: the documents only, by name; "(Empty)" with none.
+        Want::Documents if xp_cascade => {
+            let documents = start_menu::recent_documents(era);
+            let menu = bevel_core::xp_cascade::documents_menu(&documents, |item| start_menu::file_icon(era, &item.target));
+            (Kind::XpDocuments(documents), menu, MenuStyle::XpCascade)
         }
         Want::Documents => {
             let documents = start_menu::recent_documents(era);
@@ -1146,15 +1162,27 @@ fn open_child(level: usize, index: usize, highlight_first: bool) {
     if let Some(hwnd) = moved {
         repaint(hwnd);
     }
-    let Some((parent_rect, entry_rect, in_columns, bar)) = with_app(|app| {
+    let Some((parent_rect, entry_rect, in_columns, bar, xp_from)) = with_app(|app| {
         let parent = app.menus.get(level)?;
         let e = parent.layout.shown_rect(index)?;
         // Beside the entry's own column only in a menu of the Start menu's family (Windows' own
         // popup menus keep their old placement: brief 92).
         let in_columns = parent.layout.columns.len() > 1 && parent.style != MenuStyle::Popup;
-        let r = popup_scale(app, parent.style).rect(e);
+        let s = popup_scale(app, parent.style);
+        let r = s.rect(e);
         let entry = Rect::new(parent.rect.x + r.x, parent.rect.y + r.y, r.w, r.h);
-        Some((parent.rect, entry, in_columns, BAR_HWND.load(Ordering::SeqCst) as HWND))
+        // XP's fold-outs (2026-12-09) open beside the entry's own box (`xp_start::cascade_box`,
+        // `xp_cascade::row_box`), All Programs upward from it.
+        let xp_box = match parent.style {
+            MenuStyle::XpStart => bevel_core::xp_start::cascade_box(&parent.menu, &parent.layout, index),
+            MenuStyle::XpCascade => bevel_core::xp_cascade::row_box(&parent.layout, index).map(|b| (b, false)),
+            _ => None,
+        };
+        let xp_from = xp_box.map(|(b, up)| {
+            let b = s.rect(b);
+            (Rect::new(parent.rect.x + b.x, parent.rect.y + b.y, b.w, b.h), up)
+        });
+        Some((parent.rect, entry, in_columns, BAR_HWND.load(Ordering::SeqCst) as HWND, xp_from))
     })
     .flatten() else {
         return;
@@ -1163,13 +1191,21 @@ fn open_child(level: usize, index: usize, highlight_first: bool) {
         menu.hover = first_entry(&menu, style, true);
     }
     let (long, offset) = long_of(&kind);
-    // Laid out and placed by `start::place_cascade`, the same code the golden pictures draw with.
+    // Laid out and placed by `start::place_cascade`, the same code the golden pictures draw with;
+    // XP's fold-outs by `xp_cascade::place`.
     let Some((layout, left, top, scale)) = with_app(|app| {
         let m = app.monitor;
         let screen = Rect::new(m.left, m.top, rect_w(&m), rect_h(&m));
+        let scale = popup_scale(app, style);
+        if let (MenuStyle::XpCascade, Some((from, up))) = (style, xp_from) {
+            let layout = paint::layout_menu(app.theme, &app.fonts(), &menu, style, scale.old_fit(screen.h));
+            let (w, h) = bevel_core::xp_cascade::menu_size(&layout);
+            let (x, y) = bevel_core::xp_cascade::place(scale.len(w), scale.len(h), from, up, screen, scale.len(1));
+            return (layout, x, y, scale);
+        }
         let (layout, x, y) =
-            start::place_cascade(app.theme, &app.fonts(), app.era, &menu, style, long, offset, popup_scale(app, style), screen, parent_rect, entry_rect, in_columns);
-        (layout, x, y, popup_scale(app, style))
+            start::place_cascade(app.theme, &app.fonts(), app.era, &menu, style, long, offset, scale, screen, parent_rect, entry_rect, in_columns);
+        (layout, x, y, scale)
     }) else {
         return;
     };
@@ -1178,7 +1214,10 @@ fn open_child(level: usize, index: usize, highlight_first: bool) {
     }
     let (w, h) = (scale.len(layout.width), scale.len(layout.height));
     let rect = Rect::new(left, top, w, h);
-    let Some(hwnd) = create(bar, rect, true, false) else {
+    // XP's fold-outs: layered, so that Windows' drop shadow (inside the window) lets what is behind
+    // show through (2026-12-09).
+    let layered = style == MenuStyle::XpCascade;
+    let Some(hwnd) = create(bar, rect, true, layered) else {
         return;
     };
     let popup = Popup {
@@ -1192,11 +1231,25 @@ fn open_child(level: usize, index: usize, highlight_first: bool) {
         previous: null_mut(),
         tracking: false,
         finals: Vec::new(),
-        layered: false,
+        layered,
         coverage: Vec::new(),
         pending: false,
     };
-    with_app(|app| app.menus.push(popup));
+    // The menu below knows which of its entries is open (XP's Start menu fills All Programs then).
+    let parent = with_app(|app| {
+        app.menus.push(popup);
+        let parent = app.menus.get_mut(level)?;
+        parent.menu.open_child = Some(index);
+        Some(parent.hwnd)
+    })
+    .flatten();
+    if let Some(parent) = parent {
+        repaint(parent);
+    }
+    if layered {
+        // A layered window shows nothing until it is given its picture.
+        present(hwnd);
+    }
     // Opened by a key on its first entry: a scrolling menu shows it.
     if highlight_first {
         reveal_hover(level + 1);
@@ -1373,10 +1426,22 @@ fn destroy(menus: Vec<Popup>) {
 
 /// Closes the menus at `level` and deeper (keeps the ones below).
 fn close_from(level: usize) {
-    let closing = with_app(|app| app.menus.split_off(level.min(app.menus.len()))).unwrap_or_default();
+    let (closing, parent) = with_app(|app| {
+        let closing = app.menus.split_off(level.min(app.menus.len()));
+        // The menu below has no entry open now (XP's Start menu: All Programs unfilled).
+        let parent = level.checked_sub(1).and_then(|l| app.menus.get_mut(l)).filter(|p| !closing.is_empty() && p.menu.open_child.is_some()).map(|p| {
+            p.menu.open_child = None;
+            p.hwnd
+        });
+        (closing, parent)
+    })
+    .unwrap_or_default();
     for popup in closing.iter().rev() {
         // SAFETY: our own windows.
         unsafe { DestroyWindow(popup.hwnd) };
+    }
+    if let Some(parent) = parent {
+        repaint(parent);
     }
 }
 
@@ -1599,6 +1664,10 @@ fn choose(level: usize, index: usize) {
                 None => return,
             },
             Some(DocumentsEntry::Document(i)) => Action::Open(documents[i].target.clone()),
+            None => return,
+        },
+        Kind::XpDocuments(documents) => match documents.get(index) {
+            Some(document) => Action::Open(document.target.clone()),
             None => return,
         },
         Kind::Fixed(entry) => match start::fixed_target(entry, era, index) {
@@ -1842,9 +1911,11 @@ fn mouse_move(hwnd: HWND, x: i32, y: i32) {
         }
     }
     if set_hover(level, entry_at(hwnd, x, y)) {
-        // Hovering decides after a moment whether a submenu opens or closes.
+        // Hovering decides after a moment whether a submenu opens or closes (XP's Start menu and
+        // its fold-outs: XP's menu delay, `XP_HOVER_MS`).
+        let xp = with_app(|app| app.menus.get(level).is_some_and(|p| matches!(p.style, MenuStyle::XpStart | MenuStyle::XpCascade))).unwrap_or(false);
         // SAFETY: a timer on our own window.
-        unsafe { SetTimer(hwnd, HOVER_TIMER, HOVER_MS, None) };
+        unsafe { SetTimer(hwnd, HOVER_TIMER, if xp { XP_HOVER_MS } else { HOVER_MS }, None) };
     }
 }
 
@@ -2024,7 +2095,9 @@ fn key(vk: u16) {
     let beside = |toward: i32| {
         with_app(|app| {
             let popup = &app.menus[level];
-            let era_95 = app.era == Era::Win95 && popup.style != MenuStyle::Popup && popup.layout.columns.len() > 1;
+            // (XP's fold-outs in columns the same way, PROVISIONAL: not captured)
+            let sideways = (app.era == Era::Win95 && popup.style != MenuStyle::Popup) || popup.style == MenuStyle::XpCascade;
+            let era_95 = sideways && popup.layout.columns.len() > 1;
             era_95.then(|| hover.and_then(|i| popup.layout.beside(&popup.menu, popup.style, i, toward))).flatten()
         })
         .flatten()
@@ -2119,8 +2192,27 @@ fn access_key(ch: char) {
     }) else {
         return;
     };
+    // XP's Start menu (the PC, 2026-12-09): a letter of an entry that opens a fold-out only chooses
+    // it (P: All Programs filled, not open); in a fold-out it opens it with its first row chosen (G:
+    // Games open, FreeCell chosen).
+    let (xp_root, xp_fold) = with_app(|app| {
+        let popup = &app.menus[level];
+        let submenu = |i: usize| popup.menu.entries.get(i).is_some_and(|e| e.kind == EntryKind::Submenu);
+        let only = matches.first().copied().filter(|&i| matches.len() == 1 && submenu(i));
+        (only.is_some() && popup.style == MenuStyle::XpStart, only.is_some() && popup.style == MenuStyle::XpCascade)
+    })
+    .unwrap_or_default();
     match matches.as_slice() {
         [] => {}
+        [only] if xp_root => {
+            show_keys();
+            set_hover(level, Some(*only));
+        }
+        [only] if xp_fold => {
+            show_keys();
+            set_hover(level, Some(*only));
+            open_child(level, *only, true);
+        }
         [only] => {
             show_keys();
             set_hover(level, Some(*only));

@@ -110,6 +110,7 @@ pub mod jpeg;
 pub mod vista;
 pub mod vista_start;
 pub mod xp;
+pub mod xp_cascade;
 pub mod xp_desktop;
 pub mod xp_icons;
 pub mod xp_kinds;

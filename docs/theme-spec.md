@@ -2306,6 +2306,55 @@ Placed in the notification area as every icon is (XP: 16 at the icons' places; 7
 `Dpi::tray_icon`). Bevel95's thresholds: 7's speaker at 0, 1/3, 2/3; 7's battery warning at 10% and cross
 at 5% (Windows 7's default levels), levels rounded to the nearest frame.
 
+## XP's Start menu fold-outs (measured 2026-12-09 on the XP Reference PC, `winxp-truecolor-allprograms*` and `winxp-truecolor-foldout-*`; `core::xp_cascade`, `core/tests/xp_foldouts_pc.rs`)
+
+XP Professional SP3, Luna blue, 800x600, the Start menu's top at row 92. All Programs, every folder under
+it and My Recent Documents are one kind of menu, drawn from luna.msstyles' StartMenu::Toolbar parts
+(normalblue):
+
+- **Background**: `[StartMenu::Toolbar]` StartGroupBackground.bmp, 184x22, `SizingMargins = 6, 5, 3, 4`,
+  stretched over the whole menu: white, a 1-pixel frame (top and bottom rows 55A1FF, the left column a
+  3882E3..4088E4 gradient, the right column 3471D8..4086E4), a blue band in the next 5 columns (83B0EC,
+  2C7AE0, 2D7CE2, 307FE5, 3382E8). The middle columns are sampled at `(d·sn + sn/2) / dn` (equal to the
+  bar's rule when the middle grows; when it shrinks, as in My Recent Documents 82 wide, it differs from
+  the bar's `min(sn, dn)/2` in 3 columns of the top and bottom rows). There is no padding: the first row
+  starts on the menu's top row and the last ends on its bottom row, over the frame.
+- **Rows**: 23 high; the picture 16x16 at 12, 5; the label Tahoma 8, 000000, from x 36, its capitals 9
+  rows down; a folder's arrow the 4x7 triangle at the row's right edge less 9, 9 rows down. Under the
+  pointer `[StartMenu::Toolbar.Button]` StartGroupToolbarButton.bmp state 2 of 3 (8x6, 2 rows each,
+  `SizingMargins = 6, 1, 0, 0`, red see-through): 1665CB from the row's 7th column to its last (over the
+  frame's right column), the label and arrow FFFFFF; the band stays. Folders show shell32's icon 20.
+- **Separator**: `[StartMenu::MenuBand.Seperator]` StartGroupSeperator.bmp, 185x9 with alpha,
+  `SizingMargins = 6, 1, 3, 0`, laid over 8 rows: a fading D3D3C8 line on its 5th row, FEFEFE under it
+  (x 151..339 in a menu at 145..361).
+- **Width**: the longest label plus 58 for All Programs and its folders (with or without arrows: All
+  Programs 217, Games 163, Accessories 198, System Tools 222, an empty folder's "(Empty)" 96, "Entry NN"
+  99), plus 48 for My Recent Documents (82 for Budget, Letter, Recipe).
+- **Columns**: a menu taller than the screen less 24 rows (25 rows of 23 at 600) goes on in another
+  column: the second at the first's width plus 2, a 1-pixel ACA899 line in the first of the two columns
+  between, from the menu's 3rd row to its 3rd last; the menu is the columns' widths together (2 x 99 =
+  198: the second column's last 2 columns fall outside, the hot fill ends at the menu's edge). 40 rows: 25
+  and 15.
+- **Placement**: All Programs right of its arrow (x 145) with its bottom on the arrow's bottom row (523);
+  a folder's menu right of its row, its top on the row's top (Accessories 362, 248; its System Tools 560,
+  317); My Recent Documents right of the entry's fill (372) with its top on the fill's top (195); a menu
+  that would pass row 598 moves up to end there (Accessories 254..598, the two-column menu 24..598).
+- **All Programs in the Start menu**: chosen by a key (P), XP fills x 8..181 over the arrow's 24 rows
+  316AC5 and its label is white; with its menu open the same, the menu lying over x 145 onward, the arrow
+  its hot picture. Opened by the pointer that has not yet left it, XP leaves it unfilled
+  (`allprograms-first`); Bevel95 fills it at once.
+- **Empty**: an empty folder and an empty My Recent Documents show one row "(Empty)" in black, which the
+  pointer highlights (`foldout-recent-empty-hot`).
+- **Drop shadow**: 5 pixels right of and below the menu, starting 5 rows below its top and 5 columns
+  right of its left; each pixel darkens what is under it by a share that is a product of a row and a column
+  ramp: the edge 113, 84, 43, 14, 3 (of 255) going outward; the first 5 rows/columns 13, 38, 75, 100, 111
+  of that.
+- **Keys**: P chooses All Programs without opening it; Right or Enter opens it with its first row
+  chosen; a folder's letter (G) opens it with its first row chosen. MenuShowDelay is 400 ms.
+- Exact against the PC (`xp_foldouts_match_the_reference_pc`): in 18 captures every fold-out, its shadow
+  and All Programs' fill, 0 pixels differing outside the labels; the labels differ only where the stored
+  Tahoma draws a letter otherwise (the tail of "y": 2 pixels each; All Programs' bold label).
+
 ## XP taskbar pointer states (2026-12-06, GitHub issue 25)
 
 The Windows host passes the tracked pointer and left-button state to the XP painter as well
