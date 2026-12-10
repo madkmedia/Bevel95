@@ -27,6 +27,9 @@ pub(crate) const ENTRIES: &[Entry] = &[
     // while the Start menu is open), cut from the captures (the theme's picture 872 laid over the bar
     // differs in its see-through edge: Windows draws the orb as a window of its own).
     vista("vista/orb", include_bytes!("../assets/vista/orb.rgba")),
+    // 60x24 premultiplied (StartBottom::Button at 96 DPI, picture 872: 3 states of 46, laid 8 rows
+    // above the bar): each state's top 8 rows, the orb standing out above the bar.
+    vista("vista/orb-top-pm", include_bytes!("../assets/vista/orb-top-pm.rgba")),
     // 134x174 premultiplied (TaskBand::Toolbar part 1, picture 897): the task button, 6 states of 29:
     // normal, under the pointer, pressed, -, in front, in front under the pointer; sizing margins 5,
     // 5, 15, 13; its first and last columns see-through.

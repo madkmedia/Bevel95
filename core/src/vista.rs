@@ -334,14 +334,30 @@ pub fn paint_bar(fb: &mut Framebuffer, fonts: &Fonts, bar: &Bar) -> BarLayout {
     }
     paint_tray(fb, &layout, bar);
     // The orb last (its part inside the bar).
-    let state = match (bar.start_pressed, bar.pointer == Some(PointerPart::Start), bar.pointer_down) {
+    let orb = icon_of(ORB_PIC.bytes(), ORB_W);
+    lay(fb, &orb, orb_state(bar) * H, H, 0, 0, false);
+    layout
+}
+
+/// The orb's state for `bar`: 0 normal, 1 under the pointer, 2 pressed (also while the Start
+/// menu is open).
+pub fn orb_state(bar: &Bar) -> i32 {
+    match (bar.start_pressed, bar.pointer == Some(PointerPart::Start), bar.pointer_down) {
         (true, ..) | (false, true, true) => 2,
         (false, true, false) => 1,
         _ => 0,
-    };
-    let orb = icon_of(ORB_PIC.bytes(), ORB_W);
-    lay(fb, &orb, state * H, H, 0, 0, false);
-    layout
+    }
+}
+
+/// The orb stands out `ORB_TOP_H` rows above the bar (Windows draws it as a window of its own, the
+/// theme's 872 laid 8 rows above the bar's top): those rows, `ORB_W` wide, from the screen's left.
+pub const ORB_TOP_H: i32 = 8;
+const ORB_TOP_PIC: ArtPic = crate::art::pic_exactly::<{ 60 * 24 * 4 }>("vista/orb-top-pm", Look::Vista);
+
+/// Lays the orb's rows above the bar in `state` (`orb_state`) over `fb` (`ORB_W` x `ORB_TOP_H`),
+/// premultiplied as stored: over black and over white they give the platform's see-through shares.
+pub fn paint_orb_top(fb: &mut Framebuffer, state: i32) {
+    lay(fb, &icon_of(ORB_TOP_PIC.bytes(), ORB_W), state.clamp(0, 2) * ORB_TOP_H, ORB_TOP_H, 0, 0, true);
 }
 
 /// A task button over the bar's height: its state of the theme's picture (or the flashing one), its

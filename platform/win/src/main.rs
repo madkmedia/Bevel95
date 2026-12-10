@@ -57,6 +57,7 @@ mod pointers;
 mod popup;
 mod portable_links;
 mod properties_window;
+mod orb_cap;
 mod quick_launch;
 mod remove_window;
 mod setup_close;

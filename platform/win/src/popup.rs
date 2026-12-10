@@ -732,6 +732,11 @@ fn show_root(bar: HWND, kind: Kind, menu: Menu, style: MenuStyle, layout: MenuLa
             InvalidateRect(bar, null(), 0); // the Start button (or the "»") is drawn pressed now
         }
     }
+    // Vista: the orb's rows above the bar stand over the Start menu's foot, as on Vista.
+    if start {
+        crate::orb_cap::raise();
+        crate::monitor_lines::raise();
+    }
 }
 
 /// The live test's long menu (`bar::WM_TEST_LONG_MENU`, brief 92): two folders ("Long Folder",

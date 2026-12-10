@@ -597,6 +597,22 @@ impl App {
         self.bar_style == theme::BarStyle::Vista
     }
 
+    /// The Vista orb's state (`vista::orb_state`) while its rows above the bar should show
+    /// (`orb_cap`): under the Vista style, the bar ours and shown whole (not slid away, not behind a
+    /// full-screen program).
+    pub fn orb_cap_state(&self) -> Option<i32> {
+        let whole = self.shown_px >= self.bar_scale().len(self.bar_rows());
+        if !self.vista() || !self.ours || !whole || self.fullscreen.is_behind() {
+            return None;
+        }
+        Some(bevel_core::vista::orb_state(&bevel_core::paint::Bar {
+            start_pressed: self.menus.first().is_some_and(popup::Popup::is_start),
+            pointer: self.pointer,
+            pointer_down: self.pointer_down,
+            ..bevel_core::paint::Bar::default()
+        }))
+    }
+
     /// What the bar style does with the person's choices of notification icons (GitHub issue 13).
     pub fn tray_rule(&self) -> Option<bevel_core::tray_choice::Rule> {
         use bevel_core::tray_choice::Rule;
@@ -1956,6 +1972,20 @@ fn set_pointer(bar: HWND, now: Option<bevel_core::paint::PointerPart>) {
     if changed {
         // SAFETY: our own window.
         unsafe { InvalidateRect(bar, null(), 0) };
+    }
+}
+
+/// The pointer is over (or left) the Vista orb's rows above the bar (`orb_cap`): the orb is the part
+/// under the pointer, as over its part inside the bar.
+pub fn orb_pointer(over: bool) {
+    let bar = BAR_HWND.load(Ordering::SeqCst) as HWND;
+    if bar.is_null() {
+        return;
+    }
+    if over {
+        set_pointer(bar, Some(bevel_core::paint::PointerPart::Start));
+    } else if with_app(|app| app.pointer == Some(bevel_core::paint::PointerPart::Start)).unwrap_or(false) {
+        set_pointer(bar, None);
     }
 }
 
@@ -4025,6 +4055,8 @@ fn paint_bar(bar: HWND) {
             PostMessageW(bar, WM_REPAINT, 0, 0);
         }
     }
+    // The Vista orb's rows above the bar follow its state (2026-12-09).
+    crate::orb_cap::sync();
     if let Some((rects, well, moved)) = painted {
         tray::set_screen_rects(rects, well);
         if let Some(placed) = moved {
@@ -5476,7 +5508,11 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             return 0;
         }
-        WM_WINDOWPOSCHANGED => appbar::window_pos_changed(bar),
+        WM_WINDOWPOSCHANGED => {
+            appbar::window_pos_changed(bar);
+            // The Vista orb's rows above the bar follow its place, showing and hiding.
+            crate::orb_cap::sync();
+        }
         // Windows loaded its own mouse pointers again (the person's Mouse settings, a theme): the
         // look's come back at the next tick unless the person's settings now keep Windows' own.
         WM_SETTINGCHANGE

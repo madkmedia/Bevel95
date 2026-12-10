@@ -247,6 +247,11 @@ fn cut_vista_start_art() {
         let states: Vec<Framebuffer> = [7051, 7052, 7053].iter().map(|&id| cut(&explorer_bitmap(id), 53 * k, 0, 53, 24)).collect();
         write_rgba(name, &stack(&states));
     }
+    // The orb's rows above the bar (StartBottom::Button at 96 DPI, 872: 60x138, 3 states of 46,
+    // laid 8 rows above the bar's top): each state's top 8 rows, stacked.
+    let orb = theme_image(872);
+    assert_eq!((orb.width, orb.height), (60, 138));
+    write_rgba("orb-top-pm", &stack(&[cut(&orb, 0, 0, 60, 8), cut(&orb, 0, 46, 60, 8), cut(&orb, 0, 92, 60, 8)]));
     let shot = capture("sm-open");
     // The user tile: where the capture differs from the right column's own picture (706 laid over
     // black from row 1, its sizing margins 0, 7, 7, 2).
@@ -954,6 +959,55 @@ fn write_vista_previews() {
     s.blit(&fb, 400, 570 - l.height);
     write_png(&dir.join("bar-menu.png"), &cut(&s, 300, 570 - l.height - 10, 500, l.height + 40));
     println!("wrote the previews into {}", dir.display());
+}
+
+/// The orb's rows above the bar (rows 562..569 of the 800x600 captures) against the captures,
+/// normal, under the pointer, pressed with the Start menu open: its opaque pixels compared as they
+/// are; its see-through ones laid over what is behind (the Start menu as Bevel95 paints it, or the
+/// desktop's row 561 above them as a stand-in for the wallpaper behind).
+#[test]
+#[ignore = "reads the Vista Reference PC's private captures (BEVEL95_PRIVATE or private/)"]
+fn vista_orb_top_matches_the_reference_pc() {
+    use bevel_core::vista::{ORB_TOP_H, ORB_W, paint_orb_top};
+    let (_, menu) = vista_start(0, None, false, None);
+    for (name, state, behind_menu) in [("basic-desktop-empty", 0, false), ("basic-orb-hot", 1, false), ("basic-orb-menu-open", 2, false), ("sm-open", 2, true)] {
+        let shot = capture(name);
+        let (mut opaque, mut opaque_eq, mut soft, mut soft_eq) = (0, 0, 0, 0);
+        let mut over = Framebuffer::new(ORB_W, ORB_TOP_H, 0);
+        for y in 0..ORB_TOP_H {
+            for x in 0..ORB_W {
+                let behind = if behind_menu { menu.get(x, TOP - ORB_TOP_H + y - 1) } else { shot.get(x, TOP - ORB_TOP_H - 1) };
+                over.set(x, y, behind);
+            }
+        }
+        let mut clear = Framebuffer::new(ORB_W, ORB_TOP_H, 0);
+        paint_orb_top(&mut clear, state);
+        paint_orb_top(&mut over, state);
+        for y in 0..ORB_TOP_H {
+            for x in 0..ORB_W {
+                let a = {
+                    let mut w = Framebuffer::new(1, 1, 0xFFFF_FFFF);
+                    let mut b = Framebuffer::new(1, 1, 0xFF00_0000);
+                    let mut one_w = Framebuffer::new(ORB_W, ORB_TOP_H, 0xFFFF_FFFF);
+                    paint_orb_top(&mut one_w, state);
+                    w.set(0, 0, one_w.get(x, y));
+                    b.set(0, 0, clear.get(x, y));
+                    255 - ((w.get(0, 0) & 0xFF) - (b.get(0, 0) & 0xFF))
+                };
+                let theirs = rgb(shot.get(x, TOP - ORB_TOP_H + y));
+                if a == 0 {
+                    continue;
+                } else if a == 255 {
+                    opaque += 1;
+                    opaque_eq += usize::from(rgb(clear.get(x, y)) == theirs);
+                } else {
+                    soft += 1;
+                    soft_eq += usize::from(rgb(over.get(x, y)) == theirs);
+                }
+            }
+        }
+        println!("{name} (state {state}): opaque {} of {opaque} differ; see-through {} of {soft} differ", opaque - opaque_eq, soft - soft_eq);
+    }
 }
 
 /// The Reference PC's All Programs (the capture's names, top to bottom), with Accessories open.
