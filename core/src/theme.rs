@@ -179,9 +179,10 @@ impl BarStyle {
 }
 
 /// Whether Windows 3.1 (2026-12-10) is offered in the Theme menus, Bevel95 Settings' Look group, the
-/// welcome and Quick Search, first, before 95. Off until the look is whole (the brief's pieces 1 to
-/// 7); `bar_style = win31` in settings.txt works either way.
-pub const WIN31_OFFERED: bool = false;
+/// welcome and Quick Search, first, before 95. Offered since 2026-12-10 (the person's word; the golden
+/// pictures of those windows and menus redrawn with the seventh entry). Turning it off again would
+/// give back the six-look lists; `bar_style = win31` in settings.txt works either way.
+pub const WIN31_OFFERED: bool = true;
 
 /// The looks as a person picks them (the Theme menus, Bevel95 Settings): the three classic looks,
 /// then Windows XP and Windows 7, the 2000 look with their taskbar and Start menu (briefs 112, 114).

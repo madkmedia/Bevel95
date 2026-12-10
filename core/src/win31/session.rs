@@ -82,10 +82,12 @@ pub fn fallback_era(settings_text: &str) -> Era {
 }
 
 /// The message after a fallback: while the 3.1 look is not offered in the menus it does not send
-/// the person there (PROVISIONAL words).
+/// the person there (PROVISIONAL words). Offered (since 2026-12-10), it names the Theme menu too;
+/// both say the classic taskbar (the person's own era, `fallback_era`) and that the next start
+/// tries 3.1 again (no failure mark is left).
 pub fn fallback_message(offered: bool) -> &'static str {
     if offered {
-        "The Windows 3.1 look could not be shown whole, so Bevel95 shows its Windows 95 taskbar for now.\n\nTo leave the Windows 3.1 look, choose another look under the taskbar's Bevel95 menu > Theme, or in Bevel95 Settings."
+        "The Windows 3.1 look could not be shown whole, so Bevel95 shows its classic taskbar for now.\n\nThe next start tries the Windows 3.1 look again. To stop using it, choose another look under the taskbar's Bevel95 menu > Theme, or in Bevel95 Settings."
     } else {
         "The Windows 3.1 look could not be shown whole, so Bevel95 shows its classic taskbar for now.\n\nThe next start tries the Windows 3.1 look again. To stop using it, choose another look in Bevel95 Settings."
     }
@@ -161,5 +163,9 @@ mod tests {
     fn the_message_does_not_send_the_person_to_a_look_not_offered() {
         assert!(!fallback_message(false).contains("Theme"));
         assert!(fallback_message(true).contains("Theme"));
+        for offered in [false, true] {
+            let m = fallback_message(offered);
+            assert!(m.contains("classic taskbar") && m.contains("The next start tries the Windows 3.1 look again"), "{offered}");
+        }
     }
 }

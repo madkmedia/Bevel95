@@ -155,7 +155,7 @@ const LOOK_WORDS: &[&str] = &["theme", "look", "style", "classic", "era"];
 const XP_WORDS: &[&str] = &["theme", "look", "style", "xp", "luna"];
 const SEVEN_WORDS: &[&str] = &["theme", "look", "style", "7", "seven"];
 const VISTA_WORDS: &[&str] = &["theme", "look", "style", "vista"];
-const WIN31_WORDS: &[&str] = &["theme", "look", "style", "3.1", "windows 3", "program manager"];
+const WIN31_WORDS: &[&str] = &["theme", "look", "style", "3.1", "win31", "windows 3", "program manager"];
 const SIZE_WORDS: &[&str] = &["size", "scale", "zoom", "bigger", "smaller", "dpi"];
 const COLORS_WORDS: &[&str] = &["color", "colors", "colour", "colours", "vga"];
 const MONITOR_LINES_WORDS: &[&str] = &["monitor lines", "monitor", "lines", "crt", "scanlines", "scan lines"];
@@ -180,7 +180,7 @@ pub fn commands() -> Vec<Command> {
     // Every look the Theme menu offers, Windows XP and Windows 7 after the classic ones (the review
     // of brief 114, a taste point the owner met: "I don't see the new themes in quick search").
     // (Vista among them, also while the menus do not offer it yet: `theme::VISTA_OFFERED`)
-    // Windows 3.1 first once it is offered (`theme::WIN31_OFFERED`).
+    // Windows 3.1 first once it is offered (`theme::WIN31_OFFERED`, since 2026-12-10).
     let looks: &[(crate::theme::Era, BarStyle)] =
         if crate::theme::WIN31_OFFERED { &crate::theme::ALL_SEVEN_LOOKS } else { &crate::theme::EVERY_LOOK };
     for &(era, style) in looks {
@@ -442,6 +442,7 @@ mod tests {
                 "Bevel95 Settings",
                 "Taskbar Properties",
                 "Date/Time Properties",
+                "Windows 3.1 look",
                 "Windows 95 look",
                 "Windows 98 look",
                 "Windows 2000 look",
