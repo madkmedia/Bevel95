@@ -12,6 +12,7 @@
 
 mod groups;
 mod instance;
+mod notify;
 
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
@@ -20,6 +21,7 @@ use bevel_core::bar_menu::BarCommand;
 use bevel_core::fb::Rect;
 use bevel_core::paint::MenuStyle;
 use bevel_core::progman::menus::{self, Command, SysCommand};
+use bevel_core::progman::notify::Act;
 use bevel_core::progman::window::{Part, ProgmanWindow};
 use bevel_core::progman::{self, Desk, state};
 use bevel_core::theme::Era;
@@ -48,6 +50,10 @@ struct Pm {
     leaving: bool,
     /// The size Bevel95 is set to (for the window's size in progman.txt).
     scale: bevel_core::scale::Scale,
+    /// The Notification Area group's items as the bar of this copy last sent them (None: no such group
+    /// now: no bar answers, or not under the 3.1 style), and the group's place while it is not shown.
+    notify: Option<Vec<bevel_core::progman::notify::Entry>>,
+    notify_kept: Option<bevel_core::progman::state::SavedGroup>,
 }
 
 impl Hosted for Pm {
@@ -68,6 +74,7 @@ impl Hosted for Pm {
             Part::Menu(first) => menu_bar(first),
             Part::ChildSystemBox | Part::GroupSystemBox(_) | Part::ChildKeyMenu => group_system_menu(part),
             Part::Start => start_chosen(),
+            Part::ItemMenu => item_right_click(),
             Part::Do(command) => run_command(command),
             Part::Client | Part::ChildRestore | Part::GroupMinimize(_) | Part::GroupMaximize(_) => {}
         }
@@ -112,6 +119,8 @@ impl Hosted for Pm {
             pm.form.desk.shell = shell;
         });
         kit::retheme_with::<Pm>(paints, |_, _, now| (now.left, now.top));
+        // Into the 3.1 style the bar sends the Notification Area list again (it is asked anew).
+        notify::ask();
     }
 }
 
@@ -209,7 +218,7 @@ fn save(pm: &Pm, hwnd: HWND) {
     };
     let r = if zoomed || iconic { placement.rcNormalPosition } else { now };
     let (w, h) = (pm.scale.old(r.right - r.left), pm.scale.old(r.bottom - r.top));
-    let text = state::to_text(&pm.form.desk, Rect::new(r.left, r.top, w, h), zoomed);
+    let text = state::to_text_keeping(&pm.form.desk, Rect::new(r.left, r.top, w, h), zoomed, pm.notify_kept.as_ref());
     let path = state_path();
     if let Err(e) = state_file::save(&path, &text)
         && !state_file::is_read_only(&e)
@@ -384,11 +393,51 @@ fn run_command(command: Command) {
     }
 }
 
-/// Starts the active group's chosen item.
+/// Starts the active group's chosen item. An item of the Notification Area group is passed to the bar
+/// for its icon instead: Enter as the icon's click, a double-click as its double-click.
 fn start_chosen() {
-    let Some(target) = kit::with::<Pm, _>(|pm| pm.form.chosen_item().map(|i| i.target.clone())).flatten() else { return };
+    let Some((target, double)) = kit::with::<Pm, _>(|pm| pm.form.chosen_item().map(|i| (i.target.clone(), pm.form.started_by_double))).flatten() else { return };
+    kit::update::<Pm>(|pm| pm.form.started_by_double = false);
+    if notify::act(&target, if double { Act::DoubleClick } else { Act::Click }) {
+        return;
+    }
     start(&target);
     minimize_on_use();
+}
+
+/// A right click on an item of the Notification Area group: its icon's right click (the program's own
+/// menu at the pointer).
+fn item_right_click() {
+    if let Some(target) = kit::with::<Pm, _>(|pm| pm.form.chosen_item().map(|i| i.target.clone())).flatten() {
+        notify::act(&target, Act::RightClick);
+    }
+}
+
+/// The Notification Area list arrived from the bar of this copy (None: the group goes).
+fn notify_arrived(what: Option<Vec<bevel_core::progman::notify::Entry>>) {
+    let n = what.as_ref().map(Vec::len);
+    kit::update::<Pm>(|pm| {
+        pm.notify = what;
+        if pm.form.loaded {
+            put_notify(pm);
+        }
+    });
+    match n {
+        Some(n) => log(&format!("Program Manager: the Notification Area group holds {n} item(s)")),
+        None => log("Program Manager: the Notification Area group is taken out (no 3.1 notification area now)"),
+    }
+}
+
+/// The Notification Area group put in, changed or taken out as `pm.notify` says (`notify::with_group`):
+/// its place is kept while it is out.
+fn put_notify(pm: &mut Pm) {
+    if let Some(k) = bevel_core::progman::notify::remembered(&pm.form.desk) {
+        pm.notify_kept = Some(k);
+    }
+    let desk = bevel_core::progman::notify::with_group(&pm.form.desk, pm.notify.as_deref(), pm.notify_kept.as_ref());
+    if desk != pm.form.desk {
+        pm.form.set_desk(desk);
+    }
 }
 
 /// Starts an item: Bevel95 Settings through the bar, anything else as Explorer opens it, in its own
@@ -514,8 +563,14 @@ fn groups_read(groups: Vec<(String, Vec<progman::Item>)>) {
         }
         desk.shell = pm.form.desk.shell;
         pm.form.set_desk(desk);
+        if pm.notify.is_some() {
+            put_notify(pm);
+        }
     });
     log("Program Manager: its groups are read");
+    // The Notification Area group: the bar of this copy is asked for the list (it answers only under
+    // the 3.1 style while it is in charge).
+    notify::ask();
 }
 
 fn main() {
@@ -556,12 +611,16 @@ fn main() {
         // Kept on the screen.
         (x.min(work.right - w).max(work.left), y.min(work.bottom - h).max(work.top))
     };
-    let Some(window) = kit::open_as(kind, Pm { form, saved, leaving: false, scale }, paints, at) else {
+    // The Notification Area group's place as progman.txt remembers it (it is put in once the bar sends
+    // the list).
+    let notify_kept = saved.groups.iter().find(|g| g.name == bevel_core::progman::notify::GROUP).cloned();
+    let Some(window) = kit::open_as(kind, Pm { form, saved, leaving: false, scale, notify: None, notify_kept }, paints, at) else {
         log("Program Manager: its window could not be made");
         return;
     };
     WINDOW.store(window as usize, std::sync::atomic::Ordering::SeqCst);
     instance::ready(window);
+    notify::start(notify_arrived);
     if zoomed {
         kit::toggle_maximize::<Pm>();
     }

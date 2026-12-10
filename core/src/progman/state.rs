@@ -39,6 +39,13 @@ fn flag(on: bool) -> u8 {
 
 /// progman.txt for `desk` with the main window at `window` (`zoomed`: maximized).
 pub fn to_text(desk: &Desk, window: Rect, zoomed: bool) -> String {
+    to_text_keeping(desk, window, zoomed, None)
+}
+
+/// `to_text`, also with `kept`: a group not shown just now (the Notification Area group while no bar
+/// of the copy answers: `notify`) written as remembered, so it comes back where it was.
+pub fn to_text_keeping(desk: &Desk, window: Rect, zoomed: bool, kept: Option<&SavedGroup>) -> String {
+    let kept = kept.filter(|k| desk.by_name(&k.name).is_none());
     let mut t = String::from(
         "# Program Manager (Bevel95's Windows 3.1 look): its window, options and groups, saved on exit\n\
          # while Options > Save Settings on Exit is ticked. One group a line: name, then x y w h,\n\
@@ -53,9 +60,19 @@ pub fn to_text(desk: &Desk, window: Rect, zoomed: bool) -> String {
         let r = group.rect;
         t.push_str(&format!("group = {}\t{} {} {} {}\t{}\t{}\t{}\n", group.name, r.x, r.y, r.w, r.h, flag(group.minimized), group.selected, group.cols));
     }
-    let names = |list: &[usize]| list.iter().map(|&g| desk.all[g].name.clone()).collect::<Vec<_>>().join("\t");
-    t.push_str(&format!("front = {}\n", names(&desk.z)));
-    t.push_str(&format!("icons = {}\n", names(&desk.icons)));
+    if let Some(k) = kept {
+        let r = k.rect;
+        t.push_str(&format!("group = {}\t{} {} {} {}\t{}\t{}\t{}\n", k.name, r.x, r.y, r.w, r.h, flag(k.minimized), k.selected, k.cols));
+    }
+    let names = |list: &[usize]| list.iter().map(|&g| desk.all[g].name.clone()).collect::<Vec<_>>();
+    let with_kept = |mut v: Vec<String>, put: bool| {
+        if let Some(k) = kept.filter(|_| put) {
+            v.push(k.name.clone());
+        }
+        v.join("\t")
+    };
+    t.push_str(&format!("front = {}\n", with_kept(names(&desk.z), true)));
+    t.push_str(&format!("icons = {}\n", with_kept(names(&desk.icons), kept.is_some_and(|k| k.minimized))));
     t
 }
 

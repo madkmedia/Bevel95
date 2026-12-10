@@ -46,6 +46,7 @@ mod keys;
 mod kit;
 mod layered;
 mod monitor_lines;
+mod notify_group;
 mod notify_window;
 mod often;
 mod own_icon;

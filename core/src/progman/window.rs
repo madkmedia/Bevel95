@@ -42,6 +42,9 @@ pub enum Part {
     ChildKeyMenu,
     /// A menu command to carry out (from a key: none yet but these).
     Do(Command),
+    /// A right click on an item of the Notification Area group (`notify::GROUP`): the icon's right
+    /// click (2026-12-10; 3.1's items had none: the one liberty, in that group only).
+    ItemMenu,
 }
 
 /// What a held mouse button is doing in the client.
@@ -75,11 +78,14 @@ pub struct ProgmanWindow {
     pub loaded: bool,
     /// Shift held at the last press (not used by 3.1's Program Manager; kept for the kit).
     shift: bool,
+    /// The last `Part::Start` came from a double-click (not Enter): the Notification Area group passes
+    /// a double-click on to its icon as a double-click (`notify::Act`).
+    pub started_by_double: bool,
 }
 
 impl ProgmanWindow {
     pub fn new(desk: Desk, size: (i32, i32)) -> ProgmanWindow {
-        ProgmanWindow { desk, size, zoomed: false, active: true, chosen: None, menu_open: false, pressed: None, drag: None, loaded: false, shift: false }
+        ProgmanWindow { desk, size, zoomed: false, active: true, chosen: None, menu_open: false, pressed: None, drag: None, loaded: false, shift: false, started_by_double: false }
     }
 
     /// The window got a new size (the platform's sizing border, maximize and restore).
@@ -382,7 +388,7 @@ impl Form for ProgmanWindow {
             Part::GroupMinimize(g) => group(g, |f| f.minimize),
             Part::GroupMaximize(g) => group(g, |f| f.maximize),
             Part::Client => Some(c),
-            Part::Start | Part::KeyMenu | Part::ChildKeyMenu | Part::Do(_) => None,
+            Part::Start | Part::KeyMenu | Part::ChildKeyMenu | Part::Do(_) | Part::ItemMenu => None,
         }
     }
 
@@ -436,6 +442,7 @@ impl Form for ProgmanWindow {
                 if let Some(g) = self.desk.active().filter(|&g| self.desk.all[g].minimized) {
                     self.desk.restore(g);
                 } else if self.chosen_item().is_some() {
+                    self.started_by_double = false;
                     return Some(vec![Effect::Activate(Part::Start)]);
                 }
             }
@@ -678,11 +685,29 @@ impl Form for ProgmanWindow {
             Some(ClientHit::Item(g, i)) => {
                 self.desk.activate(g);
                 self.desk.all[g].selected = i;
+                self.started_by_double = true;
                 return Some(vec![Effect::Activate(Part::Start)]);
             }
             _ => return None,
         }
         Some(Vec::new())
+    }
+
+    /// The right button let go over an item of the Notification Area group: the item is chosen and its
+    /// icon gets the right click (`Part::ItemMenu`). Anywhere else the right button does nothing, as in
+    /// 3.1.
+    fn button(&mut self, button: crate::kit::Button, down: bool, x: i32, y: i32) -> Vec<Effect<Part>> {
+        if button != crate::kit::Button::Right || down || self.hit(x, y) != Some(Part::Client) {
+            return Vec::new();
+        }
+        match self.client_hit_at(x, y) {
+            Some(ClientHit::Item(g, i)) if self.desk.all[g].name == super::notify::GROUP => {
+                self.desk.activate(g);
+                self.desk.all[g].selected = i;
+                vec![Effect::Activate(Part::ItemMenu)]
+            }
+            _ => Vec::new(),
+        }
     }
 
     fn set_active(&mut self, active: bool) {

@@ -3757,6 +3757,13 @@ fn tick(bar: HWND) {
     if ticks.is_multiple_of(50) {
         watcher::look_late();
     }
+    // Program Manager's Notification Area group: the list sent again when it changed, or the group
+    // taken out while the 3.1 notification area is not there: switched to Windows' taskbar, another
+    // style (every half second, also while switched: `notify_group`).
+    if ticks.is_multiple_of(5) {
+        let in_charge = with_app(|app| app.ours && app.bar_style.is_bar_less()).unwrap_or(false);
+        crate::notify_group::tick(bar, in_charge && !ending);
+    }
     // While the session may be ending, the Windows taskbar stays as it was put back; so it does
     // after a panic, until the bar's window closes (`main::install_panic_hook`).
     if !ours || ending || bevel_winkit::panic::happened() {
@@ -5650,6 +5657,17 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         m if m == WM_APPWIZ.id() => {
             crate::appwiz_window::message(wparam);
+            return 0;
+        }
+        // Program Manager's Notification Area group (2026-12-10, `notify_group`): its asking for the
+        // list, and an item acted on (passed on to the icon only under 3.1 with the bar in charge).
+        m if m == crate::notify_group::WM_NOTIFY_LIST.id() => {
+            crate::notify_group::asked(wparam as HWND);
+            return 0;
+        }
+        m if m == crate::notify_group::WM_NOTIFY_ACT.id() => {
+            let in_charge = with_app(|app| app.ours && app.bar_style.is_bar_less()).unwrap_or(false);
+            crate::notify_group::act(in_charge, wparam, lparam);
             return 0;
         }
         m if m == WM_BAR_THEME.id() => {

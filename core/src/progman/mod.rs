@@ -20,6 +20,7 @@
 //! shown grayed; items keep the places their group was arranged in (dragging an item is not built).
 
 pub mod menus;
+pub mod notify;
 pub mod source;
 pub mod state;
 pub mod window;

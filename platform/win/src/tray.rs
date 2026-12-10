@@ -339,6 +339,39 @@ pub fn shown() -> Vec<TrayIcon> {
     ICONS.with(|icons| icons.borrow().iter().filter(|i| !i.hidden).cloned().collect())
 }
 
+/// How many times the icons, their pictures or tooltips changed in this run (Program Manager's
+/// Notification Area group is sent the list again only after a change: `notify_group`).
+static CHANGES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The count of changes so far.
+pub fn changes() -> u64 {
+    CHANGES.load(Ordering::SeqCst)
+}
+
+fn changed() {
+    CHANGES.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Every icon the stand-in holds, in its order, as Program Manager's Notification Area group takes
+/// them (`bevel_core::progman::notify::listed` decides which become items).
+pub fn for_group() -> Vec<bevel_core::progman::notify::Source> {
+    ICONS.with(|icons| {
+        icons
+            .borrow()
+            .iter()
+            .map(|i| bevel_core::progman::notify::Source {
+                hwnd: i.hwnd as u64,
+                uid: i.uid,
+                hidden: i.hidden,
+                volume: i.is_volume(),
+                tip: i.tip.clone(),
+                program: window_list::program_path(i.hwnd as HWND),
+                picture: i.picture.clone(),
+            })
+            .collect()
+    })
+}
+
 /// For the tests: sets the icons this thread knows (an empty list forgets them all).
 #[cfg(test)]
 pub fn set_for_test(icons: Vec<TrayIcon>) {
@@ -354,7 +387,11 @@ pub fn prune() -> bool {
         // SAFETY: IsWindow accepts any value.
         icons.retain(|i| unsafe { IsWindow(i.hwnd as HWND) } != 0);
         ACTIVE.with(|a| a.borrow_mut().retain(|k, _| icons.iter().any(|i| i.key() == *k)));
-        icons.len() != before
+        let gone = icons.len() != before;
+        if gone {
+            changed();
+        }
+        gone
     })
 }
 
@@ -435,6 +472,7 @@ pub fn stop() {
         unsafe { DestroyWindow(tray as HWND) };
     }
     ICONS.with(|icons| icons.borrow_mut().clear());
+    changed();
 }
 
 /// Asks every program to add its icons (again) to whatever "Shell_TrayWnd" it finds first.
@@ -788,6 +826,9 @@ fn on_notify(d: &NotifyData) -> bool {
     // (A new tooltip alone matters to the bar only under the XP style, and only for an icon hidden
     // at the last paint: it becomes active and may come back. An icon on the bar keeps its place;
     // the moment it goes inactive is worked out at the next paint.)
+    if applied.changed || after != before || d.message == NIM_DELETE {
+        changed();
+    }
     let woke = after != before && after.as_ref().is_some_and(|(key, ..)| crate::bar::tooltip_shows_again(*key));
     if applied.changed || woke {
         // SAFETY: our own window; only queues a repaint.

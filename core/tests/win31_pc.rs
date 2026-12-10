@@ -569,6 +569,57 @@ fn write_progman_previews() {
     let _ = Rect::new(0, 0, 0, 0);
 }
 
+/// A preview of the Notification Area group (2026-12-10; `progman::notify`) open in front, with
+/// made-up icons (16 x 16 drawings brought to 32 x 32 in 3.1's 16 colours as the real ones are), into
+/// `private/probes/win31-pc/preview/notification-area-group.png`. Nothing of anyone's is in it.
+#[test]
+#[ignore = "writes a private preview picture"]
+fn write_notification_area_preview() {
+    use bevel_core::fb::{Icon, Rect};
+    use bevel_core::progman::{self, notify, window::ProgmanWindow};
+    let dir = private_dir().join("probes/win31-pc/preview");
+    std::fs::create_dir_all(&dir).unwrap();
+    // A made-up 16 x 16 picture: a filled circle of `color` with a darker ring.
+    let disc = |color: u32| {
+        let mut pixels = vec![0u32; 256];
+        for y in 0..16 {
+            for x in 0..16 {
+                let d = (x * 2 - 15) * (x * 2 - 15) + (y * 2 - 15) * (y * 2 - 15);
+                if d <= 196 {
+                    pixels[(y * 16 + x) as usize] = if d >= 144 { 0xFF20_2020 } else { color };
+                }
+            }
+        }
+        Icon { width: 16, height: 16, pixels }
+    };
+    let sources: Vec<notify::Source> = [("Backup Helper - up to date", 0xFF20_A040), ("Chat\nNo new messages", 0xFF3060E0), ("", 0xFFE0A020), ("Printer Monitor", 0xFFD03030)]
+        .iter()
+        .enumerate()
+        .map(|(i, (tip, color))| notify::Source {
+            hwnd: 0x100 + i as u64,
+            uid: 1,
+            hidden: false,
+            volume: false,
+            tip: tip.to_string(),
+            program: "C:\\Programs\\Cloud Drive\\clouddrive.exe".into(),
+            picture: Some(disc(*color)),
+        })
+        .collect();
+    let entries = notify::listed(&sources);
+    let place = progman::FIRST_PLACE;
+    let desk = notify::with_group(&progman::first_desk(reference_groups()), Some(&entries), None);
+    let mut w = ProgmanWindow::new(desk, (place.w, place.h));
+    w.loaded = true;
+    let g = w.desk.by_name(notify::GROUP).unwrap();
+    w.desk.restore(g);
+    w.desk.all[g].rect = Rect::new(40, 36, 380, 130);
+    w.desk.all[g].arrange();
+    let pm = progman_picture(&w);
+    let mut fb = Framebuffer::new(640, 480, bevel_core::win31::DEFAULT.desktop);
+    fb.blit(&pm, place.x, place.y);
+    write_png(&dir.join("notification-area-group.png"), &fb);
+}
+
 #[test]
 #[ignore = "a measuring aid over the private captures"]
 fn dump_region() {
