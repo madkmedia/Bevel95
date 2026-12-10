@@ -178,10 +178,46 @@ fn left_out(bar: HWND) -> Vec<HWND> {
     std::iter::once(bar).chain(also_out().iter().map(|&w| w as HWND)).collect()
 }
 
+/// The screen's `r` as it shows, but for the bar and our windows left out (`leave_out`): what
+/// Aero Peek's fade begins from (`peek.rs`). None: it could not be read.
+pub fn screen(r: Rect) -> Option<Framebuffer> {
+    behind(crate::bar::BAR_HWND.load(std::sync::atomic::Ordering::SeqCst) as HWND, r)
+}
+
+/// `screen`, other windows `out` left out too (Aero Peek's desktop: every window it hides), read
+/// by a magnifier made for it: one that has read takes a new list of windows only later (100 ms
+/// later it had, at once it had not: 2026-12-10, Windows 11), so it read them still there.
+pub fn screen_without(r: Rect, out: &[HWND]) -> Option<Framebuffer> {
+    let out: Vec<usize> = out.iter().map(|&w| w as usize).collect();
+    on_glass(move || read_without(r, &out)).flatten()
+}
+
+fn read_without(r: Rect, out: &[usize]) -> Option<Framebuffer> {
+    let host = MAGNIFIER.get().host;
+    if host.is_null() || r.w <= 0 || r.h <= 0 {
+        return None;
+    }
+    let bar = crate::bar::BAR_HWND.load(std::sync::atomic::Ordering::SeqCst) as HWND;
+    let mut left_out: Vec<HWND> = left_out(bar).into_iter().chain(out.iter().map(|&w| w as HWND)).collect();
+    // SAFETY: our own magnifier, made, given its list and read once, then destroyed; `left_out` holds
+    // that many windows; its picture comes back through `shown`, within the call.
+    unsafe {
+        let mag = CreateWindowExW(0, WC_MAGNIFIER, null(), WS_CHILD | WS_VISIBLE, 0, 0, r.w, r.h, host, null_mut(), GetModuleHandleW(null()), null());
+        if mag.is_null() {
+            return None;
+        }
+        let read = MagSetImageScalingCallback(mag, Some(shown)) != 0
+            && MagSetWindowFilterList(mag, MW_FILTERMODE_EXCLUDE, left_out.len() as i32, left_out.as_mut_ptr()) != 0
+            && MagSetWindowSource(mag, RECT { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() }) != 0;
+        DestroyWindow(mag);
+        let fb = SHOWN.take();
+        fb.filter(|f| read && f.width == r.w && f.height == r.h)
+    }
+}
+
 /// The screen's `r` without the window `bar`, read through Windows' magnifier on the glass's
 /// thread, waiting for it (the tests only: the bar's thread never waits). None: the magnifier
 /// could not be made or read (logged).
-#[cfg(test)]
 fn behind(bar: HWND, r: Rect) -> Option<Framebuffer> {
     let bar = bar as usize;
     on_glass(move || read_behind(bar as HWND, r)).flatten()
@@ -200,7 +236,6 @@ thread_local! {
 /// Runs `job` on the glass's thread, where every magnifier is: Windows' magnifier serves only the
 /// first thread that used it (on a second, `MagSetImageScalingCallback` fails: 2026-12-10,
 /// Windows 11; the bar's glass then never changed). None: the thread could not start or answer.
-#[cfg(test)]
 fn on_glass<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     if ON_GLASS.get() {
         return Some(job());
@@ -551,6 +586,14 @@ pub fn bare_glass_at(bar: HWND, r: Rect, monitor: &RECT, color: Colorization, cl
         unsafe { InvalidateRect(bar as HWND, null(), 0) };
     });
     Some((opaque, false))
+}
+
+/// The glass behind `r` (a preview's frame) as `bare_glass_at` gives it, its reflection laid.
+pub fn glass_at(bar: HWND, r: Rect, monitor: &RECT, color: Colorization, clear: bool) -> Option<Framebuffer> {
+    let (mut g, _) = bare_glass_at(bar, r, monitor, color, clear)?;
+    let monitor = rect(monitor);
+    glass::reflect(&mut g, r.x - monitor.x, r.y - monitor.y, monitor.w, monitor.h);
+    Some(g)
 }
 
 #[cfg(test)]

@@ -178,10 +178,7 @@ pub fn icon_at(l: &BoxLayout, x: i32, y: i32) -> Option<usize> {
 /// scale's size (a picture of another size shrunk or enlarged by averaging, as on the bar).
 pub fn paint(fb: &mut Framebuffer, l: &BoxLayout, icons: &[Option<Icon>], boxes: &[(Press, u8)]) {
     fb.fill(Rect::new(0, 0, l.width, l.height), FACE);
-    fb.fill(l.band, BAND);
-    for (k, &c) in BAND_FADE.iter().enumerate() {
-        fb.fill(Rect::new(l.band.x, l.band.y + k as i32, l.band.w, 1), c);
-    }
+    paint_band(fb, l.band);
     // The link's letters: Windows 7's Segoe UI at the box's scale.
     let font = crate::text::segoe(l.letters_px, false);
     font.draw(fb, l.customize_at.0, l.customize_at.1, CUSTOMIZE, LINK);
@@ -193,6 +190,15 @@ pub fn paint(fb: &mut Framebuffer, l: &BoxLayout, icons: &[Option<Icon>], boxes:
         let Some(icon) = icon else { continue };
         let pic = if (icon.width, icon.height) == (r.w, r.h) { icon.clone() } else { icon.downscaled(r.w) };
         fb.draw_icon(&pic, r.x + (r.w - pic.width) / 2, r.y + (r.h - pic.height) / 2);
+    }
+}
+
+/// Paints a flyout's link band over `band`: its fading first rows, then its colour (the box's, a
+/// Jump List's tasks).
+pub(super) fn paint_band(fb: &mut Framebuffer, band: Rect) {
+    fb.fill(band, BAND);
+    for (k, &c) in BAND_FADE.iter().enumerate() {
+        fb.fill(Rect::new(band.x, band.y + k as i32, band.w, 1), c);
     }
 }
 

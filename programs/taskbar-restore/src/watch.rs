@@ -10,8 +10,8 @@
 //! 2. Signals the bar (the handshake: the named event the bar made).
 //! 3. Waits for the process, `WINDOW_LOOK` at a time, looking at the window: gone while the process
 //!    stays, after `WINDOW_GRACE`: the restore now (`restore_flow`), then on waiting.
-//! 4. At the process's end: `decide::after_end`, then `restore_flow` unless the bar gave the taskbar
-//!    back or it cannot be watched.
+//! 4. At the process's end: any Aero Peek ended (`end_peek`), `decide::after_end`, then
+//!    `restore_flow` unless the bar gave the taskbar back or it cannot be watched.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -24,6 +24,7 @@ use crate::decide::{self, Ended, Mode, Stayed, Waited, Watched, Watching};
 use crate::restore::{self, wide};
 
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, HWND, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Threading::{
     EVENT_MODIFY_STATE, GetExitCodeProcess, OpenEventW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     SetEvent, WaitForSingleObject,
@@ -85,9 +86,27 @@ pub fn run(mode: Mode, w: &Watch, dir: Option<&Path>, local: &Path) -> i32 {
     let r = Restoring { strip: Some(w.bar_window), ..r };
     signal(&bevel_core::taskbar_watch::signal_name(&w.copy, w.bar_pid));
     let ended = wait(process, window, w.bar_pid, &r);
+    if mode == Mode::Real {
+        end_peek();
+    }
     // SAFETY: the handle opened above.
     unsafe { CloseHandle(process) };
     end(&r, ended)
+}
+
+/// Ends an Aero Peek (the bar's `peek.rs`), which DWM keeps after the process that began it ended,
+/// every window but one hidden; with none showing it does nothing.
+fn end_peek() {
+    let dwmapi = wide("dwmapi.dll");
+    // SAFETY: a system library; ordinal 113 is the bar's own call (on, two windows, the kind, a
+    // reserved word), here only to end a peek.
+    unsafe {
+        let lib = LoadLibraryW(dwmapi.as_ptr());
+        if let Some(f) = (!lib.is_null()).then(|| GetProcAddress(lib, 113 as _)).flatten() {
+            let call = std::mem::transmute::<unsafe extern "system" fn() -> isize, unsafe extern "system" fn(i32, HWND, HWND, u32, usize) -> i32>(f);
+            call(0, std::ptr::null_mut(), std::ptr::null_mut(), 1, 0);
+        }
+    }
 }
 
 /// Waits for the process, looking at the bar's window (the review of 2026-12-08, 1).
