@@ -64,6 +64,27 @@ pub fn clear() {
 pub fn message() -> String {
     let word = bevel_winkit::state_file::read(&path()).text().unwrap_or_default();
     let style = BarStyle::from_setting(word.trim()).filter(|s| *s != BarStyle::Classic).unwrap_or(BarStyle::Xp);
+    message_for(style, bevel_core::theme::WIN31_OFFERED)
+}
+
+/// The message for a failed `style`. Windows 3.1, while it is not offered under Theme (`offered`), is
+/// not sent there (the live try of 2026-12-10: the message named a menu entry that does not exist).
+fn message_for(style: BarStyle, offered: bool) -> String {
     let name = look_title(Era::Win2000, style);
+    if style == BarStyle::Win31 && !offered {
+        return format!("The {name} style stopped with an error last time. The classic look is shown until a look is chosen in Bevel95 Settings.");
+    }
     format!("The {name} style stopped with an error last time. The classic look is shown. Choose {name} again under Theme to try again.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_3_1_is_not_sent_to_a_theme_entry_that_is_not_there() {
+        assert!(!message_for(BarStyle::Win31, false).contains("Theme"));
+        assert!(message_for(BarStyle::Win31, true).contains("under Theme"));
+        assert!(message_for(BarStyle::Xp, false).contains("Choose Windows XP again under Theme"));
+    }
 }

@@ -3620,15 +3620,18 @@ fn win31_check(bar: HWND) {
 
 /// The 3.1 style cannot be shown whole (`why`): nobody is left without a taskbar. Bevel95's classic
 /// bar shows for this run in the person's OWN classic look as settings.txt has it
-/// (`session::fallback_era`), settings.txt untouched (`set_era_saving` without saving: finding 4); the
-/// failure's mark makes the next start the classic bar once with its message (`failsafe`), and a plain
-/// Windows message says what happened, worded by whether 3.1 is offered (`session::fallback_message`).
+/// (`session::fallback_era`), settings.txt untouched (`set_era_saving` without saving: finding 4), and a
+/// plain Windows message says what happened, worded by whether 3.1 is offered
+/// (`session::fallback_message`). No failure mark is left (`failsafe`, the live try of 2026-12-10):
+/// the mark stayed until a look was chosen, so every later start was classic with a message sending
+/// the person to a Theme menu that does not offer 3.1, while this message promised that the next start
+/// tries 3.1 again. It does now: a Program Manager put right (its file back) simply works at the next
+/// start; one still missing falls back again. A crash under 3.1 still leaves the mark (the panic rule).
 fn win31_fallback(bar: HWND, why: &str) {
     if !with_app(|app| app.bar_style.is_bar_less()).unwrap_or(false) {
         return;
     }
-    log(&format!("Windows 3.1: {why}; Bevel95's classic taskbar is shown for this run"));
-    crate::failsafe::bar_failed();
+    log(&format!("Windows 3.1: {why}; Bevel95's classic taskbar is shown for this run (the next start tries Windows 3.1 again)"));
     let text = state_file::read(&data_dir().join("settings.txt")).text().unwrap_or_default();
     let era = bevel_core::win31::session::fallback_era(&text);
     set_era_saving(bar, era, theme::BarStyle::Classic, false);
@@ -4797,9 +4800,24 @@ fn set_era_saving(bar: HWND, era: Era, style: theme::BarStyle, save: bool) {
         }
     }
     log(&format!("look: {}", theme::look_title(era, style)));
+    // Out of the 3.1 style with Bevel95's bar in charge (another style, or the fallback): the strip is
+    // asked for as at the way back from Windows' taskbar (`show_ours`): with the notification area's
+    // stand-in down, so the reservation goes to Explorer itself. Asked through the stand-in after
+    // 3.1's ABM_REMOVE, Explorer kept the whole screen as the work area (the live try of 2026-12-10:
+    // the bar showed, maximized windows went under it, and the look at the strip's correction changed
+    // nothing). The stand-in comes back at once and asks the programs for their icons again.
+    let leaving_31 = was_31 && !style.is_bar_less() && with_app(|app| app.ours).unwrap_or(false);
+    if leaving_31 {
+        tray::stop();
+        with_app(|app| app.stand_in = None);
+        appbar::register(bar, WM_APPBAR.id());
+    }
     // The desktop takes the new look's color.
     sync_desktop();
     reposition_anew(bar);
+    if leaving_31 && let Some(placed) = with_app(|app| app.placed) {
+        tray::start(bar, placed);
+    }
     refresh(bar);
     // Into the 3.1 style: Program Manager is started now, and the look at the style begins.
     if style.is_bar_less() && !was_31 {

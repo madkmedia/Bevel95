@@ -304,6 +304,35 @@ mod tests {
         assert_eq!(order(&[3, 5, 9], &[9, 3]), vec![3, 9], "a restored one leaves its place");
     }
 
+    /// The body of `fn name` in the bar's source (to its first line that is a lone `}`).
+    fn body_of<'a>(source: &'a str, name: &str) -> &'a str {
+        let start = source.find(&format!("fn {name}(")).expect("the function is there");
+        let rest = &source[start..];
+        &rest[..rest.find("\n}\n").expect("its end")]
+    }
+
+    #[test]
+    fn leaving_3_1_reserves_the_strip_with_the_stand_in_down() {
+        // The live try of 2026-12-10: asked through the notification area's stand-in, Explorer kept the
+        // whole screen as the work area after 3.1; the way back from Windows' taskbar did it right.
+        let body = body_of(include_str!("bar.rs"), "set_era_saving");
+        let (stop, register, again, start) = (
+            body.find("tray::stop()").expect("the stand-in goes"),
+            body.find("appbar::register(bar, WM_APPBAR.id())").expect("the bar registers"),
+            body.find("reposition_anew(bar)").expect("the strip is asked for"),
+            body.find("tray::start(bar, placed)").expect("the stand-in comes back"),
+        );
+        assert!(stop < register && register < again && again < start);
+        assert!(body.contains("let leaving_31 = was_31 && !style.is_bar_less()"));
+    }
+
+    #[test]
+    fn the_fallback_leaves_no_mark_so_the_next_start_tries_3_1_again() {
+        let body = body_of(include_str!("bar.rs"), "win31_fallback");
+        assert!(!body.contains("failsafe::bar_failed"), "the message says the next start tries 3.1 again");
+        assert!(bevel_core::win31::session::fallback_message(false).contains("The next start tries the Windows 3.1 look again"));
+    }
+
     #[test]
     fn bevel95s_own_programs_show_3_1s_pictures() {
         assert!(own_picture("C:\\x\\Bevel95\\programs\\progman.exe").is_some());
