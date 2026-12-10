@@ -73,7 +73,7 @@ pub fn entries(desk: &Desk, title: usize) -> Vec<(Entry, Option<Command>)> {
                 (Entry::Separator, None),
                 item("&Run...", "", Command::Run),
                 (Entry::Separator, None),
-                item("E&xit Windows...", "", Command::ExitWindows),
+                if desk.shell { item("E&xit Windows...", "", Command::ExitWindows) } else { grayed("E&xit Windows...", "", Command::ExitWindows) },
             ]
         }
         1 => {
@@ -112,6 +112,15 @@ pub fn entries(desk: &Desk, title: usize) -> Vec<(Entry, Option<Command>)> {
             item("&About Program Manager...", "", Command::About),
         ],
     }
+}
+
+/// Whether closing Program Manager asks 3.1's Exit Windows question: only when the close comes from
+/// its own command paths (Alt+F4 on it, its system menu's Close, a double-click on its system box,
+/// File > Exit Windows), never for a WM_CLOSE from outside (Setup, install.ps1, End Task, the bar
+/// leaving the style: closed quietly, saved when ticked), and only while it is the shell (the 3.1
+/// style; otherwise it just closes).
+pub fn close_asks(own_command: bool, shell: bool) -> bool {
+    own_command && shell
 }
 
 /// A name in a menu: its "&" doubled, so it is not taken for an access key.
@@ -187,6 +196,19 @@ mod tests {
         assert_eq!(command_at(&d, 0, 7), Some(Command::Run));
         assert_eq!(command_at(&d, 0, 9), Some(Command::ExitWindows));
         assert_eq!(command_at(&d, 0, 4), None, "Delete is grayed");
+    }
+
+    /// The question only for its own close as the shell; Exit Windows grayed outside the 3.1 style
+    /// (the review of the 3.1 commits, findings 7 and 8).
+    #[test]
+    fn only_its_own_close_as_the_shell_asks() {
+        assert!(close_asks(true, true));
+        assert!(!close_asks(false, true), "a WM_CLOSE from outside closes quietly");
+        assert!(!close_asks(true, false), "outside the 3.1 style it just closes");
+        let mut d = desk();
+        assert_eq!(command_at(&d, 0, 9), Some(Command::ExitWindows));
+        d.shell = false;
+        assert_eq!(command_at(&d, 0, 9), None, "grayed outside the 3.1 style");
     }
 
     #[test]

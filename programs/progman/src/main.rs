@@ -72,14 +72,23 @@ impl Hosted for Pm {
             Part::Client | Part::ChildRestore | Part::GroupMinimize(_) | Part::GroupMaximize(_) => {}
         }
     }
-    /// Alt+F4, the system menu's Close, a double-click on the system box: 3.1's Exit Windows
-    /// question (Cancel keeps Program Manager open).
+    /// Alt+F4 on it, a double-click on its system box: under the 3.1 style 3.1's Exit Windows question
+    /// (Cancel keeps Program Manager open); under another style it just closes (`menus::close_asks`).
     fn request_close() {
-        if kit::with::<Pm, _>(|pm| pm.leaving) == Some(true) {
-            kit::close::<Pm>();
-            return;
+        close_by(true);
+    }
+    /// A WM_CLOSE from outside (Setup, install.ps1, End Task, the bar leaving the 3.1 style): closed
+    /// quietly, saved when Save Settings on Exit is ticked; never the question.
+    fn close_from_outside() {
+        close_by(false);
+    }
+    /// The session ends: progman.txt written now when Save Settings on Exit is ticked (nothing asked).
+    fn session_ending(&mut self) {
+        if self.form.desk.options.save_on_exit && self.form.loaded
+            && let Some(h) = hwnd_now()
+        {
+            save(self, h);
         }
-        ask_exit();
     }
     fn resized(&mut self, size: (i32, i32), maximized: bool) {
         self.form.set_size(size, maximized);
@@ -97,7 +106,11 @@ impl Hosted for Pm {
     /// The bar's size changed: the window follows (its dress stays 3.1's).
     fn look_changed() {
         let (_, paints) = look::load();
-        kit::update::<Pm>(|pm| pm.scale = paints.scale);
+        let shell = look::bar_style().is_bar_less();
+        kit::update::<Pm>(|pm| {
+            pm.scale = paints.scale;
+            pm.form.desk.shell = shell;
+        });
         kit::retheme_with::<Pm>(paints, |_, _, now| (now.left, now.top));
     }
 }
@@ -209,6 +222,41 @@ fn hwnd() -> Option<HWND> {
     kit::hwnd::<Pm>()
 }
 
+/// Program Manager's window, also while its state is borrowed (`session_ending`).
+static WINDOW: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn hwnd_now() -> Option<HWND> {
+    let w = WINDOW.load(std::sync::atomic::Ordering::SeqCst);
+    (w != 0).then_some(w as HWND)
+}
+
+/// A close of Program Manager: by its own command (`own`) as the shell, 3.1's question; otherwise
+/// it closes at once (saving when ticked, in `closing`).
+fn close_by(own: bool) {
+    let (leaving, shell) = kit::with::<Pm, _>(|pm| (pm.leaving, pm.form.desk.shell)).unwrap_or((true, false));
+    if !leaving && menus::close_asks(own, shell) {
+        ask_exit();
+        return;
+    }
+    kit::close::<Pm>();
+}
+
+/// Starts this copy's restore-taskbar.exe, as the desktop's exit shortcut does (no arguments): it
+/// ends the bar and gives Windows' taskbar back without needing the bar. False if it is missing or
+/// did not start.
+fn start_restore() -> bool {
+    let Some(path) = groups::restore_program() else {
+        log("Program Manager: restore-taskbar.exe is missing");
+        return false;
+    };
+    let (verb, file) = (wide("open"), wide(&path.display().to_string()));
+    // SAFETY: valid null-terminated strings that live through the call.
+    let result = unsafe { windows_sys::Win32::UI::Shell::ShellExecuteW(null_mut(), verb.as_ptr(), file.as_ptr(), null(), null(), SW_SHOWNORMAL) };
+    let ok = result as usize > 32;
+    log(if ok { "Program Manager: restore-taskbar.exe started" } else { "Program Manager: restore-taskbar.exe could not be started" });
+    ok
+}
+
 fn minimize_self() {
     if let Some(h) = hwnd() {
         // SAFETY: our own window.
@@ -264,7 +312,7 @@ fn main_system_menu(keyboard: bool) {
         Some(SysCommand::Size) => SC_SIZE,
         Some(SysCommand::Minimize) => SC_MINIMIZE,
         Some(SysCommand::Maximize) => SC_MAXIMIZE,
-        Some(SysCommand::Close) => return ask_exit(),
+        Some(SysCommand::Close) => return close_by(true),
         // Switch To...: the bar's Task List (Ctrl+Esc under the 3.1 style).
         Some(SysCommand::SwitchTo) => {
             bevel_winkit::on_top::bar_command(BarCommand::TaskList.code());
@@ -329,7 +377,7 @@ fn run_command(command: Command) {
             }
         }
         Command::Run => open_run(),
-        Command::ExitWindows => ask_exit(),
+        Command::ExitWindows => close_by(true),
         Command::About => open_about(),
         // Help: no Help book in version 1 (the entries are grayed).
         _ => {}
@@ -346,6 +394,10 @@ fn start_chosen() {
 /// Starts an item: Bevel95 Settings through the bar, anything else as Explorer opens it, in its own
 /// folder (`shell::own_folder_of`), off the window's thread.
 fn start(target: &str) {
+    if target == groups::EXIT_TARGET {
+        start_restore();
+        return;
+    }
     if target == groups::SETTINGS_TARGET {
         if !bevel_winkit::on_top::bar_command(BarCommand::Settings.code()) {
             log("Program Manager: Bevel95 Settings could not be opened (no bar of this copy runs)");
@@ -389,12 +441,15 @@ fn ask_exit() {
 }
 
 /// Exit Windows' OK: the bar switches to Windows' own taskbar (what Ctrl+Win+T does), and Program
-/// Manager closes (saving its settings when that is ticked). Nothing logs off or shuts down.
+/// Manager closes (saving its settings when that is ticked). When no bar of this copy answers, this
+/// copy's restore-taskbar.exe gives Windows' taskbar back instead (the review's finding 1), and only
+/// then does Program Manager close. Nothing logs off or shuts down.
 fn exit_windows() {
-    if !bevel_winkit::on_top::bar_command(BarCommand::SwitchToWindowsTaskbar.code()) {
-        log("Program Manager: Exit Windows found no bar of this copy to switch to Windows' taskbar");
-    } else {
+    if bevel_winkit::on_top::bar_command(BarCommand::SwitchToWindowsTaskbar.code()) {
         log("Program Manager: Exit Windows: the bar switches to Windows' taskbar");
+    } else {
+        log("Program Manager: Exit Windows found no bar of this copy; restore-taskbar.exe is started");
+        start_restore();
     }
     kit::update::<Pm>(|pm| pm.leaving = true);
     kit::close::<Pm>();
@@ -457,6 +512,7 @@ fn groups_read(groups: Vec<(String, Vec<progman::Item>)>) {
         if pm.saved.groups.is_empty() && pm.saved.options.is_none() {
             desk.options = progman::Options::default();
         }
+        desk.shell = pm.form.desk.shell;
         pm.form.set_desk(desk);
     });
     log("Program Manager: its groups are read");
@@ -472,6 +528,9 @@ fn main() {
     bevel_winkit::panic::install(bevel_winkit::panic::close_windows_after);
     bevel_winkit::font::extra::install();
     look::dpi_aware();
+    // COM on the window's thread, as the bar's thread has it for its Run (addresses, shell: names
+    // and shortcuts started from Run and the groups: the review's finding 12c).
+    bevel_winkit::com::init();
     if instance::existing() {
         return;
     }
@@ -485,6 +544,7 @@ fn main() {
     if let Some(o) = saved.options {
         form.desk.options = o;
     }
+    form.desk.shell = look::bar_style().is_bar_less();
     let big = bevel_core::win31::program_picture("program/progman");
     let small = big.as_ref().map(|b| bevel_core::win31::desktop::sixteen(&b.downscaled(16)));
     let kind = Kind::ResizableProgram { small, big };
@@ -500,6 +560,7 @@ fn main() {
         log("Program Manager: its window could not be made");
         return;
     };
+    WINDOW.store(window as usize, std::sync::atomic::Ordering::SeqCst);
     instance::ready(window);
     if zoomed {
         kit::toggle_maximize::<Pm>();

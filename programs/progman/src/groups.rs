@@ -26,6 +26,17 @@ const HIDDEN_OR_SYSTEM: u32 = 0x2 | 0x4;
 const PROGRAM_EXTENSIONS: [&str; 5] = ["lnk", "url", "exe", "appref-ms", "pif"];
 /// What starts Bevel95 Settings (the bar's command; `start`).
 pub const SETTINGS_TARGET: &str = "bevel95:settings";
+/// What starts this copy's restore-taskbar.exe, as the desktop's exit shortcut does (`start`): a way
+/// out that needs no bar (the review of the 3.1 commits, finding 1).
+pub const EXIT_TARGET: &str = "bevel95:exit";
+
+/// This copy's restore-taskbar.exe by its whole path: beside bevel95.exe (Program Manager is in
+/// `programs\`), or beside Program Manager in a flat build.
+pub fn restore_program() -> Option<PathBuf> {
+    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let file = bevel_core::own_shortcuts::RESTORE_PROGRAM;
+    [dir.parent().map(|p| p.join(file)), Some(dir.join(file))].into_iter().flatten().find(|p| p.is_file())
+}
 
 /// Bevel95's own program `file` beside Program Manager (its programs folder), if it is there.
 fn own(file: &str) -> Option<PathBuf> {
@@ -45,6 +56,11 @@ fn own_entries() -> (Vec<Entry>, Vec<Entry>, Vec<Entry>) {
     main.push(Entry::new("Bevel95 Settings", SETTINGS_TARGET, Picture::Art("program/setup"), None));
     if let Some(readme) = read_me() {
         main.push(Entry::new("Read Me", &readme, Picture::Art("program/write"), None));
+    }
+    // The desktop's exit shortcut, by the same name, for under 3.1 the desktop covers it.
+    if restore_program().is_some() {
+        let build = bevel_winkit::start_facts::windows_version().map(|(_, _, build)| build);
+        main.push(Entry::new(&bevel_core::own_shortcuts::exit_name(build), EXIT_TARGET, Picture::Art("program/window"), None));
     }
     let mut acc = Vec::new();
     for (name, file, art, place) in [

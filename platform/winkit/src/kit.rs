@@ -49,7 +49,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     ICONINFO, IsIconic, SetWindowPlacement, WINDOWPLACEMENT,
     KillTimer, PostMessageW, RegisterWindowMessageW, SC_KEYMENU, SIZE_MINIMIZED, SW_SHOW, SWP_NOACTIVATE,
     SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, WA_CLICKACTIVE, WA_INACTIVE, WM_ACTIVATE,
-    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_QUERYENDSESSION, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_ENDSESSION, WM_QUERYENDSESSION, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN,
     WM_PAINT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFOCUS, WM_SETICON, WM_SIZE, WM_SYSCHAR,
     WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MINIMIZEBOX,
@@ -81,11 +81,21 @@ pub trait Hosted: Sized + 'static {
     fn request_close() {
         close::<Self>();
     }
+    /// A WM_CLOSE sent from outside the window's own keys and clicks (Setup closing the copy's open
+    /// programs, install.ps1, End Task, the bar leaving a style): by default the same as
+    /// `request_close`. A window that asks a question for its own close (Program Manager's Exit
+    /// Windows) closes quietly here instead.
+    fn close_from_outside() {
+        Self::request_close();
+    }
     /// Windows asks whether the session may end (WM_QUERYENDSESSION). False: not yet (unsaved work;
     /// the window asks the person itself, after this returns). Called with the window borrowed.
     fn query_end_session(&mut self) -> bool {
         true
     }
+    /// The Windows session ends (WM_ENDSESSION with wParam true): the program's state is written now,
+    /// as its window may never see `closing`. Called with the window borrowed; nothing may be asked.
+    fn session_ending(&mut self) {}
     /// The window's own timers: (id, milliseconds); id 1 is the caret's.
     fn timers() -> &'static [(usize, u32)] {
         &[]
@@ -787,7 +797,16 @@ impl<H: Hosted> Host<H> {
                 let ok = self.hosted.query_end_session();
                 return (Some(LRESULT::from(ok)), Vec::new());
             }
-            WM_CLOSE => (Some(0), vec![Effect::Close], false),
+            // The session does end (wParam true): the window's last word (Program Manager saves its
+            // groups); nothing is asked, nothing closes here.
+            WM_ENDSESSION if wparam != 0 => {
+                self.hosted.session_ending();
+                return (Some(0), Vec::new());
+            }
+            WM_CLOSE => {
+                CLOSE_FROM_OUTSIDE.with(|c| c.set(true));
+                (Some(0), vec![Effect::Close], false)
+            }
             _ => return (None, Vec::new()),
         };
         let mut later: Vec<_> = effects.into_iter().map(Later::Effect).collect();
@@ -859,6 +878,8 @@ struct Slot {
 
 thread_local! {
     static WINDOWS: RefCell<Vec<Slot>> = const { RefCell::new(Vec::new()) };
+    /// The close being carried out came as a WM_CLOSE (`Hosted::close_from_outside`).
+    static CLOSE_FROM_OUTSIDE: Cell<bool> = const { Cell::new(false) };
 }
 
 thread_local! {
@@ -1700,7 +1721,13 @@ fn carry_out<H: Hosted>(hwnd: HWND, later: Todo<H>) {
             Later::Effect(Effect::FieldMenu) => field_menu::<H>(hwnd, false),
             Later::Effect(Effect::FieldMenuKey) => field_menu::<H>(hwnd, true),
             Later::Effect(Effect::Activate(part)) => H::activate(part),
-            Later::Effect(Effect::Close) => H::request_close(),
+            Later::Effect(Effect::Close) => {
+                if CLOSE_FROM_OUTSIDE.with(|c| c.replace(false)) {
+                    H::close_from_outside();
+                } else {
+                    H::request_close();
+                }
+            }
         }
     }
 }

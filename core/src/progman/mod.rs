@@ -138,6 +138,9 @@ pub struct Desk {
     /// The open groups are maximized inside the client (only the active one shows).
     pub maximized: bool,
     pub options: Options,
+    /// Program Manager is the shell: the bar's style is Windows 3.1's (outside it Exit Windows is
+    /// grayed and closing asks nothing: `menus::close_asks`).
+    pub shell: bool,
 }
 
 impl Desk {
@@ -149,7 +152,7 @@ impl Desk {
         let icons: Vec<usize> = (0..all.len()).filter(|&i| all[i].minimized).collect();
         let mut z: Vec<usize> = (0..all.len()).filter(|&i| !all[i].minimized).collect();
         z.extend(icons.iter().copied());
-        Desk { groups, all, z, icons, maximized: false, options: Options::default() }
+        Desk { groups, all, z, icons, maximized: false, options: Options::default(), shell: true }
     }
 
     /// The active group (in front), if there is any group.

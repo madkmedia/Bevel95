@@ -95,6 +95,10 @@ impl Hosted for Calc {
         save(self);
         kit::close::<StatsBox>();
     }
+    /// The session ends: calculator.txt written now (its window may never see `closing`).
+    fn session_ending(&mut self) {
+        save(self);
+    }
     /// The bar changed its look or size: the Calculator follows (the number shown stays).
     fn look_changed() {
         let (era, look) = look::load();

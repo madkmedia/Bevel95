@@ -127,6 +127,11 @@ pub fn colors() -> Depth {
     settings().colors
 }
 
+/// The bar's style as settings.txt has it (Program Manager is the shell only under Windows 3.1's).
+pub fn bar_style() -> theme::BarStyle {
+    settings().bar_style
+}
+
 /// What the Programs menu shows (`programs` in settings.txt): Program Manager's groups follow it.
 pub fn programs_shown() -> bevel_core::programs::Shown {
     settings().programs
