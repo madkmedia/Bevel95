@@ -33,7 +33,10 @@ pub(crate) fn ms_sans_serif_bold() -> &'static Font {
 /// (`bevel_winkit::font::gdi::charset`), as Windows 11's own fonts draw them at 96 DPI without
 /// smoothing (made again by `cargo regen-letters`, and checked letter for letter against Windows
 /// on the PC, by `bevel_winkit::font::gdi`'s tests). Kept in bevel-art (`art/assets/fonts`).
-const STORED: [(&str, i32, bool, crate::art::Pic); 18] = [
+const STORED: [(&str, i32, bool, crate::art::Pic); 19] = [
+    // Windows 3.1's System font (2026-12-10): VGASYS.FON's one font, 16 pixels, bold by its own
+    // drawing, code page 1252's 224 letters only (`core::win31`).
+    ("System", 16, false, crate::art::pic("letters/system-16px", crate::art::ANY)),
     // Notepad's letters in the 95 and 98 looks (2026-12-01): Fixedsys 8 x 15 from Windows' own
     // vgafix.fon, code page 1252's 224 letters only (`core::notepad::fixedsys`).
     ("Fixedsys", 15, false, crate::art::pic("letters/fixedsys-15px", crate::art::ANY)),
@@ -1010,6 +1013,10 @@ mod stored_tests {
             if face == "Fixedsys" {
                 assert_eq!(font.glyphs().len(), 224);
                 assert!(font.glyphs().iter().all(|g| g.advance == 8));
+            } else if face == "System" {
+                // Windows 3.1's System font: the same 224 bytes, its letters of their own widths.
+                assert_eq!(font.glyphs().len(), 224);
+                assert_eq!(font.height, 16);
             } else {
                 assert_eq!(font.glyphs().len(), 468, "{face} {px} {bold}");
             }

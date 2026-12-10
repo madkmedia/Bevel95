@@ -296,6 +296,8 @@ fn sources() -> Vec<(&'static str, PathBuf)> {
         ("Win2000", p.join("xp-programs/files/w2k/WINNT/system32/user32.dll")),
         ("WinXp", p.join("xp-icons/files/WINDOWS/system32/user32.dll")),
         ("Win7", p.join("pointers-20261208/files/win7/System32/user32.dll")),
+        // Windows 3.1 (2026-12-10): its pointers are the display driver's, VGA.DRV's.
+        ("Win31", p.join("win31-pc/files/WINDOWS/SYSTEM/VGA.DRV")),
     ]
 }
 
@@ -355,6 +357,15 @@ fn describe(img: &Image) -> String {
 /// sizing arrows, the four-headed arrow, "no", arrow with hourglass, arrow with question mark,
 /// the pen, then the hand where the Windows has one; then the icon square).
 fn group_of(look: &str, role: &str) -> Option<u16> {
+    // Windows 3.1's VGA.DRV numbers its groups by the roles' own OCR_ numbers; its four-headed
+    // arrow is OCR_SIZE (32640). It has no "no", hand, arrow with hourglass or question mark.
+    if look == "Win31" {
+        return match role {
+            "size-all" => Some(32640),
+            "no" | "hand" | "app-starting" | "help" => None,
+            _ => ROLES.iter().find(|r| r.1 == role).map(|r| r.0),
+        };
+    }
     let order = [
         "arrow",
         "ibeam",
@@ -505,7 +516,7 @@ fn rgba_bytes(imgs: &[&Image]) -> Vec<u8> {
     out
 }
 
-const LOOKS: [&str; 5] = ["Win95", "Win98", "Win2000", "WinXp", "Win7"];
+const LOOKS: [&str; 6] = ["Win95", "Win98", "Win2000", "WinXp", "Win7", "Win31"];
 
 fn look_title(look: &str) -> &'static str {
     match look {
@@ -513,6 +524,7 @@ fn look_title(look: &str) -> &'static str {
         "Win98" => "Windows 98",
         "Win2000" => "Windows 2000",
         "WinXp" => "Windows XP",
+        "Win31" => "Windows 3.1",
         _ => "Windows 7",
     }
 }
@@ -640,8 +652,9 @@ fn cut_system_pointers() {
 //! Windows: 95's and 98's USER.EXE, 2000's and XP's user32.dll (their CURSOR resources: 32 x 32,\n\
 //! one bit), Windows 7's default scheme (\"Windows Aero\": `Cursors\\aero_*`, 32 and 48 pixels with\n\
 //! alpha, in `assets/seven/pointer`) and its user32.dll for the two roles that scheme leaves to it\n\
-//! (the I-beam and the cross). Where two Windows had the same picture, mask and hot spot, the\n\
-//! entry answers for both. The private list of sources is `private/art-inventory.md`.\n\
+//! (the I-beam and the cross), and Windows 3.1's display driver VGA.DRV (2026-12-10). Where two\n\
+//! Windows had the same picture, mask and hot spot, the entry answers for both. The private list of\n\
+//! sources is `private/art-inventory.md`.\n\
 //!\n\
 //! Rows: `#` black, `o` white, `.` see-through, `~` the screen inverted, other letters the\n\
 //! palette's colors. Each picture is cut to the box of its visible pixels (Windows 2000's and later\n\

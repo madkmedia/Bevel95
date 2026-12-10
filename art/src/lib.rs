@@ -44,6 +44,7 @@ mod taskbar;
 mod tray;
 mod vista;
 mod web;
+mod win31;
 mod winhelp;
 mod xp;
 mod xp_kinds;
@@ -64,6 +65,9 @@ pub enum Look {
     /// Windows Vista with the Windows Vista Basic theme (its taskbar and Start menu only; from the
     /// Reference PC made from the person's own disc, `vista.rs`).
     Vista,
+    /// Windows 3.1 (2026-12-10): its own pictures from the 3.1 Reference PC made from the person's
+    /// own disks (`win31.rs`), all of them 16-color drawings.
+    Win31,
 }
 
 /// The screen it was taken from: True Color, or that Windows on a 16-color or 256-color screen.
@@ -156,6 +160,7 @@ const GROUPS: &[&[Entry]] = &[
     xp_window::ENTRIES,
     seven::ENTRIES,
     vista::ENTRIES,
+    win31::ENTRIES,
 ];
 
 /// The picture `what` of `look` at `depth`, if there is one.

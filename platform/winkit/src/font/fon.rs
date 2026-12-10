@@ -107,6 +107,47 @@ pub(super) fn fixedsys_from(bytes: &[u8]) -> Result<Cell1252, String> {
     Ok(Cell1252 { glyphs, height: i32::from(FIXEDSYS_CELL), ascent: i32::from(FIXEDSYS_ASCENT), overhang: 0 })
 }
 
+/// The System font's cell (Windows 3.1's captions, menus, dialogs and buttons: VGASYS.FON at 96
+/// DPI, its one font).
+pub(super) const SYSTEM_CELL: u16 = 16;
+/// Its baseline, rows below the cell's top.
+const SYSTEM_ASCENT: u16 = 13;
+
+/// The System font, Windows 3.1's own (2026-12-10): the one font of VGASYS.FON, 16 pixels high,
+/// its letters of different widths and bold by their own drawing (the file's weight is 700; GDI
+/// makes nothing up). Windows 11's vgasys.fon is the 3.1 Reference PC's VGASYS.FON byte for byte
+/// (`system_is_windows_31s_own`). Code page 1252's bytes 0x20..=0xFF as Fixedsys's.
+pub(super) fn system_1252() -> Result<Cell1252, String> {
+    let path = windows_font_file("vgasys.fon").ok_or("Windows' folder was not found")?;
+    let bytes = std::fs::read(&path).map_err(|e| format!("vgasys.fon: {e}"))?;
+    system_from(&bytes)
+}
+
+/// `system_1252` from a VGASYS.FON's bytes (also Windows 3.1's own file in the tests).
+pub(super) fn system_from(bytes: &[u8]) -> Result<Cell1252, String> {
+    let fnt = fonts(bytes)?.into_iter().find(|f| f.height == SYSTEM_CELL).ok_or("vgasys.fon holds no 16-pixel font")?;
+    if fnt.ascent != SYSTEM_ASCENT || fnt.first > 0x20 || fnt.last != 0xFF {
+        return Err(format!("vgasys.fon is not the System font known (baseline {}, letters {:#04X}..{:#04X})", fnt.ascent, fnt.first, fnt.last));
+    }
+    let mut glyphs = Vec::new();
+    for byte in 0x20u8..=0xFF {
+        let (width, rows) = fnt.glyph(byte).ok_or_else(|| format!("vgasys.fon has no letter {byte:#04X}"))?;
+        let columns: Vec<usize> = (0..width as usize).filter(|&x| rows.iter().any(|r| r[x])).collect();
+        let (ink_x, ink_w) = match (columns.first(), columns.last()) {
+            (Some(&a), Some(&b)) => (a as i32, (b - a + 1) as i32),
+            _ => (0, 0),
+        };
+        let mut ink = Vec::with_capacity((ink_w * i32::from(SYSTEM_CELL)) as usize);
+        for r in &rows {
+            for x in ink_x..ink_x + ink_w {
+                ink.push(r[x as usize]);
+            }
+        }
+        glyphs.push(Glyph { ch: cp1252_char(byte), advance: width, ink_x, ink_w, ink });
+    }
+    Ok(Cell1252 { glyphs, height: i32::from(SYSTEM_CELL), ascent: i32::from(SYSTEM_ASCENT), overhang: 0 })
+}
+
 /// The byte of code page 1252 for `ch` (`charset_1252`'s order).
 fn cp1252_byte(ch: char) -> Option<u8> {
     const HIGH: [(u32, u8); 27] = [
