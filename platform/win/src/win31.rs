@@ -79,10 +79,22 @@ pub fn windows_read(windows: &[(u64, String, String, Option<Icon>, bool)]) {
     }
 }
 
-/// Program Manager was started for this stretch of the 3.1 style (it is started once each time the
-/// style comes up with Bevel95's bar in charge: at the start, a switch into the style, the way back
-/// from Windows' taskbar).
+/// Program Manager was started for this stretch of the 3.1 style. It is started when the style
+/// comes up with Bevel95's bar in charge (`style_came_up`: the bar's start, a switch into the style,
+/// the way back from Windows' taskbar); the stretch ends with a switch to Windows' taskbar or the
+/// style's end (`stretch_ended`), so the next one starts it again (the review's finding 2).
 static PROGMAN_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The look at the style that came up (`check`): since when, the process started (as a number: a
+/// handle travels between threads so), and whether Program Manager's window was seen.
+struct Look31 {
+    since: std::time::Instant,
+    process: Option<isize>,
+    started: bool,
+    seen: bool,
+}
+
+static LOOK: std::sync::Mutex<Option<Look31>> = std::sync::Mutex::new(None);
 
 /// This copy's Program Manager window, if it runs: a Bevel95 window titled "Program Manager" whose
 /// process is this copy's progman.exe.
@@ -104,33 +116,175 @@ pub fn progman_window() -> Option<windows_sys::Win32::Foundation::HWND> {
     }
 }
 
-/// Under the 3.1 style with Bevel95's bar in charge (`active`), Program Manager is started once
-/// (it is the shell of the look); otherwise the next stretch of the style starts it again. A
-/// missing program file is logged (the 10-second look then shows the 95 bar: `win31_check`).
-pub fn keep_progman(active: bool) {
+/// The 3.1 style came up with Bevel95's bar in charge (`ours`): Program Manager is started when
+/// `session::should_start_progman` says so, and the look at the style begins (`check`).
+pub fn style_came_up(ours: bool) {
     use std::sync::atomic::Ordering;
-    if !active {
-        PROGMAN_STARTED.store(false, Ordering::SeqCst);
+    let present = progman_window().is_some();
+    let start = bevel_core::win31::session::should_start_progman(true, ours, PROGMAN_STARTED.load(Ordering::SeqCst), present);
+    if !ours {
         return;
     }
-    if PROGMAN_STARTED.swap(true, Ordering::SeqCst) || progman_window().is_some() {
+    if let Ok(mut l) = LOOK.lock() {
+        close_process(l.take());
+        *l = Some(Look31 { since: std::time::Instant::now(), process: None, started: start, seen: present });
+    }
+    if !start {
         return;
     }
+    PROGMAN_STARTED.store(true, Ordering::SeqCst);
     let Some(path) = crate::start_menu::companion_program("progman.exe") else {
         crate::log::log("Windows 3.1: Program Manager's program file is missing");
         return;
     };
     let path = path.display().to_string();
-    let spawned = bevel_winkit::worker::spawn("start Program Manager", move || crate::window_list::launch_and_wait(&path));
+    let spawned = bevel_winkit::worker::spawn("start Program Manager", move || {
+        let process = launch_with_process(&path);
+        if let Ok(mut l) = LOOK.lock()
+            && let Some(look) = l.as_mut()
+        {
+            look.process = process;
+        } else if let Some(p) = process {
+            close_process_handle(p);
+        }
+    });
     match spawned {
         Ok(_) => crate::log::log("Windows 3.1: Program Manager is started"),
         Err(e) => crate::log::log(&format!("Windows 3.1: could not start Program Manager: {e}")),
     }
 }
 
+/// Starts `path` (with the portable flag of a portable copy) and keeps its process to look at.
+fn launch_with_process(path: &str) -> Option<isize> {
+    use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+    let (verb, file) = (crate::util::wide("open"), crate::util::wide(path));
+    let flag = crate::log::flag_for(std::path::Path::new(path)).map(crate::util::wide);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: verb.as_ptr(),
+        lpFile: file.as_ptr(),
+        lpParameters: flag.as_ref().map_or(std::ptr::null(), |f| f.as_ptr()),
+        nShow: windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        ..Default::default()
+    };
+    // SAFETY: a correctly sized structure whose strings live through the call.
+    if unsafe { ShellExecuteExW(&mut info) } == 0 {
+        crate::log::log("Windows 3.1: Program Manager could not be started (ShellExecuteEx failed)");
+        return None;
+    }
+    (!info.hProcess.is_null()).then_some(info.hProcess as isize)
+}
+
+fn close_process_handle(p: isize) {
+    // SAFETY: a process handle ShellExecuteEx gave this process, closed once.
+    unsafe { windows_sys::Win32::Foundation::CloseHandle(p as windows_sys::Win32::Foundation::HANDLE) };
+}
+
+fn close_process(look: Option<Look31>) {
+    if let Some(p) = look.and_then(|l| l.process) {
+        close_process_handle(p);
+    }
+}
+
+/// One look at the style that came up (the bar's tick, every 2 s, while Bevel95 is in charge under
+/// 3.1): None while there is nothing to judge; else `session::judge`'s verdict (after Fine or Fail
+/// no more looks).
+pub fn check() -> Option<bevel_core::win31::session::Verdict> {
+    use bevel_core::win31::session::{self, Facts, ProgmanProcess, Verdict};
+    let mut l = LOOK.lock().ok()?;
+    let look = l.as_mut()?;
+    if progman_window().is_some() {
+        look.seen = true;
+    }
+    let process = match look.process {
+        // SAFETY: a live process handle of ours; a zero-time wait only asks.
+        Some(p) => {
+            if unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(p as windows_sys::Win32::Foundation::HANDLE, 0) } == 0 {
+                ProgmanProcess::Ended
+            } else {
+                ProgmanProcess::Alive
+            }
+        }
+        // Not started by this look (its window was there already, or it was started earlier in this
+        // stretch): counted as alive while it may yet show its window.
+        None if !look.started => ProgmanProcess::Alive,
+        None => ProgmanProcess::NotStarted,
+    };
+    let facts = Facts {
+        desktop_up: crate::desktop::is_up(),
+        progman_file: crate::start_menu::companion_program("progman.exe").is_some(),
+        process,
+        window_seen: look.seen,
+        seconds: look.since.elapsed().as_secs() as u32,
+    };
+    let verdict = session::judge(facts);
+    if verdict != Verdict::Wait {
+        close_process(l.take());
+    }
+    Some(verdict)
+}
+
+/// The stretch of the 3.1 style ends (a switch to Windows' taskbar, the style's end): the next
+/// stretch starts Program Manager again, and no look is pending.
+pub fn stretch_ended() {
+    PROGMAN_STARTED.store(false, std::sync::atomic::Ordering::SeqCst);
+    if let Ok(mut l) = LOOK.lock() {
+        close_process(l.take());
+    }
+}
+
+/// The person left the 3.1 style: this copy's Program Manager is asked to close quietly (a
+/// WM_CLOSE from outside: no question, its groups saved when ticked; `Hosted::close_from_outside`).
+pub fn close_progman_quietly() {
+    if let Some(w) = progman_window() {
+        // SAFETY: a posted message to this copy's Program Manager.
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(w, windows_sys::Win32::UI::WindowsAndMessaging::WM_CLOSE, 0, 0) };
+        crate::log::log("Windows 3.1: the style ended; Program Manager is asked to close");
+    }
+}
+
+/// What `window` is now, for the Task List and an icon's system menu (`session::Target`): its
+/// process and that process's start; None when the window is gone or its process cannot be read.
+pub fn target_of(window: u64) -> Option<bevel_core::win31::session::Target> {
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows_sys::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let hwnd = window as windows_sys::Win32::Foundation::HWND;
+    if !crate::window_list::exists(hwnd) {
+        return None;
+    }
+    let mut pid = 0;
+    // SAFETY: plain queries on any window and its process; the handle is closed.
+    unsafe {
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 {
+            return None;
+        }
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let (mut created, mut a, mut b, mut c) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        let read = GetProcessTimes(process, &mut created, &mut a, &mut b, &mut c) != 0;
+        CloseHandle(process);
+        read.then(|| bevel_core::win31::session::Target {
+            window,
+            process: pid,
+            started: (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime),
+        })
+    }
+}
+
+/// Whether `remembered` is still the window it was (`session::same_target`); if not, nothing is done.
+pub fn still(remembered: Option<bevel_core::win31::session::Target>) -> bool {
+    remembered.is_some_and(|t| bevel_core::win31::session::same_target(t, target_of(t.window)))
+}
+
 /// The 3.1 style ended: nothing is remembered for the next time.
 pub fn forget() {
-    PROGMAN_STARTED.store(false, std::sync::atomic::Ordering::SeqCst);
+    stretch_ended();
+    crate::desktop::clear_win31_icons();
     if let Ok(mut o) = ORDER.lock() {
         o.clear();
     }

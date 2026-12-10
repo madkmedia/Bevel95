@@ -22,6 +22,9 @@ use crate::window_list;
 pub struct TaskListHost {
     form: TaskList,
     windows: Vec<u64>,
+    /// Each listed window remembered whole (`win31::target_of`): Switch To and End Task act only on
+    /// the same window (the review's finding 10).
+    targets: Vec<Option<bevel_core::win31::session::Target>>,
 }
 
 impl Hosted for TaskListHost {
@@ -54,7 +57,8 @@ fn listed() -> Vec<(u64, String)> {
 pub fn open(at: Option<(i32, i32)>) {
     let windows = listed();
     let titles = windows.iter().map(|(_, t)| t.clone()).collect();
-    let host = TaskListHost { form: TaskList::new(titles), windows: windows.iter().map(|(h, _)| *h).collect() };
+    let targets = windows.iter().map(|(h, _)| crate::win31::target_of(*h)).collect();
+    let host = TaskListHost { form: TaskList::new(titles), windows: windows.iter().map(|(h, _)| *h).collect(), targets };
     let Some((monitor, scale)) = with_app(|app| (app.monitor, app.scale)) else { return };
     let opened = kit::open(host, |w, h| {
         let sw = monitor.right - monitor.left;
@@ -86,19 +90,21 @@ pub fn is_open() -> bool {
 }
 
 fn activate(part: Part) {
-    let chosen = wkit::with::<TaskListHost, _>(|h| (h.windows.get(h.form.selected).copied(), h.windows.clone()));
-    let Some((chosen, all)) = chosen else { return };
+    let chosen = wkit::with::<TaskListHost, _>(|h| (h.windows.get(h.form.selected).copied(), h.targets.get(h.form.selected).copied().flatten(), h.windows.clone()));
+    let Some((chosen, target, all)) = chosen else { return };
+    // Only the same window as listed: one gone, or a handle now another program's, gets nothing.
+    let chosen = chosen.filter(|_| crate::win31::still(target));
     match part {
         Part::Cancel => close(),
         Part::SwitchTo | Part::List => {
             close();
-            if let Some(w) = chosen.filter(|&w| window_list::exists(w as HWND)) {
+            if let Some(w) = chosen {
                 window_list::activate(w as HWND);
             }
         }
         Part::EndTask => {
             close();
-            if let Some(w) = chosen.filter(|&w| window_list::exists(w as HWND)) {
+            if let Some(w) = chosen {
                 window_list::window_command(w as HWND, bevel_core::window_menu::WindowCommand::Close);
             }
         }

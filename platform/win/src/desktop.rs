@@ -204,8 +204,15 @@ pub struct Win31Icon {
     pub own: bool,
 }
 
-/// The icons handed over by the bar, taken by the desktop's thread at `WM_WIN31`.
+/// The icons last handed over by the bar, read (cloned, never taken) by the desktop's thread at
+/// `WM_WIN31`, which every new desktop window also gets at its creation: a desktop made again shows
+/// them without waiting for the next change (the review of the 3.1 commits, finding 3).
 static WIN31_INCOMING: Mutex<Option<Vec<Win31Icon>>> = Mutex::new(None);
+
+/// The icons last handed over, for a desktop window that reads them (they stay for the next).
+fn last_win31_icons(store: &Mutex<Option<Vec<Win31Icon>>>) -> Option<Vec<Win31Icon>> {
+    store.lock().ok().and_then(|i| i.clone())
+}
 /// Posted to the desktop window: new 3.1 icons (or the same again: paint them anew).
 static WM_WIN31: Private = Private::new("Bevel95.Desktop.Win31Icons");
 /// Posted to the bar by the 3.1 desktop: a click on an icon (wParam the window; lParam the
@@ -236,6 +243,13 @@ pub fn set_win31_icons(icons: Vec<Win31Icon>) {
         *i = Some(icons);
     }
     post_to_desktop(WM_WIN31.id());
+}
+
+/// The 3.1 style ended: no icons are kept for the next time (its first list starts afresh).
+pub fn clear_win31_icons() {
+    if let Ok(mut i) = WIN31_INCOMING.lock() {
+        *i = None;
+    }
 }
 
 /// The Task List's Arrange Icons: the icons are always lined up under 3.1; painted anew.
@@ -423,6 +437,9 @@ fn run() {
         let yes: i32 = 1;
         DwmSetWindowAttribute(hwnd, DWMWA_EXCLUDED_FROM_PEEK as u32, (&yes as *const i32).cast(), 4);
         DESKTOP.store(hwnd as usize, Ordering::SeqCst);
+        // A desktop made again (after Windows' taskbar and back, Explorer's restart, a slow first
+        // start) shows the 3.1 icons last handed over at once: they are kept, never taken.
+        PostMessageW(hwnd, WM_WIN31.id(), 0, 0);
         // Files dragged from anywhere (a folder window, Windows' Explorer, a program) drop here.
         bevel_winkit::dragdrop::init();
         bevel_winkit::dragdrop::register(hwnd, desktop_drop);
@@ -2855,7 +2872,7 @@ pub unsafe extern "system" fn desktop_proc(hwnd: HWND, msg: u32, wparam: WPARAM,
         WM_RBUTTONUP if win31_now() => return 0,
         WM_KEYDOWN | WM_CHAR | WM_SYSKEYDOWN if win31_now() => return 0,
         m if m == WM_WIN31.id() => {
-            if let Some(icons) = WIN31_INCOMING.lock().ok().and_then(|mut i| i.take()) {
+            if let Some(icons) = last_win31_icons(&WIN31_INCOMING) {
                 W31_STATE.with(|w| {
                     let mut w = w.borrow_mut();
                     if w.selected.is_some_and(|s| !icons.iter().any(|i| i.window == s)) {
@@ -3462,5 +3479,17 @@ mod tests {
         assert_eq!(id_code(""), 0x811C_9DC5);
         assert_eq!(id_code("a"), 0xE40C_292C);
         assert_ne!(id_code("::my-computer"), 0);
+    }
+
+    /// Every desktop window that reads the 3.1 icons gets them whole: one made again after another
+    /// read them shows the same icons (the review of the 3.1 commits, finding 3).
+    #[test]
+    fn the_last_win31_icons_stay_for_a_desktop_made_again() {
+        use crate::desktop::{Win31Icon, last_win31_icons};
+        let store = std::sync::Mutex::new(Some(vec![Win31Icon { window: 7, title: "Notepad".into(), picture: bevel_core::fb::Icon { width: 1, height: 1, pixels: vec![0] }, own: true }]));
+        let first = last_win31_icons(&store).unwrap();
+        let again = last_win31_icons(&store).unwrap();
+        assert_eq!((first.len(), again.len()), (1, 1));
+        assert_eq!(again[0].window, 7);
     }
 }

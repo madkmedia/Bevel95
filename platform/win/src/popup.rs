@@ -86,8 +86,9 @@ pub enum Kind {
     /// A task button's right-click menu for its one window: entries are `window_menu` ones.
     WindowMenu(u64),
     /// Windows 3.1's system menu on a minimized window's icon (2026-12-10): `window_menu`'s
-    /// entries, then Switch To....
-    Win31System(u64),
+    /// entries, then Switch To...; with the window remembered whole (`win31::target_of`): a command
+    /// for a window that is no longer the same does nothing (the review's finding 10).
+    Win31System(u64, Option<bevel_core::win31::session::Target>),
     /// A task button's right-click menu for its several windows: `window_menu` group entries.
     GroupMenu(Vec<u64>),
     /// The Start menu: entry i is `start::entry_at(era, i)`.
@@ -319,14 +320,20 @@ const WIN31_SWITCH_TO: usize = 8;
 /// entry chosen, as 3.1 opened it at a click.
 pub fn open_win31_system_menu(bar: HWND, window: u64, x: i32, y: i32) {
     let mut menu = window_menu::menu(bevel_core::theme::Era::Win95, window_list::window_state(window as HWND));
-    for e in &mut menu.entries {
+    for (i, e) in menu.entries.iter_mut().enumerate() {
         e.bold = false;
+        // An icon's Move and Size are grayed (capture 34): a window parked off the screen is never
+        // moved or sized from here (the review's finding 12b).
+        if matches!(window_menu::command_at(i), Some(window_menu::WindowCommand::Move | window_menu::WindowCommand::Size)) {
+            e.disabled = true;
+        }
     }
     menu.entries.push(MenuEntry::separator());
     menu.entries.push(MenuEntry::item("S&witch To...\tCtrl+Esc", None));
     menu.show_keys = true;
     menu.hover = Some(0);
-    open_root(bar, Kind::Win31System(window), menu, MenuStyle::Win31, At::Above(x, y));
+    let target = crate::win31::target_of(window);
+    open_root(bar, Kind::Win31System(window, target), menu, MenuStyle::Win31, At::Above(x, y));
 }
 
 /// Opens the right-click menu of task button `index` at screen point (x, y): its window's
@@ -1565,7 +1572,11 @@ fn choose(level: usize, index: usize) {
         },
         // Windows 3.1's system menu on a minimized window's icon: the window menu's seven, then
         // Switch To... (the Task List).
-        Kind::Win31System(id) => match window_menu::command_at(index) {
+        Kind::Win31System(_, target) if !crate::win31::still(target) => {
+            close(false);
+            return;
+        }
+        Kind::Win31System(id, _) => match window_menu::command_at(index) {
             Some(command) => Action::WindowCommand(id, command),
             None if index == WIN31_SWITCH_TO => {
                 close(false);

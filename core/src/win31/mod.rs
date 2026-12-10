@@ -15,6 +15,7 @@ pub mod frame;
 pub mod menu;
 pub mod msgbox;
 pub mod run;
+pub mod session;
 pub mod task_list;
 
 use std::sync::LazyLock;
