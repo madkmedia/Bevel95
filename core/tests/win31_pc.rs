@@ -213,6 +213,57 @@ fn win31_matches_the_reference_pc() {
     std::fs::write(out_dir().join("report.txt"), report).unwrap();
 }
 
+/// Preview pictures for the main session (`private/probes/win31-pc/preview/`, size 1, 640x480): the
+/// desktop with three minimized programs, the Task List over it, Program Manager's File menu, the
+/// Exit Windows box. Drawn by the real painters, nothing shown on the screen.
+#[test]
+#[ignore = "writes private preview pictures"]
+fn write_win31_previews() {
+    use bevel_core::kit::Form;
+    use bevel_core::win31;
+    let dir = private_dir().join("probes/win31-pc/preview");
+    std::fs::create_dir_all(&dir).unwrap();
+    let regular = bevel_core::text::stored("MS Sans Serif", 11, false).unwrap();
+    let bold = bevel_core::text::stored("MS Sans Serif", 11, true).unwrap();
+    let fonts = bevel_core::text::Fonts { regular: &regular, bold: &bold };
+    let theme = bevel_core::theme::theme_in(bevel_core::theme::Era::Win95, bevel_core::theme::Depth::Sixteen);
+    let desktop = || {
+        let mut fb = Framebuffer::new(640, 480, win31::DEFAULT.desktop);
+        for (i, (pic, label)) in [("program/write", "Write - (Untitled)"), ("program/notepad", "Notepad - (Untitled)"), ("program/calc", "Calculator")].iter().enumerate() {
+            let (x, y) = win31::desktop::picture_at(i, 640, 480);
+            win31::desktop::paint_icon(&mut fb, x, y, &win31::program_picture(pic).unwrap(), label, i == 2, &win31::DEFAULT, win31::small());
+        }
+        fb
+    };
+    write_png(&dir.join("desktop-three-minimized.png"), &desktop());
+    let mut fb = desktop();
+    let t = win31::task_list::TaskList::new(["Calculator", "Write - (Untitled)", "Notepad - (Untitled)"].iter().map(|s| s.to_string()).collect());
+    let mut w = Framebuffer::new(t.size().0, t.size().1, 0);
+    t.paint(&mut w, theme, &fonts);
+    fb.blit(&w, 175, 138);
+    write_png(&dir.join("task-list.png"), &fb);
+    use win31::menu::Entry;
+    let entries = vec![
+        Entry::item("&New...", ""),
+        Entry::item("&Open", "Enter"),
+        Entry::item("&Move...", "F7"),
+        Entry::item("&Copy...", "F8"),
+        Entry::item("&Delete", "Del"),
+        Entry::item("&Properties...", "Alt+Enter"),
+        Entry::Separator,
+        Entry::item("&Run...", ""),
+        Entry::Separator,
+        Entry::item("E&xit Windows...", ""),
+    ];
+    let mut fb = Framebuffer::new(260, 200, win31::DEFAULT.desktop);
+    win31::menu::paint(&mut fb, 10, 10, &win31::DEFAULT, win31::system(), &entries, Some(0));
+    write_png(&dir.join("progman-file-menu.png"), &fb);
+    let m = win31::msgbox::MessageBox::exit_windows("This will end your Windows session.");
+    let mut w = Framebuffer::new(m.size().0, m.size().1, 0);
+    m.paint(&mut w, theme, &fonts);
+    write_png(&dir.join("exit-windows.png"), &w);
+}
+
 #[test]
 #[ignore = "a measuring aid over the private captures"]
 fn dump_region() {
