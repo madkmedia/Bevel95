@@ -1022,6 +1022,7 @@ pub fn run() -> u32 {
         other(register_class(instance, volume_popup::VOLUME_CLASS, Some(volume_popup::volume_proc)));
         other(register_class(instance, crate::tray_box::TRAY_BOX_CLASS, Some(crate::tray_box::box_proc)));
         other(register_class(instance, desktop::DESKTOP_CLASS, Some(desktop::desktop_proc)));
+        other(register_class(instance, desktop::KEYS_CLASS, Some(desktop::keys_proc)));
         let class = wide(BAR_CLASS);
         let title = wide("Bevel95");
         CreateWindowExW(
@@ -5626,6 +5627,12 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                     // Which kind of window (no title): Windows reports the classic desktop too.
                     let window = lparam as HWND;
                     log(&format!("shell: {} {} fullscreen", window_list::kind_of(window), if entered { "entered" } else { "left" }));
+                    // The classic desktop (or its keyboard window) announced so: counted on its own
+                    // (2026-12-09; once as it appears is known, never since at a click).
+                    if entered && desktop::is_ours(window) {
+                        static DESKTOP_FULLSCREEN: AtomicU32 = AtomicU32::new(0);
+                        bevel_winkit::log::counted(&DESKTOP_FULLSCREEN, "shell: Windows announced the classic desktop as fullscreen");
+                    }
                     with_app(|app| app.fullscreen.reported(lparam as HWND, entered));
                     return 0;
                 }
