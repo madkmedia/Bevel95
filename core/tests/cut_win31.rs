@@ -129,15 +129,23 @@ fn decode(d: &[u8], icon: bool) -> Option<Image> {
 /// The 32 x 32 member of an icon group the 3.1 Reference PC's VGA screen showed: the LAST 16-color
 /// one (VGA.DRV's message-box icons hold a bright drawing, a one-bit one and a dark drawing, and
 /// the screen showed the dark: the stop sign maroon, the "i" navy, captures 12 and 67).
+/// A group whose last member is a one-bit drawing (WINMINE.EXE's: black and white) gives its
+/// 16-color member: the one whose directory entry says 16 colors (capture 16: Minesweeper's mine in
+/// gray and silver in Program Manager).
 fn group_icon(res: &BTreeMap<(u16, Id), Vec<u8>>, group: &Id) -> Option<Image> {
     let g = res.get(&(14, group.clone()))?;
     let n = u16_at(g, 4) as usize;
-    (0..n).rev().find_map(|i| {
+    let member = |i: usize| {
         let e = 6 + i * 14;
         let id = u16_at(g, e + 12);
         let img = decode(res.get(&(3, Id::Num(id)))?, true)?;
-        (img.w == 32 && img.h == 32).then_some(img)
-    })
+        (img.w == 32 && img.h == 32).then_some((g[e + 2], img))
+    };
+    let last = (0..n).rev().find_map(member)?;
+    if last.0 == 2 && let Some((_, img)) = (0..n).rev().filter_map(member).find(|(colors, _)| *colors == 16) {
+        return Some(img);
+    }
+    Some(last.1)
 }
 
 /// Windows' 16 colors, a letter each (the rows' palette).

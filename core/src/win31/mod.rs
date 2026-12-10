@@ -14,6 +14,7 @@ pub mod desktop;
 pub mod frame;
 pub mod menu;
 pub mod msgbox;
+pub mod run;
 pub mod task_list;
 
 use std::sync::LazyLock;
@@ -201,8 +202,9 @@ pub fn icon_of(rows: &Rows) -> Icon {
     Icon { width: rows.w, height: rows.h, pixels }
 }
 
-/// Draws `label` (`&` marks the access key) in the System font with the cell's top at `y`, the
-/// access key underlined as 3.1 did: one row under the baseline, as wide as the letter's advance.
+/// Draws `label` (`&` marks the access key) with the cell's top at `y`, the access key underlined as
+/// 3.1 did: one row under the baseline, as wide as the letter's extent with the bold's overhang
+/// (the System font's "F" 8; MS Sans Serif bold's "C" of Run's "Command Line:" 9: capture 11).
 /// Returns the width drawn.
 pub fn draw_label(fb: &mut Framebuffer, font: &Font, x: i32, y: i32, label: &str, color: u32, show_key: bool) -> i32 {
     let (text, key) = crate::text::split_access_key(label);
@@ -210,7 +212,7 @@ pub fn draw_label(fb: &mut Framebuffer, font: &Font, x: i32, y: i32, label: &str
     if let (true, Some(k)) = (show_key, key) {
         let before: String = text.chars().take(k).collect();
         if let Some(ch) = text.chars().nth(k) {
-            fb.hline(x + font.measure(&before), y + font.ascent + 1, font.glyph(ch).advance - font.overhang, color);
+            fb.hline(x + font.measure(&before), y + font.ascent + 1, font.glyph(ch).advance + font.overhang, color);
         }
     }
     w

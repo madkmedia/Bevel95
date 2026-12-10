@@ -91,8 +91,9 @@ pub fn option_button(fb: &mut Framebuffer, x: i32, y: i32, label: &str, m: Mark,
 }
 
 fn mark_label(fb: &mut Framebuffer, x: i32, y: i32, label: &str, focused: bool, s: &Scheme, font: &Font) {
-    let tx = x + 13 + 6;
-    let ty = y + (13 - font.height) / 2;
+    // Run's "Run Minimized" (capture 30b): the letters 18 right of the box, a row under its top.
+    let tx = x + 13 + 5;
+    let ty = y + (13 - font.height) / 2 + 1;
     draw_label(fb, font, tx, ty, label, s.window_text, true);
     if focused {
         let w = super::label_width(font, label);
@@ -133,6 +134,22 @@ pub fn vscroll(fb: &mut Framebuffer, r: Rect, thumb: Option<i32>, pressed: Optio
     draw_rows(fb, art(down), r.x, r.bottom() - SCROLL_W);
     if let Some(t) = thumb {
         thumb_box(fb, Rect::new(r.x, track.y + t, SCROLL_W, SCROLL_W), s);
+    }
+}
+
+/// A horizontal scroll bar in `r` (17 high): VGA.DRV's left and right arrows, the silver track and
+/// the thumb at `thumb` from the track's left (`None`: grayed arrows, no thumb).
+pub fn hscroll(fb: &mut Framebuffer, r: Rect, thumb: Option<i32>, s: &Scheme) {
+    let enabled = thumb.is_some();
+    let (left, right) = if enabled { ("win31/left", "win31/right") } else { ("win31/left-gray", "win31/right-gray") };
+    let track = Rect::new(r.x + SCROLL_W - 1, r.y, r.w - 2 * (SCROLL_W - 1), r.h);
+    fb.fill(track, s.scrollbar);
+    fb.hline(r.x, r.y, r.w, BLACK);
+    fb.hline(r.x, r.bottom() - 1, r.w, BLACK);
+    draw_rows(fb, art(left), r.x, r.y);
+    draw_rows(fb, art(right), r.right() - SCROLL_W, r.y);
+    if let Some(t) = thumb {
+        thumb_box(fb, Rect::new(track.x + t, r.y, SCROLL_W, SCROLL_W), s);
     }
 }
 

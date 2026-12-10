@@ -55,29 +55,41 @@ pub fn wrap(font: &Font, text: &str) -> Vec<String> {
     lines
 }
 
+/// A wrapped label's lines, each with its place from the text's left, and the text's width. 3.1
+/// (DrawText's word break) counted the space a line was broken at as part of that line: the widest
+/// line with its space sets the width, each line is centred in it with its space (Program Manager's
+/// "Clipboard Viewer": "Clipboard " 47 wide, "Viewer" 7 in; capture 02).
+pub fn label_lines(font: &Font, text: &str) -> (Vec<(String, i32)>, i32) {
+    let lines = wrap(font, text);
+    let n = lines.len();
+    let space = font.measure(" ");
+    let widths: Vec<i32> = lines.iter().enumerate().map(|(k, l)| font.measure(l) + if k + 1 < n { space } else { 0 }).collect();
+    let w = widths.iter().copied().max().unwrap_or(0);
+    (lines.into_iter().zip(widths).map(|(l, lw)| (l, (w - lw) / 2)).collect(), w)
+}
+
 /// The label's lines and their box (the selection's navy), for a picture at (x, y).
 pub fn label_box(font: &Font, text: &str, x: i32, y: i32) -> (Vec<String>, Rect) {
-    let lines = wrap(font, text);
-    let w = lines.iter().map(|l| font.measure(l)).max().unwrap_or(0);
+    let (lines, w) = label_lines(font, text);
     let centre = x + 16;
     let bx = centre - (w + 4) / 2;
-    (lines.clone(), Rect::new(bx, y + 32 + LABEL_GAP, w + 4, font.height * lines.len() as i32))
+    (lines.into_iter().map(|(l, _)| l).collect::<Vec<_>>(), Rect::new(bx, y + 32 + LABEL_GAP, w + 4, font.height * wrap(font, text).len() as i32))
 }
 
 /// Paints one minimized window: its picture at (x, y) and its label; `selected`: the active icon.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_icon(fb: &mut Framebuffer, x: i32, y: i32, picture: &Icon, label: &str, selected: bool, s: &Scheme, font: &Font) {
     fb.draw_icon(picture, x, y);
-    let (lines, b) = label_box(font, label, x, y);
+    let (_, b) = label_box(font, label, x, y);
     if selected {
         fb.fill(b, s.highlight);
     }
     let color = if selected { s.highlight_text } else { s.window_text };
-    // The letters 1 in from the box's left (3 from its right), a shorter line centred under the
-    // widest (a pixel off on some two-line labels: decisions.md).
-    for (k, line) in lines.iter().enumerate() {
-        let lw = font.measure(line);
-        font.draw(fb, b.x + 1 + (b.w - 4 - lw) / 2, b.y + k as i32 * font.height, line, color);
+    // The letters 1 in from the box's left (3 from its right), each line centred with the space it
+    // was broken at (`label_lines`).
+    let (lines, _) = label_lines(font, label);
+    for (k, (line, dx)) in lines.iter().enumerate() {
+        font.draw(fb, b.x + 1 + dx, b.y + k as i32 * font.height, line, color);
     }
 }
 

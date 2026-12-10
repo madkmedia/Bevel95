@@ -168,13 +168,15 @@ pub fn paint(fb: &mut Framebuffer, r: Rect, f: &Frame, s: &Scheme, font: &Font) 
     l
 }
 
-/// Where a menu bar's titles go: side by side from its left, each its letters plus 8 on both sides.
+/// Where a menu bar's titles go: side by side from its left, each its letters plus 8 on both sides,
+/// rounded to whole 8-pixel steps (the System font's average letter; Program Manager's titles are
+/// 40, 64, 72 and 48 wide for letters 24, 50, 52 and 30 wide: captures 03 to 06).
 pub fn menu_titles(font: &Font, bar: Rect, titles: &[&str]) -> Vec<Rect> {
     let mut x = bar.x;
     titles
         .iter()
         .map(|t| {
-            let w = super::label_width(font, t) + 16;
+            let w = (super::label_width(font, t) + 16 + 4) / 8 * 8;
             let r = Rect::new(x, bar.y, w, bar.h);
             x += w;
             r
@@ -190,7 +192,7 @@ pub fn paint_menu_titles(fb: &mut Framebuffer, s: &Scheme, font: &Font, titles: 
         if on {
             fb.fill(*r, s.highlight);
         }
-        draw_label(fb, font, r.x + 8, r.y + 1, t, if on { s.highlight_text } else { s.menu_text }, true);
+        draw_label(fb, font, r.x + 8, r.y, t, if on { s.highlight_text } else { s.menu_text }, true);
     }
 }
 

@@ -61,6 +61,7 @@ pub mod package;
 pub mod paint;
 pub mod paint_app;
 pub mod picture_store;
+pub mod progman;
 pub mod programs;
 pub mod properties;
 pub mod quick;

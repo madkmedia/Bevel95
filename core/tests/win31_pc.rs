@@ -113,6 +113,7 @@ fn compare(case: &str, capture: &str, ours: &Framebuffer, at: (i32, i32)) -> usi
     let mut diff = Framebuffer::new(ours.width, ours.height, 0);
     let mut crop = Framebuffer::new(ours.width, ours.height, 0);
     let mut n = 0;
+    let mut bounds: Option<(i32, i32, i32, i32)> = None;
     for y in 0..ours.height {
         for x in 0..ours.width {
             let t = theirs.get(at.0 + x, at.1 + y);
@@ -120,8 +121,15 @@ fn compare(case: &str, capture: &str, ours: &Framebuffer, at: (i32, i32)) -> usi
             crop.set(x, y, t);
             let same = (t & 0xFF_FFFF) == (o & 0xFF_FFFF);
             n += usize::from(!same);
+            if !same {
+                let b = bounds.get_or_insert((x, y, x, y));
+                *b = (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y));
+            }
             diff.set(x, y, if same { t } else { 0xFFFF_0000 });
         }
+    }
+    if let Some((x0, y0, x1, y1)) = bounds {
+        println!("  {case}: the differing pixels lie in {x0},{y0} .. {x1},{y1} (screen {},{} .. {},{})", x0 + at.0, y0 + at.1, x1 + at.0, y1 + at.1);
     }
     let d = out_dir();
     write_png(&d.join(format!("{case}-ours.png")), ours);
@@ -213,6 +221,178 @@ fn win31_matches_the_reference_pc() {
     std::fs::write(out_dir().join("report.txt"), report).unwrap();
 }
 
+/// The 3.1 Reference PC's groups as its Setup made them (captures 02, 14, 19).
+fn reference_groups() -> Vec<(String, Vec<bevel_core::progman::Item>)> {
+    use bevel_core::progman::Item;
+    let item = |name: &str, pic: &str| Item::new(name, name, bevel_core::win31::program_picture(&format!("program/{pic}")));
+    vec![
+        (
+            "Main".into(),
+            vec![
+                item("File Manager", "winfile"),
+                item("Control Panel", "control"),
+                item("Print Manager", "printman"),
+                item("Clipboard Viewer", "clipbrd"),
+                item("MS-DOS Prompt", "msdos"),
+                item("Windows Setup", "setup"),
+                item("PIF Editor", "pifedit"),
+                item("Read Me", "write"),
+            ],
+        ),
+        (
+            "Accessories".into(),
+            vec![
+                item("Write", "write"),
+                item("Paintbrush", "pbrush"),
+                item("Terminal", "terminal"),
+                item("Notepad", "notepad"),
+                item("Recorder", "recorder"),
+                item("Cardfile", "cardfile"),
+                item("Calendar", "calendar"),
+                item("Calculator", "calc"),
+                item("Clock", "clock"),
+                item("Object Packager", "packager"),
+                item("Character Map", "charmap"),
+                item("Media Player", "mplayer"),
+                item("Sound Recorder", "soundrec"),
+            ],
+        ),
+        ("Games".into(), vec![item("Solitaire", "sol"), item("Minesweeper", "winmine")]),
+        ("StartUp".into(), Vec::new()),
+    ]
+}
+
+/// Program Manager's window painted as the core paints it.
+fn progman_picture(w: &bevel_core::progman::window::ProgmanWindow) -> Framebuffer {
+    use bevel_core::kit::Form;
+    let regular = bevel_core::text::stored("MS Sans Serif", 11, false).unwrap();
+    let bold = bevel_core::text::stored("MS Sans Serif", 11, true).unwrap();
+    let fonts = bevel_core::text::Fonts { regular: &regular, bold: &bold };
+    let theme = bevel_core::theme::theme_in(bevel_core::theme::Era::Win95, bevel_core::theme::Depth::Sixteen);
+    let (ww, wh) = w.size();
+    let mut fb = Framebuffer::new(ww, wh, 0);
+    w.paint(&mut fb, theme, &fonts);
+    fb
+}
+
+/// Program Manager, its groups, menus and dialogs against the captures (ignored: private).
+#[test]
+#[ignore = "compares with the private captures of the 3.1 Reference PC"]
+fn win31_progman_matches_the_reference_pc() {
+    use bevel_core::fb::Rect;
+    use bevel_core::kit::Form;
+    use bevel_core::progman::{self, window::ProgmanWindow};
+    use bevel_core::win31;
+    let mut report = String::new();
+    let mut line = |case: &str, n: usize, total: i32| {
+        let l = format!("{case}: {n} of {total} pixels differ\n");
+        print!("{l}");
+        report.push_str(&l);
+    };
+    let first = || {
+        let mut w = ProgmanWindow::new(progman::first_desk(reference_groups()), (progman::FIRST_PLACE.w, progman::FIRST_PLACE.h));
+        w.loaded = true;
+        w
+    };
+    let at = (progman::FIRST_PLACE.x, progman::FIRST_PLACE.y);
+    for c in ['C', 'M', 'B', 'H'] {
+        let f = bevel_core::text::stored("MS Sans Serif", 11, true).unwrap();
+        println!("measure bold {c}: advance {} overhang {}", f.glyph(c).advance, f.overhang);
+    }
+
+    // Capture 02: the first start.
+    let w = first();
+    let fb = progman_picture(&w);
+    line("progman-first-start", compare("progman-first-start", "02-progman-first-start.png", &fb, at), fb.width * fb.height);
+
+    // Captures 03 to 06: each menu open over the first start, its first entry chosen.
+    // "-as-3.1": the entries Bevel95 grays (version 1 is read-only, no Help book) drawn as the PC had
+    // them, to prove the menu's geometry; the plain case is Bevel95's menu as it is.
+    let cases = [(0, "03-progman-menu-file.png", false), (0, "03-progman-menu-file.png", true), (1, "04-progman-menu-options.png", false), (2, "05-progman-menu-window.png", false), (3, "06-progman-menu-help.png", false), (3, "06-progman-menu-help.png", true)];
+    for (title, capture, as_31) in cases {
+        let mut w = first();
+        w.show_menu(Some(title));
+        let mut fb = progman_picture(&w);
+        let tr = w.title_rect(title).unwrap();
+        let mut entries: Vec<win31::menu::Entry> = progman::menus::entries(&w.desk, title).into_iter().map(|(e, _)| e).collect();
+        if as_31 {
+            for e in &mut entries {
+                if let win31::menu::Entry::Item { grayed, .. } = e {
+                    *grayed = false;
+                }
+            }
+        }
+        let (mw, mh) = win31::menu::size(win31::system(), &entries);
+        // Beyond the window (the Help menu reaches no further; the screen's silver under the shadow).
+        let mut menu = Framebuffer::new(mw + 1, mh + 1, win31::DEFAULT.desktop);
+        menu.blit_part(&fb, Rect::new(tr.x, tr.bottom(), mw + 1, mh + 1), 0, 0);
+        win31::menu::paint(&mut menu, 0, 0, &win31::DEFAULT, win31::system(), &entries, Some(0));
+        fb.blit(&menu, tr.x, tr.bottom());
+        let case = format!("progman-menu-{title}{}", if as_31 { "-as-3.1" } else { "" });
+        line(&case, compare(&case, capture, &fb, at), fb.width * fb.height);
+    }
+
+    // Capture 14: Games opened over Main (restored from its icon by a double-click).
+    // (Accessories was opened first, capture 13; StartUp's icon kept its place there: Bevel95 lines
+    // the icons up.)
+    let mut w = first();
+    let acc = w.desk.by_name("Accessories").unwrap();
+    w.desk.restore(acc);
+    let games = w.desk.by_name("Games").unwrap();
+    w.desk.restore(games);
+    let fb = progman_picture(&w);
+    line("progman-games-open", compare("progman-games-open", "14-group-games-open.png", &fb, at), fb.width * fb.height);
+
+    // Capture 16: the four groups tiled.
+    let mut w = first();
+    for name in ["Accessories", "Games", "StartUp"] {
+        let g = w.desk.by_name(name).unwrap();
+        w.desk.restore(g);
+    }
+    let s = w.desk.by_name("StartUp").unwrap();
+    w.desk.z = vec![s, w.desk.by_name("Games").unwrap(), w.desk.by_name("Accessories").unwrap(), w.desk.by_name("Main").unwrap()];
+    w.command(progman::menus::Command::Tile);
+    let fb = progman_picture(&w);
+    line("progman-tiled", compare("progman-tiled", "16-groups-tiled.png", &fb, at), fb.width * fb.height);
+
+    // Capture 17: cascaded.
+    w.command(progman::menus::Command::Cascade);
+    let fb = progman_picture(&w);
+    line("progman-cascaded", compare("progman-cascaded", "17-groups-cascaded.png", &fb, at), fb.width * fb.height);
+
+    // Capture 19: Program Manager maximized, Accessories maximized inside.
+    let mut w = first();
+    let acc = w.desk.by_name("Accessories").unwrap();
+    w.desk.maximize(acc);
+    w.set_size((648, 488), true);
+    let full = progman_picture(&w);
+    // The frame is off the screen: the screen's 640 x 480 of it.
+    let mut fb = Framebuffer::new(640, 480, 0);
+    fb.blit_part(&full, Rect::new(4, 4, 640, 480), 0, 0);
+    line("progman-maximized", compare("progman-maximized", "19-progman-maximized-accessories-maximized.png", &fb, (0, 0)), fb.width * fb.height);
+
+    // Capture 11: the Run dialog.
+    let r = win31::run::RunDialog::new();
+    let (rw, rh) = r.size();
+    let mut fb = Framebuffer::new(rw, rh, 0);
+    let regular = bevel_core::text::stored("MS Sans Serif", 11, false).unwrap();
+    let bold = bevel_core::text::stored("MS Sans Serif", 11, true).unwrap();
+    let fonts = bevel_core::text::Fonts { regular: &regular, bold: &bold };
+    let theme = bevel_core::theme::theme_in(bevel_core::theme::Era::Win95, bevel_core::theme::Depth::Sixteen);
+    r.paint(&mut fb, theme, &fonts);
+    line("run", compare("run", "11-dialog-run.png", &fb, win31::run::REFERENCE_PLACE), rw * rh);
+    // Capture 30b: "clock" typed, Run Minimized ticked and with the keyboard.
+    let mut r = win31::run::RunDialog::new();
+    r.set_text("clock");
+    r.minimized = true;
+    r.set_focus(win31::run::Part::RunMinimized);
+    let mut fb = Framebuffer::new(rw, rh, 0);
+    r.paint(&mut fb, theme, &fonts);
+    line("run-clock-minimized", compare("run-clock-minimized", "30b-dialog-run-with-run-minimized-ticked.png", &fb, win31::run::REFERENCE_PLACE), rw * rh);
+
+    std::fs::write(out_dir().join("report-progman.txt"), report).unwrap();
+}
+
 /// Preview pictures for the main session (`private/probes/win31-pc/preview/`, size 1, 640x480): the
 /// desktop with three minimized programs, the Task List over it, Program Manager's File menu, the
 /// Exit Windows box. Drawn by the real painters, nothing shown on the screen.
@@ -288,8 +468,23 @@ fn dump_region() {
         None => read_capture(&name),
     };
     let mut out = String::new();
+    // W31_RLE=1: each row as runs (letter, first x, length), for measuring.
+    let rle = std::env::var("W31_RLE").is_ok();
     for y in r[1]..r[1] + r[3] {
         out.push_str(&format!("{y:4} "));
+        if rle {
+            let mut x = r[0];
+            while x < r[0] + r[2] {
+                let l = letter(fb.get(x, y));
+                let start = x;
+                while x < r[0] + r[2] && letter(fb.get(x, y)) == l {
+                    x += 1;
+                }
+                out.push_str(&format!("{l}{start}+{} ", x - start));
+            }
+            out.push('\n');
+            continue;
+        }
         for x in r[0]..r[0] + r[2] {
             out.push(letter(fb.get(x, y)));
         }

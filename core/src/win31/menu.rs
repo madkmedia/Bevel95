@@ -131,7 +131,8 @@ pub fn paint(fb: &mut Framebuffer, x: i32, y: i32, s: &Scheme, font: &Font, entr
                 };
                 if *checked {
                     let check = art("win31/check");
-                    draw_rows_colored(fb, check, x + 2, er.y + 2, color);
+                    // 1 in from the border (capture 04: Save Settings on Exit's check).
+                    draw_rows_colored(fb, check, x + 1, er.y + 2, color);
                 }
                 draw_label(fb, font, x + LEFT, er.y, label, color, true);
                 if !shortcut.is_empty() {
