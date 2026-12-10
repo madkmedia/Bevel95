@@ -61,6 +61,27 @@ pub fn strip(monitor: Edges, height: i32) -> Edges {
     Edges { left: monitor.left, top: monitor.bottom - height, right: monitor.right, bottom: monitor.bottom }
 }
 
+/// How the bar's window stands under a style and its options (2026-12-10, Windows 3.1): shown and
+/// reserving its strip; shown and reserving nothing (Bevel95's own Auto hide); or not shown and
+/// reserving nothing (3.1 has no taskbar: the whole screen is the work area).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stand {
+    Reserves,
+    Slides,
+    Hidden,
+}
+
+/// The bar's stand under `style` with its own Auto hide `auto_hide` (`bar::reposition`).
+pub fn stand(style: crate::theme::BarStyle, auto_hide: bool) -> Stand {
+    if style.is_bar_less() {
+        Stand::Hidden
+    } else if auto_hide {
+        Stand::Slides
+    } else {
+        Stand::Reserves
+    }
+}
+
 /// What is known at one look (all in the screen's own pixels).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Facts {
@@ -426,6 +447,26 @@ mod tests {
 
     fn reserves(monitor: Edges, taskbar: Option<Edges>, dpi: u32) -> bool {
         windows_reserves(&Facts { monitor, windows_taskbar: taskbar, dpi, ..Facts::default() })
+    }
+
+    /// Windows 3.1 (2026-12-10): no bar is shown and no strip reserved, whatever Auto hide says; every
+    /// other style reserves unless it hides itself. And a bar that reserves nothing is never
+    /// "corrected" into reserving: a whole-screen work area with the bar hidden, and a stale strip
+    /// left by a classic bar before the switch, both leave the look alone (the strip itself is given
+    /// back by `reposition`'s ABM_REMOVE).
+    #[test]
+    fn windows_3_1_reserves_nothing() {
+        for auto_hide in [false, true] {
+            assert_eq!(stand(BarStyle::Win31, auto_hide), Stand::Hidden);
+        }
+        for style in [BarStyle::Classic, BarStyle::Xp, BarStyle::Seven, BarStyle::Vista] {
+            assert_eq!(stand(style, false), Stand::Reserves, "{style:?}");
+            assert_eq!(stand(style, true), Stand::Slides, "{style:?}");
+        }
+        for work_bottom in [1440, 1384] {
+            let f = Facts { reserving: false, ..facts(56, work_bottom) };
+            assert_eq!(decide(&f, 0, 0), Action::Nothing, "{work_bottom}");
+        }
     }
 
     #[test]

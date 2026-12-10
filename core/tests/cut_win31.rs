@@ -126,11 +126,13 @@ fn decode(d: &[u8], icon: bool) -> Option<Image> {
     Some(Image { w, h, px })
 }
 
-/// The 32 x 32 member of an icon group (16 colors, the first such).
+/// The 32 x 32 member of an icon group the 3.1 Reference PC's VGA screen showed: the LAST 16-color
+/// one (VGA.DRV's message-box icons hold a bright drawing, a one-bit one and a dark drawing, and
+/// the screen showed the dark: the stop sign maroon, the "i" navy, captures 12 and 67).
 fn group_icon(res: &BTreeMap<(u16, Id), Vec<u8>>, group: &Id) -> Option<Image> {
     let g = res.get(&(14, group.clone()))?;
     let n = u16_at(g, 4) as usize;
-    (0..n).find_map(|i| {
+    (0..n).rev().find_map(|i| {
         let e = 6 + i * 14;
         let id = u16_at(g, e + 12);
         let img = decode(res.get(&(3, Id::Num(id)))?, true)?;
@@ -313,6 +315,44 @@ const PROGRAM_ICONS: &[(&str, IconId, &str)] = &[
     ("SOL.EXE", IconId::S("SOL"), "program/sol"),
     ("WINHELP.EXE", IconId::N(4000), "program/winhelp"),
 ];
+
+/// The palettes and the pixel values VGA.DRV's message-box icons use (`private/scratch/w31-pal.txt`).
+#[test]
+#[ignore]
+fn list_vga_icon_palettes() {
+    let vga = file("VGA.DRV");
+    let mut out = String::new();
+    // Each group's directory entries: width, height, colors, reserved, planes, bits, size, id.
+    for (f, id) in [("VGA.DRV", Id::Num(32513)), ("VGA.DRV", Id::Num(32516)), ("WRITE.EXE", Id::Name("MW_ICON".into())), ("CALC.EXE", Id::Name("SC".into())), ("WINFILE.EXE", Id::Num(200))] {
+        let res = file(f);
+        let g = &res[&(14, id.clone())];
+        for i in 0..u16_at(g, 4) as usize {
+            let e = 6 + i * 14;
+            writeln!(out, "{f} {id:?}: {}x{} colors {} res {} planes {} bits {} id {}", g[e], g[e + 1], g[e + 2], g[e + 3], u16_at(g, e + 4), u16_at(g, e + 6), u16_at(g, e + 12)).unwrap();
+        }
+    }
+    for group in 32513u16..=32516 {
+        let g = &vga[&(14, Id::Num(group))];
+        for i in 0..u16_at(g, 4) as usize {
+            let id = u16_at(g, 6 + i * 14 + 12);
+            let d = &vga[&(3, Id::Num(id))];
+            let bpp = u16_at(d, 14);
+            let pal: Vec<String> = (0..(1usize << bpp).min(16)).map(|k| format!("{:02X}{:02X}{:02X}", d[40 + k * 4 + 2], d[40 + k * 4 + 1], d[40 + k * 4])).collect();
+            let mut hist = [0usize; 16];
+            let bits = 40 + (1 << bpp) * 4;
+            let stride = (32 * bpp as usize).div_ceil(32) * 4;
+            for y in 0..32 {
+                for x in 0..32 {
+                    let bit = x * bpp as usize;
+                    let v = (d[bits + y * stride + bit / 8] >> (8 - bpp as usize - bit % 8)) as usize & ((1 << bpp) - 1);
+                    hist[v] += 1;
+                }
+            }
+            writeln!(out, "group {group} icon {id} {}x{} {bpp}bpp pal {} hist {:?}", u32_at(d, 4), u32_at(d, 8), pal.join(" "), hist).unwrap();
+        }
+    }
+    std::fs::write(private_dir().join("scratch/w31-pal.txt"), out).unwrap();
+}
 
 fn rows_of(img: &Image) -> Vec<String> {
     (0..img.h).map(|y| (0..img.w).map(|x| letter(img.px[y * img.w + x])).collect()).collect()

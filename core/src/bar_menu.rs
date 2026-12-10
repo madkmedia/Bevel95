@@ -816,7 +816,10 @@ mod tests {
             assert_eq!(crate::theme::look_of_code(code), Some(look));
         }
         assert_eq!(crate::theme::look_code(Era::Win95, BarStyle::Vista), 5, "a later style counts over 2000");
-        assert_eq!(crate::theme::look_of_code(6), None);
+        // Windows 3.1 (2026-12-10) after Vista, over 95 whatever the era says.
+        assert_eq!(crate::theme::look_of_code(6), Some((Era::Win95, BarStyle::Win31)));
+        assert_eq!(crate::theme::look_code(Era::Win2000, BarStyle::Win31), 6);
+        assert_eq!(crate::theme::look_of_code(7), None);
     }
 
     /// The review of brief 114, finding 5: every route to the classic desktop and to Quick

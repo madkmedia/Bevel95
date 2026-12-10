@@ -155,6 +155,7 @@ const LOOK_WORDS: &[&str] = &["theme", "look", "style", "classic", "era"];
 const XP_WORDS: &[&str] = &["theme", "look", "style", "xp", "luna"];
 const SEVEN_WORDS: &[&str] = &["theme", "look", "style", "7", "seven"];
 const VISTA_WORDS: &[&str] = &["theme", "look", "style", "vista"];
+const WIN31_WORDS: &[&str] = &["theme", "look", "style", "3.1", "windows 3", "program manager"];
 const SIZE_WORDS: &[&str] = &["size", "scale", "zoom", "bigger", "smaller", "dpi"];
 const COLORS_WORDS: &[&str] = &["color", "colors", "colour", "colours", "vga"];
 const MONITOR_LINES_WORDS: &[&str] = &["monitor lines", "monitor", "lines", "crt", "scanlines", "scan lines"];
@@ -179,12 +180,16 @@ pub fn commands() -> Vec<Command> {
     // Every look the Theme menu offers, Windows XP and Windows 7 after the classic ones (the review
     // of brief 114, a taste point the owner met: "I don't see the new themes in quick search").
     // (Vista among them, also while the menus do not offer it yet: `theme::VISTA_OFFERED`)
-    for (era, style) in crate::theme::EVERY_LOOK {
+    // Windows 3.1 first once it is offered (`theme::WIN31_OFFERED`).
+    let looks: &[(crate::theme::Era, BarStyle)] =
+        if crate::theme::WIN31_OFFERED { &crate::theme::ALL_SEVEN_LOOKS } else { &crate::theme::EVERY_LOOK };
+    for &(era, style) in looks {
         let (words, key) = match style {
             BarStyle::Classic => (LOOK_WORDS, era.setting()),
             BarStyle::Xp => (XP_WORDS, style.setting()),
             BarStyle::Seven => (SEVEN_WORDS, style.setting()),
             BarStyle::Vista => (VISTA_WORDS, style.setting()),
+            BarStyle::Win31 => (WIN31_WORDS, style.setting()),
         };
         out.push(Command {
             name: format!("{} look", crate::theme::look_title(era, style)),
@@ -286,6 +291,7 @@ pub fn set_style(style: BarStyle) {
         BarStyle::Xp => 1,
         BarStyle::Seven => 2,
         BarStyle::Vista => 3,
+        BarStyle::Win31 => 4,
     };
     STYLE.store(n, std::sync::atomic::Ordering::Relaxed);
 }
@@ -296,6 +302,7 @@ pub fn style() -> BarStyle {
         1 => BarStyle::Xp,
         2 => BarStyle::Seven,
         3 => BarStyle::Vista,
+        4 => BarStyle::Win31,
         _ => BarStyle::Classic,
     }
 }

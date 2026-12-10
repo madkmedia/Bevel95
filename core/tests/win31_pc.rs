@@ -99,12 +99,143 @@ pub fn letter(p: u32) -> char {
     }
 }
 
+/// Where the comparison pictures go (ours, theirs, and the differing pixels in red over theirs).
+fn out_dir() -> PathBuf {
+    let d = private_dir().join("probes/win31-pc/compare");
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// Compares `ours` (drawn with its top left at `at` of the screen) with the capture inside `ours`'
+/// rectangle; writes the three pictures; returns the number of differing pixels.
+fn compare(case: &str, capture: &str, ours: &Framebuffer, at: (i32, i32)) -> usize {
+    let theirs = read_capture(capture);
+    let mut diff = Framebuffer::new(ours.width, ours.height, 0);
+    let mut crop = Framebuffer::new(ours.width, ours.height, 0);
+    let mut n = 0;
+    for y in 0..ours.height {
+        for x in 0..ours.width {
+            let t = theirs.get(at.0 + x, at.1 + y);
+            let o = ours.get(x, y);
+            crop.set(x, y, t);
+            let same = (t & 0xFF_FFFF) == (o & 0xFF_FFFF);
+            n += usize::from(!same);
+            diff.set(x, y, if same { t } else { 0xFFFF_0000 });
+        }
+    }
+    let d = out_dir();
+    write_png(&d.join(format!("{case}-ours.png")), ours);
+    write_png(&d.join(format!("{case}-theirs.png")), &crop);
+    write_png(&d.join(format!("{case}-diff.png")), &diff);
+    n
+}
+
+/// The cases (ignored: the captures are private). Each prints its count of differing pixels; the
+/// pictures are in `private/probes/win31-pc/compare/`.
+#[test]
+#[ignore = "compares with the private captures of the 3.1 Reference PC"]
+fn win31_matches_the_reference_pc() {
+    use bevel_core::kit::Form;
+    use bevel_core::win31;
+    let regular = bevel_core::text::stored("MS Sans Serif", 11, false).unwrap();
+    let bold = bevel_core::text::stored("MS Sans Serif", 11, true).unwrap();
+    let fonts = bevel_core::text::Fonts { regular: &regular, bold: &bold };
+    let theme = bevel_core::theme::theme_in(bevel_core::theme::Era::Win95, bevel_core::theme::Depth::Sixteen);
+    let mut report = String::new();
+    let mut line = |case: &str, n: usize, total: i32| {
+        let l = format!("{case}: {n} of {total} pixels differ\n");
+        print!("{l}");
+        report.push_str(&l);
+    };
+
+    for l in ["OK", "Cancel", "Switch To", "End Task", "Cascade", "Tile", "Arrange Icons"] {
+        println!("width {l}: {}", bold.measure(l));
+    }
+    // The Exit Windows box (capture 12), at 175,185.
+    let m = win31::msgbox::MessageBox::exit_windows("This will end your Windows session.");
+    let (w, h) = m.size();
+    let mut fb = Framebuffer::new(w, h, 0);
+    m.paint(&mut fb, theme, &fonts);
+    line("exit-windows", compare("exit-windows", "12-dialog-exit-windows.png", &fb, (175, 185)), w * h);
+
+    // The Task List (capture 33), centred.
+    let titles = [
+        "Clock - 6/15", "Write - (Untitled)", "Notepad - (Untitled)", "File Manager", "Control Panel", "Calculator",
+        "Cardfile - (Untitled)", "Calendar - (Untitled)", "Paintbrush - (Untitled)", "Minesweeper", "Solitaire",
+        "Character Map", "Clipboard Viewer", "Print Manager", "Program Manager",
+    ];
+    let t = win31::task_list::TaskList::new(titles.iter().map(|s| s.to_string()).collect());
+    let (w, h) = t.size();
+    let mut fb = Framebuffer::new(w, h, 0);
+    t.paint(&mut fb, theme, &fonts);
+    line("task-list", compare("task-list", "33-task-list-ctrl-esc-many-tasks.png", &fb, (175, 138)), w * h);
+
+    // Program Manager's File menu (capture 03): the menu with its shadow at 72,89, New... chosen.
+    use win31::menu::Entry;
+    let entries = vec![
+        Entry::item("&New...", ""),
+        Entry::item("&Open", "Enter"),
+        Entry::item("&Move...", "F7"),
+        Entry::item("&Copy...", "F8"),
+        Entry::item("&Delete", "Del"),
+        Entry::item("&Properties...", "Alt+Enter"),
+        Entry::Separator,
+        Entry::item("&Run...", ""),
+        Entry::Separator,
+        Entry::item("E&xit Windows...", ""),
+    ];
+    let (w, h) = win31::menu::size(win31::system(), &entries);
+    let theirs = read_capture("03-progman-menu-file.png");
+    let mut fb = Framebuffer::new(w + 1, h + 1, 0);
+    // What is under the shadow's corner pixels: the capture's own.
+    fb.blit_part(&theirs, bevel_core::fb::Rect::new(72, 89, w + 1, h + 1), 0, 0);
+    win31::menu::paint(&mut fb, 0, 0, &win31::DEFAULT, win31::system(), &entries, Some(0));
+    line("menu-file", compare("menu-file", "03-progman-menu-file.png", &fb, (72, 89)), (w + 1) * (h + 1));
+
+    // Minimized windows on the desktop (capture 35): the bottom row but the live Clock, Calculator
+    // the active icon; the cells 75..600 x 404..480.
+    let row = [
+        ("program/write", "Write - (Untitled)"),
+        ("program/notepad", "Notepad - (Untitled)"),
+        ("program/winfile", "File Manager"),
+        ("program/control", "Control Panel"),
+        ("program/calc", "Calculator"),
+        ("program/cardfile", "Cardfile - (Untitled)"),
+        ("program/calendar", "Calendar - (Untitled)"),
+    ];
+    let mut fb = Framebuffer::new(525, 76, win31::DEFAULT.desktop);
+    for (k, (pic, label)) in row.iter().enumerate() {
+        let (x, y) = win31::desktop::picture_at(k + 1, 640, 480);
+        let icon = win31::program_picture(pic).unwrap();
+        win31::desktop::paint_icon(&mut fb, x - 75, y - 404, &icon, label, *label == "Calculator", &win31::DEFAULT, win31::small());
+    }
+    line("desktop-icons", compare("desktop-icons", "35-minimized-icon-calculator-selected.png", &fb, (75, 404)), 525 * 76);
+    std::fs::write(out_dir().join("report.txt"), report).unwrap();
+}
+
 #[test]
 #[ignore = "a measuring aid over the private captures"]
 fn dump_region() {
     let name = std::env::var("W31_CAPTURE").unwrap();
     let r: Vec<i32> = std::env::var("W31_REGION").unwrap().split(',').map(|s| s.trim().parse().unwrap()).collect();
-    let fb = read_capture(&name);
+    // `compare/<case>-ours.png` and the like: a comparison's own pictures.
+    let fb = match name.strip_prefix("compare/") {
+        Some(file) => {
+            let path = out_dir().join(file);
+            let file = BufReader::new(File::open(&path).unwrap());
+            let mut decoder = png::Decoder::new(file);
+            decoder.set_transformations(png::Transformations::EXPAND);
+            let mut reader = decoder.read_info().unwrap();
+            let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+            let info = reader.next_frame(&mut buf).unwrap();
+            let pixels = buf[..info.line_size * info.height as usize]
+                .chunks(3)
+                .map(|c| 0xFF00_0000 | (u32::from(c[0]) << 16) | (u32::from(c[1]) << 8) | u32::from(c[2]))
+                .collect();
+            Framebuffer { width: info.width as i32, height: info.height as i32, pixels }
+        }
+        None => read_capture(&name),
+    };
     let mut out = String::new();
     for y in r[1]..r[1] + r[3] {
         out.push_str(&format!("{y:4} "));

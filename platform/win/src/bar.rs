@@ -621,7 +621,7 @@ impl App {
     pub fn tray_rule(&self) -> Option<bevel_core::tray_choice::Rule> {
         use bevel_core::tray_choice::Rule;
         match self.bar_style {
-            theme::BarStyle::Classic => Some(Rule::Classic),
+            theme::BarStyle::Classic | theme::BarStyle::Win31 => Some(Rule::Classic),
             theme::BarStyle::Seven => Some(Rule::Seven),
             // Vista hid inactive icons behind its arrow as XP did (2026-12-09).
             theme::BarStyle::Xp | theme::BarStyle::Vista => Some(Rule::Xp { hide_inactive: self.options.hide_inactive }),
@@ -766,7 +766,7 @@ impl App {
             theme::BarStyle::Xp => style_pictures::xp_window(kind, n),
             // Vista (2026-12-09): 7's pictures, borrowed (Vista's own not cut yet).
             theme::BarStyle::Seven | theme::BarStyle::Vista => style_pictures::seven_window(kind, n),
-            theme::BarStyle::Classic => window_icons::icon(self.era, kind),
+            theme::BarStyle::Classic | theme::BarStyle::Win31 => window_icons::icon(self.era, kind),
         }
     }
 
@@ -3837,7 +3837,7 @@ fn paint_bar(bar: HWND) {
                     sp::seven_power(&app.power, seven_px),
                     sp::seven_speaker(app.volume_level, app.volume_muted, seven_px),
                 ),
-                theme::BarStyle::Classic => (
+                theme::BarStyle::Classic | theme::BarStyle::Win31 => (
                     bevel_core::status::network_icon(app.era, &app.network),
                     bevel_core::status::power_icon(app.era, &app.power),
                     bevel_core::icons::speaker(app.volume_muted),

@@ -1290,6 +1290,8 @@ fn look_part(values: &Values) -> Part {
         crate::theme::BarStyle::Seven => Part::LookSeven,
         crate::theme::BarStyle::Vista => Part::LookVista,
         crate::theme::BarStyle::Classic => Part::Look(values.era),
+        // Not offered in the Look group yet (`theme::WIN31_OFFERED`): its windows are the 95 look's.
+        crate::theme::BarStyle::Win31 => Part::Look(crate::theme::Era::Win95),
     }
 }
 
