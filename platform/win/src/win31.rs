@@ -5,16 +5,139 @@
 //! minimized in (3.1 put a newly minimized window in the first free place; Bevel95 keeps the icons
 //! lined up from the bottom-left, so a restored window's place is taken by the next).
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bevel_core::fb::Icon;
+use bevel_core::window_icons::ClassicWindow;
 
 use crate::desktop::Win31Icon;
 
 /// The minimized windows in the order they were minimized.
 static ORDER: Mutex<Vec<u64>> = Mutex::new(Vec::new());
-/// What the desktop was last handed (window, title, whether it had its own picture).
-static SHOWN: Mutex<Vec<(u64, String, bool)>> = Mutex::new(Vec::new());
+/// What the desktop was last handed (window, title, whether it had its own picture, the picture's
+/// fingerprint).
+static SHOWN: Mutex<Vec<(u64, String, bool, u64)>> = Mutex::new(Vec::new());
+
+/// One window of the bar's list as the 3.1 desktop needs it (`bar::win31_icons`).
+pub struct Read31 {
+    pub id: u64,
+    pub title: String,
+    /// The program file's whole path.
+    pub path: String,
+    pub class: String,
+    /// The classic looks' kind (`window_icons::classify`: Notepad, File Explorer's places).
+    pub kind: Option<ClassicWindow>,
+    /// The window's own large picture.
+    pub big: Option<Icon>,
+    pub minimized: bool,
+}
+
+/// Each window's Store-app identity, read once (`window_list::app_id`).
+static APP_IDS: Mutex<Option<HashMap<u64, Option<String>>>> = Mutex::new(None);
+
+/// The reduced pictures of programs 3.1 did not have, by the file (or Store app) they were read
+/// from: the file's largest picture, box-filtered to 32 x 32 and brought into the 16 colors
+/// (`win31::reduce`). `None`: the file has no picture of its own. Read off the bar's thread
+/// (`read_pictures`), once per file while the 3.1 style lasts.
+static FILE_PICTURES: Mutex<Option<HashMap<String, Option<Icon>>>> = Mutex::new(None);
+/// The files waiting to be read, and whether the reading thread runs.
+static WANTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static READING: AtomicBool = AtomicBool::new(false);
+/// The windows' own pictures reduced, by window and the source's fingerprint (a window whose file
+/// has none, or while its file is read).
+static WINDOW_PICTURES: Mutex<Option<HashMap<u64, (u64, Icon)>>> = Mutex::new(None);
+
+/// A live test's seam (2026-12-10, as `BEVEL95_TEST_NOTIFY_ONLY`): `BEVEL95_TEST_ICONS_ONLY=1` in a
+/// portable copy (only there) makes the 3.1 desktop show only the minimized windows of the copy's
+/// own programs (their files inside its folder), so a live try never shows or photographs another
+/// program's window title. The copy's folder, when on.
+pub fn test_own_only() -> Option<String> {
+    static ON: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    ON.get_or_init(|| {
+        let dir = std::env::var("BEVEL95_TEST_ICONS_ONLY")
+            .is_ok_and(|v| v == "1")
+            .then(crate::portable_links::portable_folder)
+            .flatten()
+            .map(|p| p.display().to_string());
+        if dir.is_some() {
+            crate::log::log("Windows 3.1: a live test's seam: only the copy's own programs' windows as icons (BEVEL95_TEST_ICONS_ONLY, a portable copy)");
+        }
+        dir
+    })
+    .clone()
+}
+
+/// Whether the file `path` lies inside folder `dir` (letters' case ignored).
+pub fn is_inside(path: &str, dir: &str) -> bool {
+    let dir = dir.trim_end_matches(['\\', '/']);
+    path.len() > dir.len() && path.is_char_boundary(dir.len()) && path[..dir.len()].eq_ignore_ascii_case(dir) && matches!(path.as_bytes()[dir.len()], b'\\' | b'/')
+}
+
+/// A picture's fingerprint (FNV-1a over its size and pixels).
+fn fingerprint(icon: &Icon) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for v in [icon.width as u32, icon.height as u32].into_iter().chain(icon.pixels.iter().copied()) {
+        h = (h ^ u64::from(v)).wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    h
+}
+
+/// The file whose picture stands for a window of `path` with Store identity `app`: the Store app
+/// (the shell's "shell:AppsFolder\<id>") when there is one, else the program file; none for a frame
+/// window without an identity (its file's picture is the frame host's, not the app's).
+fn picture_file(path: &str, app: Option<&str>) -> Option<String> {
+    if let Some(id) = app.filter(|a| bevel_core::programs::is_store_app(a)) {
+        return Some(format!("{}{id}", bevel_core::programs::APP_PREFIX));
+    }
+    let file = path.rsplit(['\\', '/']).next().unwrap_or("");
+    (!path.is_empty() && !file.eq_ignore_ascii_case("ApplicationFrameHost.exe")).then(|| path.to_string())
+}
+
+/// The reduced picture of `file`, as far as it is read: `Some(None)` read and without one, `None`
+/// not read yet (it is then wanted).
+fn file_picture(file: &str) -> Option<Option<Icon>> {
+    let known = FILE_PICTURES.lock().ok().and_then(|k| k.as_ref().and_then(|k| k.get(file).cloned()));
+    if known.is_none()
+        && let Ok(mut w) = WANTED.lock()
+        && !w.iter().any(|f| f == file)
+    {
+        w.push(file.to_string());
+    }
+    known
+}
+
+/// Reads the wanted files' pictures on a thread of its own (a file on a network place that does not
+/// answer would otherwise hold the bar), then hands the icons to the desktop again.
+fn read_pictures() {
+    if WANTED.lock().map(|w| w.is_empty()).unwrap_or(true) || READING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let spawned = bevel_winkit::worker::spawn("windows 3.1 pictures", || {
+        bevel_winkit::com::init();
+        loop {
+            let next = WANTED.lock().ok().and_then(|mut w| (!w.is_empty()).then(|| w.remove(0)));
+            let Some(file) = next else { break };
+            // The largest picture (256, else 48) averaged down to 32 (`read_icon_at`), else the
+            // shell's own 32 x 32 for a program with nothing larger.
+            let source = crate::window_list::read_icon_at(&file, 32).or_else(|| crate::window_list::read_big_icon(&file));
+            let reduced = source.map(|s| bevel_core::win31::reduce::reduce(&s, 32));
+            if let Ok(mut k) = FILE_PICTURES.lock() {
+                k.get_or_insert_with(HashMap::new).insert(file, reduced);
+            }
+        }
+        READING.store(false, Ordering::SeqCst);
+        // The next look (a third of a second) hands the new pictures over.
+        if let Ok(mut s) = SHOWN.lock() {
+            s.clear();
+        }
+    });
+    if let Err(e) = spawned {
+        READING.store(false, Ordering::SeqCst);
+        crate::log::log(&format!("Windows 3.1: could not read the minimized windows' pictures: {e}"));
+    }
+}
 
 /// The order of the icons now: `before`'s still minimized windows in their order, then the newly
 /// minimized ones (in the window list's order).
@@ -32,7 +155,7 @@ pub fn own_picture(program_path: &str) -> Option<Icon> {
     let name = match file.as_str() {
         "progman.exe" => "program/progman",
         "folders.exe" => "program/winfile",
-        "notepad.exe" if program_path.to_ascii_lowercase().contains("bevel95") => "program/notepad",
+        "notepad.exe" => "program/notepad",
         "paint.exe" => "program/pbrush",
         "calculator.exe" => "program/calc",
         "minefield.exe" => "program/winmine",
@@ -42,37 +165,90 @@ pub fn own_picture(program_path: &str) -> Option<Icon> {
     bevel_core::win31::program_picture(name)
 }
 
-/// A window's picture on the 3.1 desktop: Bevel95's own program's 3.1 picture, else its own large
-/// picture reduced to 3.1's 16 colors at 32 x 32, else 3.1's picture of a program without one.
-pub fn picture(program_path: &str, big: Option<&Icon>) -> (Icon, bool) {
-    if let Some(p) = own_picture(program_path) {
+/// 3.1's picture of a program without one of its own.
+fn plain_window() -> Icon {
+    bevel_core::win31::program_picture("program/window").unwrap_or(Icon { width: 32, height: 32, pixels: vec![0; 1024] })
+}
+
+/// A window's picture on the 3.1 desktop, in this order (decisions.md, "Windows 3.1 look", the
+/// pictures' rule): (a) Bevel95's own program's 3.1 picture; (b) a program of today's Windows that
+/// 3.1 had: 3.1's own picture (`win31::pictures::for_window`: by program file, class, Store identity
+/// or File Explorer's kind of place, never the title); (c) any other program: its file's largest
+/// picture reduced well (`win31::reduce`, read off this thread: `read_pictures`), while that is read
+/// or when the file has none the window's own large picture reduced the same way; else 3.1's plain
+/// window picture. The flag: the picture is the window's own or its program's, not the plain one.
+fn picture(w: &Read31, app: Option<&str>) -> (Icon, bool) {
+    if let Some(p) = own_picture(&w.path) {
         return (p, true);
     }
-    match big {
-        Some(icon) => (bevel_core::win31::desktop::sixteen(&icon.downscaled(32)), true),
-        None => (bevel_core::win31::program_picture("program/window").unwrap_or(Icon { width: 32, height: 32, pixels: vec![0; 1024] }), false),
+    let known = bevel_core::win31::pictures::Known { program: &w.path, class: &w.class, app, kind: w.kind };
+    if let Some(p) = bevel_core::win31::pictures::for_window(known).and_then(bevel_core::win31::program_picture) {
+        return (p, true);
+    }
+    if let Some(file) = picture_file(&w.path, app)
+        && let Some(Some(p)) = file_picture(&file)
+    {
+        return (p, true);
+    }
+    match &w.big {
+        Some(big) => {
+            let print = fingerprint(big);
+            let mut store = WINDOW_PICTURES.lock().ok();
+            let cached = store.as_mut().and_then(|s| s.get_or_insert_with(HashMap::new).get(&w.id).filter(|(f, _)| *f == print).map(|(_, p)| p.clone()));
+            let p = cached.unwrap_or_else(|| {
+                let p = bevel_core::win31::reduce::reduce(big, 32);
+                if let Some(s) = store.as_mut() {
+                    s.get_or_insert_with(HashMap::new).insert(w.id, (print, p.clone()));
+                }
+                p
+            });
+            (p, true)
+        }
+        None => (plain_window(), false),
     }
 }
 
 /// The bar's windows read afresh (`bar::refresh`): under the 3.1 style the minimized ones go to
-/// the desktop as icons when anything about them changed. `windows`: (window, title, program
-/// path, its large picture, minimized).
-pub fn windows_read(windows: &[(u64, String, String, Option<Icon>, bool)]) {
-    let minimized: Vec<u64> = windows.iter().filter(|w| w.4).map(|w| w.0).collect();
+/// the desktop as icons when anything about them changed.
+pub fn windows_read(windows: &[Read31]) {
+    let minimized: Vec<u64> = windows.iter().filter(|w| w.minimized).map(|w| w.id).collect();
     let now = {
         let Ok(mut order) = ORDER.lock() else { return };
         *order = self::order(&order, &minimized);
         order.clone()
     };
+    // Each minimized window's Store identity, read once (a read of its own properties, or of its
+    // process's package); forgotten with the window.
+    let ids: HashMap<u64, Option<String>> = {
+        let mut store = APP_IDS.lock().ok();
+        let map = store.as_mut().map(|s| s.get_or_insert_with(HashMap::new));
+        match map {
+            Some(map) => {
+                let alive: HashSet<u64> = windows.iter().map(|w| w.id).collect();
+                map.retain(|id, _| alive.contains(id));
+                for id in &now {
+                    map.entry(*id).or_insert_with(|| crate::window_list::app_id(*id as windows_sys::Win32::Foundation::HWND));
+                }
+                map.clone()
+            }
+            None => HashMap::new(),
+        }
+    };
+    if let Ok(mut s) = WINDOW_PICTURES.lock()
+        && let Some(s) = s.as_mut()
+    {
+        s.retain(|id, _| now.contains(id));
+    }
     let icons: Vec<Win31Icon> = now
         .iter()
-        .filter_map(|id| windows.iter().find(|w| w.0 == *id))
-        .map(|(id, title, path, big, _)| {
-            let (picture, own) = picture(path, big.as_ref());
-            Win31Icon { window: *id, title: title.clone(), picture, own }
+        .filter_map(|id| windows.iter().find(|w| w.id == *id))
+        .map(|w| {
+            let (picture, own) = picture(w, ids.get(&w.id).and_then(|a| a.as_deref()));
+            Win31Icon { window: w.id, title: w.title.clone(), picture, own }
         })
         .collect();
-    let shown: Vec<(u64, String, bool)> = icons.iter().map(|i| (i.window, i.title.clone(), i.own)).collect();
+    read_pictures();
+    let shown: Vec<(u64, String, bool, u64)> = icons.iter().map(|i| (i.window, i.title.clone(), i.own, fingerprint(&i.picture))).collect();
     let changed = SHOWN.lock().map(|mut s| std::mem::replace(&mut *s, shown.clone()) != shown).unwrap_or(true);
     if changed {
         crate::desktop::set_win31_icons(icons);
@@ -291,6 +467,16 @@ pub fn forget() {
     if let Ok(mut s) = SHOWN.lock() {
         s.clear();
     }
+    // The pictures read for the style go with it (read again the next time).
+    if let Ok(mut s) = APP_IDS.lock() {
+        *s = None;
+    }
+    if let Ok(mut s) = FILE_PICTURES.lock() {
+        *s = None;
+    }
+    if let Ok(mut s) = WINDOW_PICTURES.lock() {
+        *s = None;
+    }
 }
 
 #[cfg(test)]
@@ -337,7 +523,53 @@ mod tests {
     fn bevel95s_own_programs_show_3_1s_pictures() {
         assert!(own_picture("C:\\x\\Bevel95\\programs\\progman.exe").is_some());
         assert!(own_picture("C:\\x\\Bevel95\\programs\\folders.exe").is_some());
-        assert!(own_picture("C:\\Windows\\notepad.exe").is_none(), "Windows' own Notepad keeps its own");
         assert!(own_picture("C:\\Program Files\\Other\\other.exe").is_none());
+    }
+
+    fn read(path: &str, class: &str, kind: Option<ClassicWindow>, big: Option<Icon>) -> Read31 {
+        Read31 { id: 7, title: String::new(), path: path.into(), class: class.into(), kind, big, minimized: true }
+    }
+
+    #[test]
+    fn programs_3_1_had_show_3_1s_own_picture() {
+        let notepad = bevel_core::win31::program_picture("program/notepad").unwrap();
+        // Windows' own Notepad (2026-12-10: the person's "Was there no notepad icon that already came with 3.1?").
+        assert_eq!(picture(&read("C:\\Windows\\System32\\notepad.exe", "Notepad", Some(ClassicWindow::Notepad), None), None), (notepad.clone(), true));
+        // Today's Calculator, a Store app in a frame window: by its identity.
+        let calc = bevel_core::win31::program_picture("program/calc").unwrap();
+        let frame = read("C:\\Windows\\System32\\ApplicationFrameHost.exe", "ApplicationFrameWindow", None, None);
+        assert_eq!(picture(&frame, Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App")), (calc, true));
+        // A folder window: File Manager.
+        let winfile = bevel_core::win31::program_picture("program/winfile").unwrap();
+        assert_eq!(picture(&read("C:\\Windows\\explorer.exe", "CabinetWClass", Some(ClassicWindow::Folder), None), None), (winfile, true));
+        // A frame window without an identity has no file to read; without a picture: 3.1's plain one.
+        assert_eq!(picture_file("C:\\Windows\\System32\\ApplicationFrameHost.exe", None), None);
+        assert!(!picture(&frame, None).1);
+    }
+
+    #[test]
+    fn another_programs_own_picture_is_reduced_into_the_16_colors() {
+        let soft = Icon { width: 48, height: 48, pixels: (0..48 * 48).map(|k| 0xFF00_0000 | ((k as u32 * 977) & 0xFF_FFFF)).collect() };
+        let (p, own) = picture(&read("", "SomeClass", None, Some(soft)), None);
+        assert!(own);
+        assert_eq!((p.width, p.height), (32, 32));
+        assert!(p.pixels.iter().all(|&px| px == 0 || bevel_core::colors16::index(px).is_some()));
+    }
+
+    #[test]
+    fn the_seam_knows_the_copys_own_programs() {
+        assert!(is_inside("C:\\scratch\\copy\\programs\\notepad.exe", "C:\\scratch\\copy"));
+        assert!(is_inside("c:\\SCRATCH\\copy\\bevel95.exe", "C:\\scratch\\copy\\"));
+        assert!(!is_inside("C:\\scratch\\copy2\\notepad.exe", "C:\\scratch\\copy"));
+        assert!(!is_inside("C:\\Windows\\notepad.exe", "C:\\scratch\\copy"));
+        assert!(!is_inside("", "C:\\scratch\\copy"));
+    }
+
+    #[test]
+    fn a_store_apps_picture_is_read_from_its_identity() {
+        let id = "Microsoft.WindowsStore_8wekyb3d8bbwe!App";
+        assert_eq!(picture_file("C:\\Windows\\System32\\ApplicationFrameHost.exe", Some(id)), Some(format!("shell:AppsFolder\\{id}")));
+        assert_eq!(picture_file("C:\\Program Files\\Other\\other.exe", None), Some("C:\\Program Files\\Other\\other.exe".to_string()));
+        assert_eq!(picture_file("", None), None);
     }
 }

@@ -101,7 +101,7 @@ fn main() {
         // Program Manager: 3.1's PROGMAN.EXE picture (32x32, 16 colors) and the 16 made from it.
         "progman" => {
             let big = bevel_core::win31::program_picture("program/progman").expect("3.1's Program Manager picture");
-            (bevel_core::win31::desktop::sixteen(&big.downscaled(16)), big)
+            (bevel_core::win31::desktop::nearest_sixteen(&big.downscaled(16)), big)
         }
         _ => panic!("no executable icon for {program}"),
     };

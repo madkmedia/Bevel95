@@ -3583,12 +3583,12 @@ pub fn apply_properties(values: bevel_core::properties::Values) {
 fn win31_icons() {
     let Some(windows) = with_app(|app| {
         (app.ours && app.bar_style.is_bar_less()).then(|| {
-            let ids: Vec<(u64, String)> = app.windows.iter().map(|w| (w.id, w.title.clone())).collect();
+            let ids: Vec<(u64, String, Option<window_icons::ClassicWindow>)> = app.windows.iter().map(|w| (w.id, w.title.clone(), w.classic)).collect();
             ids.into_iter()
-                .map(|(id, title)| {
+                .map(|(id, title, kind)| {
                     let path = app.programs.of(id as HWND).path.clone();
                     let big = app.big_window_icons.get(&id).cloned().flatten();
-                    (id, title, path, big)
+                    (id, title, kind, path, big)
                 })
                 .collect::<Vec<_>>()
         })
@@ -3596,9 +3596,21 @@ fn win31_icons() {
     .flatten() else {
         return;
     };
-    // Asking whether each is minimized is a plain query, outside the app state.
-    let read: Vec<(u64, String, String, Option<Icon>, bool)> =
-        windows.into_iter().map(|(id, title, path, big)| (id, title, path, big, window_list::is_minimized(id as HWND))).collect();
+    // Asking whether each is minimized and its class are plain queries, outside the app state.
+    let own_only = crate::win31::test_own_only();
+    let read: Vec<crate::win31::Read31> = windows
+        .into_iter()
+        .filter(|(_, _, _, path, _)| own_only.as_ref().is_none_or(|dir| crate::win31::is_inside(path, dir)))
+        .map(|(id, title, kind, path, big)| crate::win31::Read31 {
+            id,
+            title,
+            path,
+            class: window_list::class_name(id as HWND),
+            kind,
+            big,
+            minimized: window_list::is_minimized(id as HWND),
+        })
+        .collect();
     crate::win31::windows_read(&read);
 }
 

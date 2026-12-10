@@ -329,6 +329,56 @@ pub fn biggest_at(index: i32) -> Option<Icon> {
         .or_else(|| list_picture(SHIL_LARGE, index, 32, 32))
 }
 
+/// The largest real picture the shell has of `path` (`biggest_at`), for a picture made smaller by a
+/// box filter afterwards (the 3.1 look's reduction, `bevel_core::win31::reduce`). The thread needs
+/// COM (`com::init`). `None` when the shell has none.
+pub fn largest_file_icon(path: &str) -> Option<Icon> {
+    biggest_at(icon_index(path)?)
+}
+
+/// A window's identity as Windows' taskbar groups it (its property store's
+/// `System.AppUserModel.ID`): a Store app's "<package family>!<app>" also for the frame window that
+/// hosts it (Calculator's, Settings'), where the window's program file says nothing. `None` when
+/// the window has none. A read of the window's own properties: no other program is asked.
+pub fn window_app_id(window: isize) -> Option<String> {
+    use windows_sys::Win32::Foundation::PROPERTYKEY;
+    use windows_sys::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantClear};
+    use windows_sys::Win32::UI::Shell::PropertiesSystem::SHGetPropertyStoreForWindow;
+    /// IPropertyStore's interface id (propsys.h).
+    const IID_IPROPERTY_STORE: GUID = GUID::from_u128(0x886d8eeb_8cf2_4446_8d02_cdba1dbdcf99);
+    /// PKEY_AppUserModel_ID (propkey.h).
+    const KEY: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3), pid: 5 };
+    /// VT_LPWSTR.
+    const VT_LPWSTR: u16 = 31;
+    type GetValue = unsafe extern "system" fn(*mut c_void, *const PROPERTYKEY, *mut PROPVARIANT) -> i32;
+    const GET_VALUE: usize = 5;
+    let mut store: *mut c_void = null_mut();
+    // SAFETY: a window handle (a stale one just fails), the interface id it is asked for and a
+    // valid out-pointer.
+    let hr = unsafe { SHGetPropertyStoreForWindow(window as windows_sys::Win32::Foundation::HWND, &IID_IPROPERTY_STORE, &mut store) };
+    if hr < 0 || store.is_null() {
+        return None;
+    }
+    let mut value = PROPVARIANT::default();
+    // SAFETY: `store` is a live IPropertyStore whose table has GetValue at its sixth place
+    // (propsys.h); a VT_LPWSTR value is a terminated string the value owns; it is read before the
+    // value is cleared and the store released, each exactly once.
+    unsafe {
+        let hr = crate::com::method::<GetValue>(store, GET_VALUE)(store, &KEY, &mut value);
+        let v = &value.Anonymous.Anonymous;
+        let text = if hr >= 0 && v.vt == VT_LPWSTR && !v.Anonymous.pwszVal.is_null() {
+            let p = v.Anonymous.pwszVal;
+            let len = (0..).take_while(|&i| *p.add(i) != 0).count();
+            Some(String::from_utf16_lossy(std::slice::from_raw_parts(p, len)))
+        } else {
+            None
+        };
+        PropVariantClear(&mut value);
+        crate::com::release(store);
+        text.filter(|t| !t.is_empty())
+    }
+}
+
 /// Picture `index` of the system's list `which` (`native` square); `None` when only its top-left
 /// `smaller` square holds anything (a smaller picture in the corner of a larger list).
 fn list_picture(which: u32, index: i32, native: i32, smaller: i32) -> Option<Icon> {

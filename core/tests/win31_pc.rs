@@ -620,6 +620,172 @@ fn write_notification_area_preview() {
     write_png(&dir.join("notification-area-group.png"), &fb);
 }
 
+/// Made-up 256 x 256 test pictures of five well-known kinds (nothing of anyone's): a white glyph on
+/// see-through, a dark glyph, a round logo of several colours, a photo-like picture, a flat square in
+/// today's accent blue. Soft (anti-aliased) edges, as today's icons have.
+fn made_up_pictures() -> Vec<(&'static str, bevel_core::fb::Icon)> {
+    use bevel_core::fb::Icon;
+    let n = 256;
+    let make = |f: &dyn Fn(f32, f32) -> (u32, f32)| {
+        let mut pixels = Vec::with_capacity((n * n) as usize);
+        for y in 0..n {
+            for x in 0..n {
+                // 4 x 4 samples a pixel: the soft edge.
+                let (mut a, mut c) = (0.0f32, [0.0f32; 3]);
+                for sy in 0..4 {
+                    for sx in 0..4 {
+                        let (u, v) = ((x as f32 + (sx as f32 + 0.5) / 4.0) / n as f32, (y as f32 + (sy as f32 + 0.5) / 4.0) / n as f32);
+                        let (rgb, alpha) = f(u, v);
+                        a += alpha / 16.0;
+                        for (k, s) in [16, 8, 0].iter().enumerate() {
+                            c[k] += ((rgb >> s) & 0xFF) as f32 * alpha / 16.0;
+                        }
+                    }
+                }
+                let ch = |k: usize| if a > 0.0 { (c[k] / a).round().clamp(0.0, 255.0) as u32 } else { 0 };
+                pixels.push((((a * 255.0).round() as u32) << 24) | (ch(0) << 16) | (ch(1) << 8) | ch(2));
+            }
+        }
+        Icon { width: n, height: n, pixels }
+    };
+    let disc = |u: f32, v: f32, r: f32| ((u - 0.5) * (u - 0.5) + (v - 0.5) * (v - 0.5)).sqrt() < r;
+    // A glyph: a ring and a bar (a "power" sign), white or dark.
+    let glyph = |u: f32, v: f32| {
+        let d = ((u - 0.5) * (u - 0.5) + (v - 0.55) * (v - 0.55)).sqrt();
+        let ring = (0.26..0.36).contains(&d) && !(v < 0.45 && (u - 0.5).abs() < 0.12);
+        let bar = (u - 0.5).abs() < 0.05 && (0.12..0.55).contains(&v);
+        ring || bar
+    };
+    vec![
+        ("white glyph", make(&|u, v| (0xFFFFFF, if glyph(u, v) { 1.0 } else { 0.0 }))),
+        ("dark glyph", make(&|u, v| (0x202428, if glyph(u, v) { 1.0 } else { 0.0 }))),
+        (
+            "round logo",
+            make(&|u, v| {
+                if !disc(u, v, 0.46) {
+                    return (0, 0.0);
+                }
+                if disc(u, v, 0.17) {
+                    return (0x4285F4, 1.0);
+                }
+                if disc(u, v, 0.21) {
+                    return (0xFFFFFF, 1.0);
+                }
+                let angle = (v - 0.5).atan2(u - 0.5);
+                (if angle < -1.0 { 0xDB4437 } else if angle < 1.1 { 0xF4B400 } else { 0x0F9D58 }, 1.0)
+            }),
+        ),
+        (
+            "photo",
+            make(&|u, v| {
+                let sky = v < 0.55;
+                let r = if sky { 90.0 + 120.0 * v } else { 60.0 + 80.0 * u };
+                let g = if sky { 150.0 + 90.0 * v } else { 120.0 + 60.0 * (1.0 - v) };
+                let b = if sky { 230.0 - 40.0 * v } else { 50.0 + 30.0 * u };
+                let sun = disc(u + 0.2, v + 0.2, 0.1);
+                let rgb = if sun { 0xFFF2A0 } else { ((r as u32) << 16) | ((g as u32) << 8) | b as u32 };
+                (rgb, if (0.06..0.94).contains(&u) && (0.06..0.94).contains(&v) { 1.0 } else { 0.0 })
+            }),
+        ),
+        ("flat square", make(&|u, v| (0x0078D4, if (0.1..0.9).contains(&u) && (0.1..0.9).contains(&v) { 1.0 } else { 0.0 }))),
+    ]
+}
+
+/// Before and after of the 3.1 look's reduction of today's pictures (2026-12-10), for five made-up
+/// kinds (`made_up_pictures`), into `private/probes/win31-pc/icons/reduction-before-after.png`: each
+/// column one kind; the rows: the picture at 32 x 32 in true colour over the silver desktop, the
+/// old reduction (each pixel's nearest of the 16, half see-through cut away), the new one
+/// (`win31::reduce`). Drawn 4 times larger, pixel for pixel.
+#[test]
+#[ignore = "writes a private preview picture"]
+fn write_reduction_before_after() {
+    use bevel_core::win31;
+    let dir = private_dir().join("probes/win31-pc/icons");
+    std::fs::create_dir_all(&dir).unwrap();
+    let kinds = made_up_pictures();
+    let (cell, zoom) = (40, 4);
+    let mut fb = Framebuffer::new(cell * kinds.len() as i32, cell * 3 + 18, win31::DEFAULT.desktop);
+    for (k, (name, big)) in kinds.iter().enumerate() {
+        let small = big.downscaled(32);
+        let rows = [small.clone(), win31::desktop::nearest_sixteen(&small), win31::reduce::reduce(big, 32)];
+        for (r, icon) in rows.iter().enumerate() {
+            fb.draw_icon(icon, k as i32 * cell + 4, r as i32 * cell + 4);
+        }
+        let _ = name;
+    }
+    let mut big = Framebuffer::new(fb.width * zoom, fb.height * zoom, 0);
+    for y in 0..big.height {
+        for x in 0..big.width {
+            big.set(x, y, fb.get(x / zoom, y / zoom));
+        }
+    }
+    // The kinds' names under the columns, at 1x size in the enlarged picture.
+    for (k, (name, _)) in kinds.iter().enumerate() {
+        win31::small().draw(&mut big, k as i32 * cell * zoom + 8, cell * 3 * zoom + 8, name, 0xFF00_0000);
+    }
+    write_png(&dir.join("reduction-before-after.png"), &big);
+}
+
+/// A made-up window title of every kind for the previews (nothing of anyone's).
+fn made_up_titles() -> Vec<String> {
+    let base = [
+        "quarterly_report_final_version_2.txt - Notepad",
+        "Untitled - Notepad",
+        "C:\\Projects\\SomeVeryLongFolderName\\Subfolder - File Explorer",
+        "Calculator",
+        "AVeryLongWindowTitleWithoutAnySpacesAtAllThatGoesOnAndOn",
+        "Program Manager - [Aaaa Bbbb Cccc Dddd Eeee Ffff ]",
+        "meeting-notes-2026-12-10-draft.md - Notepad",
+        "Command Prompt",
+        "x",
+        "Photos and pictures from the holiday trip to the mountains",
+        "image_0001_edited_final_really_final.png - Paint",
+    ];
+    (0..30).map(|i| base[i % base.len()].to_string()).collect()
+}
+
+/// The previews of many minimized windows with long titles (2026-12-10): at size 1 on a 1920 x
+/// 1080 screen and at size 2 (its 960 x 540 pixels drawn twice as large), and a selected icon with a
+/// long label, into `private/probes/win31-pc/preview/`. Made-up titles and pictures only.
+#[test]
+#[ignore = "writes private preview pictures"]
+fn write_minimized_previews() {
+    use bevel_core::fb::{Icon, Rect};
+    use bevel_core::win31;
+    let dir = private_dir().join("probes/win31-pc/preview");
+    std::fs::create_dir_all(&dir).unwrap();
+    let pictures: Vec<Icon> = {
+        let mut p: Vec<Icon> = ["program/notepad", "program/winfile", "program/calc", "program/msdos", "program/pbrush"].iter().map(|n| win31::program_picture(n).unwrap()).collect();
+        p.extend(made_up_pictures().into_iter().map(|(_, i)| win31::reduce::reduce(&i, 32)));
+        p
+    };
+    let titles = made_up_titles();
+    let screen = |w: i32, h: i32, count: usize, selected: Option<usize>| {
+        let mut fb = Framebuffer::new(w, h, win31::DEFAULT.desktop);
+        let icons: Vec<(&Icon, &str)> = (0..count).map(|i| (&pictures[i % pictures.len()], titles[i % titles.len()].as_str())).collect();
+        win31::desktop::paint_screen(&mut fb, Rect::new(0, 0, w, h), &icons, selected, &win31::DEFAULT, win31::small());
+        fb
+    };
+    let twice = |fb: &Framebuffer| {
+        let mut big = Framebuffer::new(fb.width * 2, fb.height * 2, 0);
+        for y in 0..big.height {
+            for x in 0..big.width {
+                big.set(x, y, fb.get(x / 2, y / 2));
+            }
+        }
+        big
+    };
+    // The bottom 300 rows of each (the icons lie there).
+    let bottom = |fb: &Framebuffer, rows: i32| {
+        let mut part = Framebuffer::new(fb.width, rows, 0);
+        part.blit(fb, 0, rows - fb.height);
+        part
+    };
+    write_png(&dir.join("minimized-many-size1.png"), &bottom(&screen(1920, 1080, 30, None), 300));
+    write_png(&dir.join("minimized-many-size2.png"), &bottom(&twice(&screen(960, 540, 30, Some(17))), 600));
+    write_png(&dir.join("minimized-selected-long.png"), &screen(640, 480, 15, Some(13)));
+}
+
 #[test]
 #[ignore = "a measuring aid over the private captures"]
 fn dump_region() {

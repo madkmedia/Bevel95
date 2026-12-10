@@ -125,7 +125,7 @@ fn arrange(tile: bool, all: &[u64]) {
     let open: Vec<HWND> = all.iter().map(|&w| w as HWND).filter(|&w| window_list::exists(w) && !window_list::is_minimized(w)).collect();
     let icons = all.iter().any(|&w| window_list::is_minimized(w as HWND));
     let Some((monitor, scale)) = with_app(|app| (app.monitor, app.scale)) else { return };
-    let row = if icons { scale.len(bevel_core::win31::desktop::CELL.1) } else { 0 };
+    let row = if icons { scale.len(bevel_core::win31::desktop::SCREEN_BOTTOM_Y) } else { 0 };
     let rect = RECT { left: monitor.left, top: monitor.top, right: monitor.right, bottom: monitor.bottom - row };
     if open.is_empty() {
         return;

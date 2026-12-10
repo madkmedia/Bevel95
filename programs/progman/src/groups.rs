@@ -121,10 +121,7 @@ pub fn read() -> Vec<(String, Vec<Item>)> {
                     let picture = match e.picture {
                         Picture::Art(art) => win31::program_picture(art),
                         Picture::Ready(icon) => Some(icon),
-                        Picture::FromFile => seen
-                            .entry(e.target.clone())
-                            .or_insert_with(|| bevel_winkit::shell::large_file_icon(&e.target).map(|i| win31::desktop::sixteen(&i.downscaled(32))))
-                            .clone(),
+                        Picture::FromFile => seen.entry(e.target.clone()).or_insert_with(|| item_picture(&e.target)).clone(),
                     };
                     Item { name: e.name, target: e.target, picture }
                 })
@@ -132,6 +129,22 @@ pub fn read() -> Vec<(String, Vec<Item>)> {
             (name, items)
         })
         .collect()
+}
+
+/// An item's picture (the desktop's rule, `win31::pictures`): a program of today's Windows that
+/// 3.1 had (the shortcut's program file: Command Prompt, Character Map, Registry Editor, ...) shows
+/// 3.1's own picture; any other its file's largest picture reduced into the 16 colors
+/// (`win31::reduce`), else the shell's 32 x 32 reduced.
+fn item_picture(target: &str) -> Option<bevel_core::fb::Icon> {
+    let program = bevel_winkit::shortcut::read_shortcut_program(target).unwrap_or_else(|| target.to_string());
+    let app = bevel_winkit::shortcut::link_app(target);
+    let known = win31::pictures::Known { program: &program, app: app.as_deref(), ..Default::default() };
+    if let Some(p) = win31::pictures::for_window(known).and_then(win31::program_picture) {
+        return Some(p);
+    }
+    bevel_winkit::shell::largest_file_icon(target)
+        .or_else(|| bevel_winkit::shell::large_file_icon(target))
+        .map(|i| win31::reduce::reduce(&i, 32))
 }
 
 /// The Programs folders merged, sorted as the Programs menu sorts them.

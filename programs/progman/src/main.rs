@@ -601,7 +601,7 @@ fn main() {
     }
     form.desk.shell = look::bar_style().is_bar_less();
     let big = bevel_core::win31::program_picture("program/progman");
-    let small = big.as_ref().map(|b| bevel_core::win31::desktop::sixteen(&b.downscaled(16)));
+    let small = big.as_ref().map(|b| bevel_core::win31::desktop::nearest_sixteen(&b.downscaled(16)));
     let kind = Kind::ResizableProgram { small, big };
     let scale = paints.scale;
     let first = saved.window.is_none();

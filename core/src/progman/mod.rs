@@ -363,9 +363,12 @@ pub fn group_frame(r: Rect, active: bool, _menu: bool) -> frame::Layout {
 
 /// An item's label: its lines with their places from the text's left, the text's left, and the
 /// navy box (capture 02, File Manager: the letters from 85, the box 83..147 x 148..162: 2 wider
-/// each side, its letters at its top, 2 rows under them), for a picture at (x, y).
-pub fn item_label(font: &Font, name: &str, x: i32, y: i32) -> (Vec<(String, i32)>, i32, Rect) {
-    let (lines, w) = win31::desktop::label_lines(font, name);
+/// each side, its letters at its top, 2 rows under them), for a picture at (x, y). As the desktop's
+/// labels (`win31::desktop::label_lines_shown`): a word wider than the line is broken, an unchosen
+/// label shows at most three lines (3.1 let a long word run over its neighbours: capture L05), the
+/// chosen one whole.
+pub fn item_label(font: &Font, name: &str, x: i32, y: i32, chosen: bool) -> (Vec<(String, i32)>, i32, Rect) {
+    let (lines, w) = win31::desktop::label_lines_shown(font, name, chosen);
     let left = x + 16 - w / 2;
     let n = lines.len() as i32;
     (lines, left, Rect::new(left - 2, y + LABEL_Y - 1, w + 4, font.height * n + 2))
@@ -381,7 +384,7 @@ pub fn paint_item(fb: &mut Framebuffer, item: &Item, x: i32, y: i32, chosen: boo
             }
         }
     }
-    let (lines, left, b) = item_label(font, &item.name, x, y);
+    let (lines, left, b) = item_label(font, &item.name, x, y, chosen);
     if chosen {
         fb.fill(b, s.highlight);
     }
@@ -468,9 +471,13 @@ pub fn paint_client(fb: &mut Framebuffer, desk: &Desk, frame_active: bool, s: &S
     }
     // The icons, under the windows (capture 31: "icons stay under windows").
     let group_picture = win31::program_picture("program/group");
-    for (k, &g) in desk.icons.iter().enumerate() {
+    // The chosen icon last: its whole label over the others.
+    let chosen_at = desk.icons.iter().position(|&g| desk.active() == Some(g));
+    let order = (0..desk.icons.len()).filter(|&k| Some(k) != chosen_at).chain(chosen_at);
+    for k in order {
+        let g = desk.icons[k];
         let (x, y) = win31::desktop::picture_at(k, cw, ch);
-        let chosen = desk.active() == Some(g);
+        let chosen = Some(k) == chosen_at;
         if let Some(p) = &group_picture {
             win31::desktop::paint_icon(fb, x, y, p, &desk.all[g].name, chosen, s, small);
         }
@@ -506,13 +513,17 @@ fn paint_group(fb: &mut Framebuffer, desk: &Desk, g: usize, active: bool, s: &Sc
 fn paint_inside(fb: &mut Framebuffer, group: &Group, geometry: Inside, active: bool, s: &Scheme, font: &Font) {
     let view = geometry.view;
     let mut items = Framebuffer::new(view.w.max(1), view.h.max(1), s.window);
-    for (i, item) in group.items.iter().enumerate() {
+    // The chosen item last: its whole label over the others (3.1 drew it on top: capture L06).
+    let chosen = (active && group.selected < group.items.len()).then_some(group.selected);
+    let order = (0..group.items.len()).filter(|&i| Some(i) != chosen).chain(chosen);
+    for i in order {
+        let item = &group.items[i];
         let cell = group.cell(i);
         let (x, y) = (cell.x + ICON_X - group.scroll.0, cell.y + ICON_Y - group.scroll.1);
         if y > view.h || y + CELL.1 < 0 || x > view.w + CELL.0 || x + CELL.0 < -CELL.0 {
             continue;
         }
-        paint_item(&mut items, item, x, y, active && i == group.selected, s, font);
+        paint_item(&mut items, item, x, y, Some(i) == chosen, s, font);
     }
     fb.blit(&items, view.x, view.y);
     let (ew, eh) = group.extent();
@@ -595,9 +606,12 @@ pub fn client_hit(desk: &Desk, client: (i32, i32), x: i32, y: i32) -> Option<Cli
         }
         return inside_hit(desk, g, desk.inside_of(g, None), x, y).or(Some(ClientHit::Inside(g)));
     }
-    for (k, &g) in desk.icons.iter().enumerate() {
+    // The chosen icon first: its whole label lies over the others.
+    let chosen_at = desk.icons.iter().position(|&g| desk.active() == Some(g));
+    for k in chosen_at.into_iter().chain((0..desk.icons.len()).filter(|&k| Some(k) != chosen_at)) {
+        let g = desk.icons[k];
         let (px, py) = win31::desktop::picture_at(k, client.0, client.1);
-        let (_, b) = win31::desktop::label_box(small, &desk.all[g].name, px, py);
+        let (_, b) = win31::desktop::label_box_shown(small, &desk.all[g].name, px, py, Some(k) == chosen_at, None);
         if Rect::new(px, py, 32, 32).contains(x, y) || b.contains(x, y) {
             return Some(ClientHit::Icon(g));
         }
@@ -636,10 +650,12 @@ fn inside_hit(desk: &Desk, g: usize, geometry: Inside, x: i32, y: i32) -> Option
     }
     let small = win31::small();
     let (lx, ly) = (x - geometry.view.x + group.scroll.0, y - geometry.view.y + group.scroll.1);
-    for (i, item) in group.items.iter().enumerate() {
+    // The chosen item first: its whole label lies over the others.
+    let chosen = (desk.active() == Some(g) && group.selected < group.items.len()).then_some(group.selected);
+    for i in chosen.into_iter().chain((0..group.items.len()).filter(|&i| Some(i) != chosen)) {
         let cell = group.cell(i);
         let (px, py) = (cell.x + ICON_X, cell.y + ICON_Y);
-        let (_, _, b) = item_label(small, &item.name, px, py);
+        let (_, _, b) = item_label(small, &group.items[i].name, px, py, Some(i) == chosen);
         if Rect::new(px, py, 32, 32).contains(lx, ly) || b.contains(lx, ly) {
             return Some(ClientHit::Item(g, i));
         }

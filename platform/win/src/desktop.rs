@@ -267,23 +267,22 @@ fn win31_now() -> bool {
     STATE.with(|c| c.borrow().as_ref().is_some_and(|st| st.look.win31))
 }
 
-/// The main screen in the desktop's 1x pixels.
+/// The main screen in the desktop's whole 1x pixels (`State::main_whole`).
 fn main_screen_1x(st: &State) -> Rect {
-    st.screens.first().copied().unwrap_or(Rect::new(0, 0, st.fb.width, st.fb.height))
+    st.main_whole
 }
 
-/// Paints the 3.1 desktop's part `r` (1x): silver, and every icon over it.
+/// Paints the 3.1 desktop's part `r` (1x): silver, and the icons the screen holds over it, the
+/// selected one last (`win31::desktop::paint_screen`).
 fn win31_paint(st: &mut State, r: Rect) {
     use bevel_core::win31;
     st.fb.fill(r, win31::DEFAULT.desktop);
     let main = main_screen_1x(st);
     W31_STATE.with(|w| {
         let w = w.borrow();
-        for (i, icon) in w.icons.iter().enumerate() {
-            let (x, y) = win31::desktop::picture_at(i, main.w, main.h);
-            let selected = w.selected == Some(icon.window);
-            win31::desktop::paint_icon(&mut st.fb, main.x + x, main.y + y, &icon.picture, &icon.title, selected, &win31::DEFAULT, win31::small());
-        }
+        let icons: Vec<(&bevel_core::fb::Icon, &str)> = w.icons.iter().map(|i| (&i.picture, i.title.as_str())).collect();
+        let selected = w.icons.iter().position(|i| w.selected == Some(i.window));
+        win31::desktop::paint_screen(&mut st.fb, main, &icons, selected, &win31::DEFAULT, win31::small());
     });
 }
 
@@ -294,8 +293,9 @@ fn win31_hit(st: &State, x: i32, y: i32) -> Option<(u64, i32, i32)> {
     W31_STATE.with(|w| {
         let w = w.borrow();
         let titles: Vec<String> = w.icons.iter().map(|i| i.title.clone()).collect();
-        let i = win31::desktop::hit(win31::small(), &titles, main.w, main.h, x - main.x, y - main.y)?;
-        let (px, py) = win31::desktop::picture_at(i, main.w, main.h);
+        let selected = w.icons.iter().position(|i| w.selected == Some(i.window));
+        let i = win31::desktop::screen_hit(win31::small(), &titles, selected, main.w, main.h, x - main.x, y - main.y)?;
+        let (px, py) = win31::desktop::screen_picture_at(i, main.w, main.h);
         Some((w.icons[i].window, main.x + px, main.y + py))
     })
 }
@@ -1223,6 +1223,10 @@ struct State {
     /// Every screen in the look's 1x pixels of `fb`, the main one first (what the picture was
     /// made for).
     screens: Vec<Rect>,
+    /// The main screen in the look's WHOLE 1x pixels (a screen whose height is not a multiple of
+    /// the size has a last 1x row only partly on it): where the 3.1 style's icons lie, so that
+    /// nothing of them is cut by the screen's edge.
+    main_whole: Rect,
     /// The last left press: when (message time), where (window pixels), on which icon (its id:
     /// items read between the two presses move the indices).
     last_press: Option<(u32, i32, i32, Option<String>)>,
@@ -1581,7 +1585,11 @@ fn rebuild(hwnd: HWND, force: bool) {
             Some(fb) if (fb.width, fb.height) == size && fb.pixels.len() == (size.0 * size.1) as usize => fb,
             _ => Framebuffer::new(size.0, size.1, look.theme.colors.desktop),
         };
-        let mut st = State { look, view, fb, screens, last_press, right_hit: None, pointer: None, timer: None, blink_on: true, xp };
+        let main_whole = screen_rects
+            .first()
+            .map(|r| Rect::new(s.old(r.left), s.old(r.top), s.old_fit(rect_w(r)), s.old_fit(rect_h(r))))
+            .unwrap_or(Rect::new(0, 0, size.0, size.1));
+        let mut st = State { look, view, fb, screens, main_whole, last_press, right_hit: None, pointer: None, timer: None, blink_on: true, xp };
         st.look.scale = s;
         // What is made from a large picture has been made: it goes.
         let_go_large(&mut st.look);

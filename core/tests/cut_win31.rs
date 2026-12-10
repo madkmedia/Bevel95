@@ -322,6 +322,8 @@ const PROGRAM_ICONS: &[(&str, IconId, &str)] = &[
     ("WINMINE.EXE", IconId::N(100), "program/winmine"),
     ("SOL.EXE", IconId::S("SOL"), "program/sol"),
     ("WINHELP.EXE", IconId::N(4000), "program/winhelp"),
+    // Registry Editor (2026-12-10: today's regedit.exe under the 3.1 look).
+    ("REGEDIT.EXE", IconId::N(4097), "program/regedit"),
 ];
 
 /// The palettes and the pixel values VGA.DRV's message-box icons use (`private/scratch/w31-pal.txt`).

@@ -198,6 +198,33 @@ fn window_kind(class: &str) -> &'static str {
     }
 }
 
+/// A window's Store-app identity ("<package family>!<app>"), if it has one: the window's own
+/// (`shell::window_app_id`: also a frame window hosting a Store app), else its process's when the
+/// process runs from a package (today's Notepad and Paint). Never the title.
+pub fn app_id(hwnd: HWND) -> Option<String> {
+    use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+    if let Some(id) = bevel_winkit::shell::window_app_id(hwnd as isize) {
+        return Some(id);
+    }
+    let pid = process_id(hwnd);
+    // SAFETY: the handle is closed after use; the buffer's length is passed in and out.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
+            return None;
+        }
+        let mut buf = vec![0u16; 256];
+        let mut len = buf.len() as u32;
+        let r = GetApplicationUserModelId(process, &mut len, buf.as_mut_ptr());
+        CloseHandle(process);
+        if r != 0 {
+            return None;
+        }
+        let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        (n > 0).then(|| String::from_utf16_lossy(&buf[..n]))
+    }
+}
+
 fn process_path(pid: u32) -> Option<String> {
     // SAFETY: the handle is closed after use; the buffer size is passed in and out.
     unsafe {

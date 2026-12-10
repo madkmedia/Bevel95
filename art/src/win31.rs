@@ -1712,6 +1712,43 @@ const PROGRAM_WINHELP: Rows = Rows { w: 32, h: 32, palette: VGA, rows: &[
     ".........kkkkkkkk...............",
 ] };
 
+// program/regedit: REGEDIT.EXE, icon group 4097, 32x32.
+#[rustfmt::skip]
+const PROGRAM_REGEDIT: Rows = Rows { w: 32, h: 32, palette: VGA, rows: &[
+    "..................k.............",
+    ".................kwk............",
+    "................kwCwk...........",
+    "...............kwCwCwk....kkk...",
+    "...............kcwCwck...kwcck..",
+    "...............kccwcck..kwCwcck.",
+    "................kccck..kwCwCwcck",
+    ".................kck....kwCwcck.",
+    "..................k......kwcck..",
+    "..........................kkk...",
+    "......kkkkkkkkkkkkkkkk..........",
+    ".....kCwCwcwCwCcCwCwck..........",
+    "....kccccccccckwwwwcckkkk.......",
+    "...kCwCwcwCwCckcCwCcckwcck......",
+    "..kcccckwwwwcckccCwckwCwcck.....",
+    ".kCwCwckcwCwcckcccCkwCwCwcck....",
+    "kwwwwcckccwCcckccccckwCwcck.....",
+    "kwCwCcckcccwcckkkkkkckwcck......",
+    "kCwCwcckccccckwCwCckckkkk.......",
+    "kwCwCcckkkkkkwwwwcckck..........",
+    "kCwCwckccCwckcwCwcckck..........",
+    "kcccckwwwwcckccwCcckkk..........",
+    "kCwCwcwCwCcckcccwcckck..........",
+    "kwCwCcCwCwcckccccckkck..........",
+    "kCwCwcwCwCcckkkkkkckck..........",
+    "kwCwCcCwCwckCwCwckckck..........",
+    "kccccccccckwwwwcckckk...........",
+    "kwCwCcCwCwcwCwCcckck............",
+    "kCwCwcwCwCcCwCwcckk.............",
+    "kwCwCcCwCwcwCwCcck..............",
+    "kCwCwcwCwCcCwCwck...............",
+    "kkkkkkkkkkkkkkkk................",
+] };
+
 #[rustfmt::skip]
 pub(crate) const ENTRIES: &[Entry] = &[
     Entry { what: "win31/close", looks: &[Look::Win31], depth: Sixteen, art: Art::Rows(&CLOSE) },
@@ -1770,4 +1807,5 @@ pub(crate) const ENTRIES: &[Entry] = &[
     Entry { what: "win31/program/winmine", looks: &[Look::Win31], depth: Sixteen, art: Art::Rows(&PROGRAM_WINMINE) },
     Entry { what: "win31/program/sol", looks: &[Look::Win31], depth: Sixteen, art: Art::Rows(&PROGRAM_SOL) },
     Entry { what: "win31/program/winhelp", looks: &[Look::Win31], depth: Sixteen, art: Art::Rows(&PROGRAM_WINHELP) },
+    Entry { what: "win31/program/regedit", looks: &[Look::Win31], depth: Sixteen, art: Art::Rows(&PROGRAM_REGEDIT) },
 ];

@@ -14,6 +14,8 @@ pub mod desktop;
 pub mod frame;
 pub mod menu;
 pub mod msgbox;
+pub mod pictures;
+pub mod reduce;
 pub mod run;
 pub mod session;
 pub mod task_list;
@@ -118,7 +120,7 @@ pub(crate) const fn art(what: &str) -> &'static Rows {
 }
 
 /// The programs' 32 x 32 pictures (`program/...`), looked up while the core is built.
-const PROGRAM_PICTURES: [(&str, &Rows); 27] = [
+const PROGRAM_PICTURES: [(&str, &Rows); 28] = [
     ("program/group", art("win31/program/group")),
     ("program/window", art("win31/program/window")),
     ("program/msdos", art("win31/program/msdos")),
@@ -146,6 +148,7 @@ const PROGRAM_PICTURES: [(&str, &Rows); 27] = [
     ("program/winmine", art("win31/program/winmine")),
     ("program/sol", art("win31/program/sol")),
     ("program/winhelp", art("win31/program/winhelp")),
+    ("program/regedit", art("win31/program/regedit")),
 ];
 
 /// A program's picture by its name (`program/notepad`), as an `Icon`.
