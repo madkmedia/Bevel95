@@ -391,7 +391,7 @@ impl Motion {
 
     /// Windows 7's slots as they were drawn (`keys` at the lefts of `row`) before one of them went
     /// (a program unpinned): at the next frame those left slide from there to their new places, as
-    /// Windows 7's do (measured on the Reference VM at 100%, 2026-12-10).
+    /// Windows 7's do (measured on the contributor's VM at 100%, 2026-12-10).
     pub fn seed(&mut self, keys: &[&str], row: &[(i32, i32)]) {
         self.row.clear();
         self.drawn = keys.iter().zip(row).map(|(&key, &(place, _))| Drawn { key: key.to_string(), place, left: place, dragged: false, slide: None }).collect();

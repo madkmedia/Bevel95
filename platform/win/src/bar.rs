@@ -1344,7 +1344,6 @@ pub fn run() -> u32 {
         log_win32("SetTimer");
     }
     idle::watch(bar);
-    crate::glass::watch();
     // Windows' list of apps is read right away, on a thread of its own, so the Start menu and
     // the icons read ahead (3 s from now) have its Store-style apps.
     apps::refresh();
@@ -3454,6 +3453,7 @@ fn show_windows_taskbar(bar: HWND) {
     // A stretch of the 3.1 style ends here: the way back starts Program Manager again (finding 2).
     crate::win31::stretch_ended();
     keys::set_active(false);
+    crate::glass::unwatch();
     // SAFETY: our own window.
     unsafe { ShowWindow(bar, SW_HIDE) };
     tray::stop();
@@ -3695,6 +3695,12 @@ fn bring_up(bar: HWND) {
         // SAFETY: our own window.
         unsafe { SetWindowPos(bar, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
     }
+}
+
+/// Whether a program's progress or flash moves on the bar: only the 7 style draws progress, and
+/// only Aero a flash's fades (Basic and the other looks flash as before, with no frame clock).
+fn progress_moves() -> bool {
+    with_app(|app| app.bar_style == theme::BarStyle::Seven && crate::progress::moving(app.aero_glass())).unwrap_or(false)
 }
 
 /// Auto hide: the bar comes up while the pointer is on it (or one of its menus is open, or a
@@ -4206,9 +4212,14 @@ fn tick(bar: HWND) {
         auto_hide_tick(bar);
     }
     // A program's marquee (indeterminate progress) or flash moves.
-    if crate::progress::moving() {
+    if progress_moves() {
         crate::frame::start(bar, PROGRESS);
     }
+    // Aero's glass is read only while the whole bar shows in front: not hidden, auto-hidden or
+    // behind a fullscreen program.
+    let whole = with_app(|app| app.shown_px >= app.bar_scale().len(app.bar_rows())).unwrap_or(false);
+    // SAFETY: a plain query of our own window.
+    crate::glass::may_read(whole && !fullscreen && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(bar) } != 0);
     // The screen's work area against the bar's strip: half a second after every change of the
     // bar's place, else every 3 s (`bevel_core::bar_place`).
     if with_app(|app| app.place_watch.due()).unwrap_or(false) {
@@ -5725,7 +5736,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             return 0;
         }
         WM_TIMER if wparam == PROGRESS => {
-            if crate::progress::moving() {
+            if progress_moves() {
                 repaint();
             } else {
                 crate::frame::stop(bar, PROGRESS);
@@ -6591,8 +6602,13 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         // A program's progress on its button (ITaskbarList3, through our stand-in tray).
         _ if crate::progress::message(msg, wparam, lparam) => {
-            repaint();
-            crate::frame::start(bar, PROGRESS);
+            // Only the 7 style draws progress: the other looks are not painted for it.
+            if with_app(|app| app.bar_style == theme::BarStyle::Seven).unwrap_or(false) {
+                repaint();
+            }
+            if progress_moves() {
+                crate::frame::start(bar, PROGRESS);
+            }
             return 0;
         }
         _ if msg != 0 && msg == SHELL_HOOK.load(Ordering::SeqCst) => {
@@ -6601,14 +6617,19 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                 HSHELL_FLASH => {
                     with_app(|app| app.flashing.insert(id));
                     crate::progress::flash_heard(id, Some(true));
-                    repaint();
-                    crate::frame::start(bar, PROGRESS);
+                    // Aero's flash fades in at once; the other looks flash as they always have.
+                    if progress_moves() {
+                        repaint();
+                        crate::frame::start(bar, PROGRESS);
+                    }
                 }
                 // Its title or icon changed: read the icon again (a flash's off half too).
                 HSHELL_REDRAW => {
                     with_app(|app| app.icons.remove(&id));
                     crate::progress::flash_heard(id, Some(false));
-                    crate::frame::start(bar, PROGRESS);
+                    if progress_moves() {
+                        crate::frame::start(bar, PROGRESS);
+                    }
                 }
                 HSHELL_WINDOWACTIVATED | HSHELL_RUDEAPPACTIVATED => {
                     with_app(|app| app.flashing.remove(&id));

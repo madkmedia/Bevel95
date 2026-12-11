@@ -289,7 +289,7 @@ fn seven_tray_box_matches_the_owners_pc() {
     use bevel_core::seven::overflow;
     let mut wrong = Vec::new();
     let zone = seven::layout(1024, 0, 2, 70).zone;
-    let l = overflow::layout(seven::Dpi::P100, 2, 1);
+    let l = overflow::layout(seven::Dpi::P100, 2, false);
     let mut fb = Framebuffer::new(l.width, l.height, 0);
     overflow::paint(&mut fb, &l, &[None, None], &[]);
     let (x, y) = overflow::place(seven::overflow_centre(seven::Dpi::P100, zone), 728, l.width, l.height, Rect::new(0, 0, 1024, 768));

@@ -2636,17 +2636,19 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
   TaskBand2's own (1014; TaskBand2Composited overrides only parts 1 and 2); the orb at 100% is explorer.exe's
   6805 at (0, -7); Show desktop solved from the captures over black and white.
 - Read: Bevel95 reads the screen behind the bar through Windows' magnifier with the bar left out of the
-  magnifier's picture (the bar stays in screen captures), on a thread of its own (`glass::watch`), which makes every
+  magnifier's picture (the bar stays in screen captures), on a thread of its own (`glass::serve`), which makes every
   read of the program (the magnifier serves only the first thread that used it: on a second one
-  `MagSetImageScalingCallback` fails, 2026-12-10): every 100 ms while what is behind stays still, at once when a
-  window moves, shows, hides or comes to the front (a WinEvent hook), and at most every 16.7 ms (a 60 Hz screen's
-  frame) for 30 reads after it changed; each change is blurred there and the bar painted. A read at the bar's size (2,580×47) takes 13.3 ms on
-  the owner's PC (2026-12-10, `examples/frame_cost.rs`: four of its 300 Hz screen's frames; 1 to 4 ms of
-  processor), the blur 3 ms: on the bar's thread, as until then, they held every animation back while the screen
-  behind moved. Its magnifiers are made again when the windows left out change (a magnifier that has read takes a
-  new list about 100 ms later, and the glass showed a preview just opened). One magnifier for each size read on a
-  thread (the bar's, the previews', a flyout's; three at most, the one read least lately made again): making one
-  takes about 70 ms on the owner's PC.
+  `MagSetImageScalingCallback` fails, 2026-12-10). Only under Aero with transparency on: the thread starts at the
+  first glass asked for, the WinEvent hooks are set only while the bar has clear glass. It reads only on an event (a
+  window moves, shows, hides or comes to the front; the bar moves or changes colour), then at most every 16.7 ms (a
+  60 Hz screen's frame) until 30 reads in a row find the same picture, and then sleeps; never while the bar is
+  hidden, auto-hidden, behind a fullscreen program or switched to Windows' taskbar. Each change is blurred there and
+  the bar painted; the bar's thread never waits on a read (until the glass is ready, the last one at the bar's size
+  or the one colour stands in). A read at the bar's size (2,580×47) takes 13.3 ms
+  (2026-12-10, `examples/frame_cost.rs`: four of a 300 Hz screen's frames; 1 to 4 ms of processor), the blur 3 ms.
+  Its magnifiers are made again when the windows left out change (a magnifier that has read takes a new list about
+  100 ms later, and the glass showed a preview just opened). One magnifier for each size read (the bar's, the
+  previews', a flyout's; three at most, the one read least lately made again): making one takes about 70 ms.
 - Left out of every read as well, as DWM shows no window above the glass: Bevel95's previews, box of hidden icons,
   Jump List, flyouts and every menu (since 2026-12-09: the bar's right-click menu, which stands over the bar's top
   rows, showed blurred in the glass as a glow round the menu).
@@ -2682,7 +2684,7 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
   110x102, 127x115, 144x128, 159x138; five icons 114x121, 138x142, 162x163, -, 210x202.
 - Its window is the face and the frame (one icon at 100%: 113x105), centred on the arrow's picture, its bottom
   8 / 10 / 12 / 14 / 16 rows above the bar's top. The Basic box keeps its one-pixel frame 646464 and its bottom row
-  on the row above the bar (the owner's capture at 100%).
+  on the row above the bar (a capture at 100%).
 - Not matched yet: the link's letters (Windows' ClearType fringes differ from Bevel95's Segoe UI on 259 to 556
   pixels of the link; its ink's place and size are Windows').
 
@@ -2855,7 +2857,7 @@ active caption 000080 with white text, inactive caption FFFFFF with black text, 
 | Menu check | VGA.DRV's check 1 in from the menu's border, 2 below the item's top |
 | Quick Search (3.1 dress, Bevel95's own) | Run's dialog 378 x 211: "Search for:" at 10,44, Run's field, a list box 10,89 235 x 106 (rows 13, 8 shown, MS Sans Serif 8 bold, no pictures), Run (default) and Cancel where Run has OK and Cancel; centred on the screen |
 
-## Windows 7's task buttons: progress and flashing (measured 2026-12-09 on the Reference VM clone, `core/src/seven/mod.rs`)
+## Windows 7's task buttons: progress and flashing (measured 2026-12-09 on a clone of the contributor's VM, `core/src/seven/mod.rs`)
 
 **Receiving progress.** ITaskbarList3 in each program finds the first `Shell_TrayWnd` and sends to
 the window in its `TaskbandHWND` property `WM_USER+64` (SetProgressValue: wParam the window,
@@ -2889,7 +2891,7 @@ mid-fade colours are within about 5 levels (two curves stand for Explorer's own 
 other scales, a progress and a flash together (Explorer showed one or the other; Bevel95 lays the
 orange over the fill).
 
-## Windows 7's task buttons: launch feedback, pin and unpin (measured 2026-12-10 on the Reference VM clone at 100%, `core/src/seven/mod.rs`, `core/src/tasks.rs`)
+## Windows 7's task buttons: launch feedback, pin and unpin (measured 2026-12-10 on a clone of the contributor's VM at 100%, `core/src/seven/mod.rs`, `core/src/tasks.rs`)
 
 - **Launch feedback.** A pinned program that is not running, clicked: its slot shows the frame of
   the button in front (state 4; same light top-down fill, measured row by row within a few levels),

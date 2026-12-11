@@ -117,9 +117,7 @@ fn pinned_three() -> Vec<Slot> {
 
 /// A slot of `kind` in a state (brief 116's states, from the owner's Windows 7).
 fn state(kind: SlotKind, color: u32, windows: usize, hot: bool, pressed: bool, flashing: bool) -> Slot {
-    // Flashing: settled (the whole orange, its light out).
-    let flash = flashing.then_some(bevel_core::seven::Flash { on: true, ms: 30_000 });
-    Slot { windows, hot, pressed, flash, ..Slot::new(kind, Some(program_icon(color))) }
+    Slot { windows, hot, pressed, flashing, ..Slot::new(kind, Some(program_icon(color))) }
 }
 
 fn draw(bar: &SevenBar, width: i32) -> Framebuffer {

@@ -17,7 +17,7 @@
 //! laid out and painted in the screen's own pixels as Windows 7 drew those scales.
 //!
 //! A running program's button under the pointer has Windows 7's coloured light ([`Light`], its
-//! "colour hot-track"), measured on the Reference VM at 100%.
+//! "colour hot-track"), measured on the contributor's VM at 100%.
 //!
 //! PROVISIONAL: the coloured light at scales other than 100% (the 100% light stretched), the
 //! flashing button's fades (`flash_look`: within about 5 levels mid-fade), the orb's overhang above the
@@ -334,7 +334,9 @@ pub struct Slot {
     pub windows: usize,
     pub hot: bool,
     pub pressed: bool,
-    /// Its flashing (FlashWindowEx), if it flashes.
+    /// Windows 7 Basic: the half of its flashing that shows the orange button (the theme's state 7).
+    pub flashing: bool,
+    /// Aero: its flashing (FlashWindowEx), if it flashes.
     pub flash: Option<Flash>,
     /// Windows 7's coloured light over a running program's button under the pointer.
     pub light: Option<Light>,
@@ -347,7 +349,7 @@ pub struct Slot {
 
 /// Windows 7's feedback on a pinned slot clicked to start its program, `ms` after the click: the
 /// button in front's frame (state 4) lights up and holds until the program's first window takes
-/// the slot, else goes out after `LAUNCH_HOLD_MS`. Measured on the Reference VM at 100% (a pinned
+/// the slot, else goes out after `LAUNCH_HOLD_MS`. Measured on the contributor's VM at 100% (a pinned
 /// program with no window, 2026-12-10): from 250 ms it lights up, nearly whole by 890 ms, slowing
 /// down; it holds, and from 5050 ms goes out evenly in 1050 ms. 0: nothing shows (over).
 pub fn launch_look(ms: u32) -> u8 {
@@ -380,7 +382,7 @@ pub enum Progress {
     Indeterminate(u32),
 }
 
-/// A button's flashing, as the taskbar hears it (measured on the Reference VM at 100%): `on` since
+/// A button's flashing, as the taskbar hears it (measured on the contributor's VM at 100%): `on` since
 /// the window's last HSHELL_FLASH, else since the HSHELL_REDRAW that ended it; `ms` how long ago.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Flash {
@@ -392,7 +394,7 @@ pub struct Flash {
 pub const FLASH_LIGHT: u32 = 0xFFE466;
 
 /// How much of a flashing button's orange (the theme's state 7, under the frame) and of its light
-/// (`FLASH_LIGHT`, over the orange) show, of 255 (measured on the Reference VM: each HSHELL_FLASH
+/// (`FLASH_LIGHT`, over the orange) show, of 255 (measured on the contributor's VM: each HSHELL_FLASH
 /// lights both within 50 ms; they hold 1050 ms, then dim five times 2020 ms each, down and up, to
 /// half the orange and a sixth of the light, then in 2000 ms the light goes out and the orange is
 /// whole, and stays; an HSHELL_REDRAW lights both and puts the light out in 400 ms, the orange in
@@ -419,7 +421,7 @@ pub fn flash_look(flash: Flash) -> (u8, u8) {
 /// Windows 7's light over a running program's button under the pointer (its "colour hot-track"):
 /// the colour of the program's picture ([`hot_colour`]), strongest along the button's rim and
 /// under the pointer, whitest at the bottom under the pointer. Explorer draws it in code: here it
-/// is the light measured on the Reference VM at 100% (bevel-art `seven/hot-light`), laid under
+/// is the light measured on the contributor's VM at 100% (bevel-art `seven/hot-light`), laid under
 /// the button's frame. Only the light fades in and out (`lit`); the frame turns at once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Light {
@@ -435,7 +437,7 @@ pub struct Light {
 pub const HOT_DEFAULT: u32 = 0x33C1FF;
 
 /// The colour Windows 7 lights a program's button with, from its picture (measured on the
-/// Reference VM with test pictures): only opaque pixels whose channels are at least 49 apart
+/// contributor's VM with test pictures): only opaque pixels whose channels are at least 49 apart
 /// count; they are grouped by the top two bits of each channel, and the group with the most
 /// pixels (the first in red, green, blue order on a tie) gives its average. None: `HOT_DEFAULT`.
 pub fn hot_colour(icon: &Icon) -> u32 {
@@ -463,7 +465,7 @@ pub fn hot_colour(icon: &Icon) -> u32 {
 impl Slot {
     /// A slot of `kind` with its picture: one window, not under the pointer.
     pub fn new(kind: SlotKind, icon: Option<Icon>) -> Slot {
-        Slot { kind, icon, windows: 1, hot: false, pressed: false, flash: None, light: None, progress: None, launch: 0 }
+        Slot { kind, icon, windows: 1, hot: false, pressed: false, flashing: false, flash: None, light: None, progress: None, launch: 0 }
     }
 
     /// The task button picture's state (1014: 1 running, 2 under the pointer, 3 pressed, 4 in
@@ -474,7 +476,8 @@ impl Slot {
             SlotKind::Pinned if self.pressed => Some(10),
             SlotKind::Pinned if self.hot => Some(9),
             SlotKind::Pinned => None,
-            // Flashing: the running frame over the orange (`paint_slot`), under the pointer too.
+            SlotKind::Running if self.flashing => Some(7),
+            // Aero's flashing: the running frame over the orange (`paint_slot`), under the pointer too.
             SlotKind::Running if self.flash.is_some() => Some(1),
             SlotKind::Running if self.pressed => Some(3),
             SlotKind::Running if self.hot => Some(2),
@@ -970,7 +973,7 @@ fn paint_light(fb: &mut Framebuffer, dpi: Dpi, light: Light, x0: i32, w: i32, h:
 }
 
 /// Lays a program's progress (`Progress`) over a button `w` wide and `h` high at column `x0`, under
-/// its light and frame (measured on the Reference VM at 100% and 125%): the theme's 42x5 picture,
+/// its light and frame (measured on the contributor's VM at 100% and 125%): the theme's 42x5 picture,
 /// its rows stretched (margins 2, 2), its columns over round(w x done / 65534), at least 4, wide
 /// (a fill narrower than the picture's side margins is them, ending at the fill's end); the marquee
 /// as wide as the button, crossing it from outside left to outside right every 1500 ms.
@@ -1481,7 +1484,7 @@ mod tests {
         }
     }
 
-    /// The light's colour from a picture, as measured on the Reference VM: a plain colour as it is
+    /// The light's colour from a picture, as measured on the contributor's VM: a plain colour as it is
     /// (its channels at least 49 apart), grey and pixels not quite opaque left out (none left:
     /// the light blue), the fullest group's average, the first group on a tie.
     #[test]
@@ -1510,7 +1513,7 @@ mod tests {
     /// pressed, 7 flashing); a pinned program not running has a frame only under the pointer and
     /// pressed. The face under the icon is the theme's own (a white of about 0x15 to 0x20 over the
     /// bar, lighter at the top): over the body a running slot's middle is the body lightened by it.
-    /// Measured on the Reference VM at 100% (a 60-column button): the green fill's columns at 0
+    /// Measured on the contributor's VM at 100% (a 60-column button): the green fill's columns at 0
     /// to 7% (the picture's side margins ending at column 4), 8% (5 wide), 50% and 99%; the marquee
     /// halfway through its 1500 ms lies over the whole button.
     #[test]
@@ -1530,7 +1533,7 @@ mod tests {
         assert!(cols(Progress::Indeterminate(0)).is_empty());
     }
 
-    /// Measured on the Reference VM: the launch feedback is dark at the click, about half lit at
+    /// Measured on the contributor's VM: the launch feedback is dark at the click, about half lit at
     /// 476 ms and four fifths at 628, whole until 5050 ms, half out at 5575, out at 6100.
     #[test]
     fn launch_feedback_follows_the_measured_timing() {
@@ -1541,7 +1544,7 @@ mod tests {
         assert_eq!(launch_look(LAUNCH_END_MS), 0);
     }
 
-    /// Measured on the Reference VM: a flash lights at once and holds, dims to half the orange
+    /// Measured on the contributor's VM: a flash lights at once and holds, dims to half the orange
     /// and a sixth of the light 3070 ms after, settles to the whole orange without its light; a
     /// redraw puts both out within 600 ms.
     #[test]
@@ -1559,7 +1562,7 @@ mod tests {
     fn slots_take_the_themes_states() {
         let s = |kind, hot, pressed, flashing: bool| {
             let flash = flashing.then_some(Flash { on: true, ms: 0 });
-            Slot { kind, icon: None, windows: 1, hot, pressed, flash, light: None, progress: None, launch: 0 }.frame_state()
+            Slot { kind, icon: None, windows: 1, hot, pressed, flashing: false, flash, light: None, progress: None, launch: 0 }.frame_state()
         };
         assert_eq!(s(SlotKind::Pinned, false, false, false), None);
         assert_eq!(s(SlotKind::Pinned, true, false, false), Some(9));

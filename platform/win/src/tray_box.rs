@@ -70,10 +70,12 @@ struct Open {
     glow_at: Instant,
 }
 
-/// The Aero box's scale, the glass behind its window (without the reflection), and its screen.
+/// The Aero box's scale, the glass behind its window (without the reflection), whether that glass
+/// was read (else one colour stands in until it is: `glass::bare_glass_at`), and its screen.
 struct Aero {
     dpi: Dpi,
     glass: Framebuffer,
+    read: bool,
     monitor: Rect,
 }
 
@@ -163,16 +165,16 @@ fn placed(layout: &BoxLayout, factor: Scale, centre: i32, bottom: i32, screen: R
 /// glass behind it; else, or when the screen cannot be read, the Basic box.
 fn laid_out(dpi: Dpi, n: usize, factor: Scale, centre: i32, bar_top: i32, screen: Rect, aero: bool) -> (BoxLayout, Rect, Option<Aero>) {
     if aero {
-        let layout = overflow::layout(dpi, n, flyout::border(dpi));
+        let layout = overflow::layout(dpi, n, true);
         let rect = placed(&layout, factor, centre, bar_top - overflow::aero_gap(dpi), screen);
         let glass = crate::bar::with_app(|app| (app.monitor, app.seven_color, app.seven_transparency)).and_then(|(monitor, color, clear)| {
             crate::glass::bare_glass_at(BAR_HWND.load(Ordering::SeqCst) as HWND, rect, &monitor, color, clear)
         });
-        if let Some(glass) = glass {
-            return (layout, rect, Some(Aero { dpi, glass, monitor: screen }));
+        if let Some((glass, read)) = glass {
+            return (layout, rect, Some(Aero { dpi, glass, read, monitor: screen }));
         }
     }
-    let layout = overflow::layout(dpi, n, 1);
+    let layout = overflow::layout(dpi, n, false);
     let rect = placed(&layout, factor, centre, bar_top, screen);
     (layout, rect, None)
 }
@@ -228,6 +230,19 @@ pub fn follow() {
     let Some((dpi, factor, _, centre, bar_top, screen)) = crate::bar::tray_box_anchor() else {
         return;
     };
+    // The glass read since the box opened (the bar is painted when it is ready).
+    let waiting = with_open(|o| o.aero.as_ref().is_some_and(|a| !a.read).then_some((o.hwnd, o.rect))).flatten();
+    if let Some((hwnd, rect)) = waiting
+        && let Some((glass, true)) = crate::bar::with_app(|app| (app.monitor, app.seven_color, app.seven_transparency))
+            .and_then(|(monitor, color, clear)| crate::glass::bare_glass_at(BAR_HWND.load(Ordering::SeqCst) as HWND, rect, &monitor, color, clear))
+    {
+        with_open(|o| {
+            if let Some(a) = o.aero.as_mut() {
+                (a.glass, a.read) = (glass, true);
+            }
+        });
+        repaint(hwnd);
+    }
     let moved = with_open(|o| {
         if o.keys == keys && o.icons == icons {
             return None;
@@ -591,7 +606,7 @@ mod tests {
         assert!(!hwnd.is_null());
         tray::set_for_test(vec![icon(hwnd, 1, CALLBACK), icon(hwnd, 2, CALLBACK)]);
         let keys = vec![(hwnd as isize, 1), (hwnd as isize, 2)];
-        let layout = overflow::layout(Dpi::P100, 2, 1);
+        let layout = overflow::layout(Dpi::P100, 2, false);
         let (first, second) = (layout.icons[0], layout.icons[1]);
         OPEN.with(|o| {
             *o.borrow_mut() = Some(Open {

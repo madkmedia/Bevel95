@@ -87,10 +87,11 @@ pub fn of(id: u64) -> Option<Progress> {
     })
 }
 
-/// A window shows the marquee (the bar then repaints often).
-pub fn moving() -> bool {
+/// A window shows the marquee, or (`flashes`: Aero only) a flash still fades: the bar then repaints
+/// at the frame clock.
+pub fn moving(flashes: bool) -> bool {
     SHOWN.with(|shown| shown.borrow().values().any(|&(state, _)| state == INDETERMINATE))
-        || FLASHES.with(|f| f.borrow().values().any(|&(on, at)| at.elapsed().as_millis() < if on { 13200 } else { 600 }))
+        || flashes && FLASHES.with(|f| f.borrow().values().any(|&(on, at)| at.elapsed().as_millis() < if on { 13200 } else { 600 }))
 }
 
 thread_local! {

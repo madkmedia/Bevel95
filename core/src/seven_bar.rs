@@ -334,8 +334,12 @@ pub fn paint_bar(fb: &mut Framebuffer, fonts: &Fonts, bar: &Bar) -> BarLayout {
     let task_icon = |t: usize| -> Option<Icon> {
         bar.big_icons.get(t).cloned().flatten().or_else(|| bar.tasks.get(t).and_then(|task| task.icon.as_ref()).map(doubled))
     };
+    // Aero flashes, and lights a running button under the pointer, as Windows 7 did; Windows 7
+    // Basic keeps its own flashing (the platform's halves) and no light.
+    let aero = bar.seven_glass.is_some();
     let kind_of = |t: usize| match bar.tasks.get(t).map(|task| task.state) {
         Some(TaskState::Active) => SlotKind::Front,
+        Some(TaskState::Flashing) if !aero => SlotKind::Front,
         _ => SlotKind::Running,
     };
     // A picture the caller draws at the final size is left out here (`Bar::drawn_later`).
@@ -356,7 +360,7 @@ pub fn paint_bar(fb: &mut Framebuffer, fonts: &Fonts, bar: &Bar) -> BarLayout {
                 SlotOf::Task(t) => task_icon(t),
             };
             let (hot, pressed) = at(part);
-            let light = task.and_then(|_| glow_of(bar, part)).filter(|g| g.0 > 0.0).map(|(lit, x)| seven::Light {
+            let light = task.filter(|_| aero).and_then(|_| glow_of(bar, part)).filter(|g| g.0 > 0.0).map(|(lit, x)| seven::Light {
                 x,
                 colour: icon.as_ref().map_or(seven::HOT_DEFAULT, seven::hot_colour),
                 lit: (lit * 255.0).round() as u8,
@@ -368,7 +372,11 @@ pub fn paint_bar(fb: &mut Framebuffer, fonts: &Fonts, bar: &Bar) -> BarLayout {
             if let Some(t) = task {
                 slot.windows = bar.task_windows.get(t).copied().unwrap_or(1);
                 slot.progress = bar.task_progress.get(t).copied().flatten();
-                slot.flash = bar.task_flash.get(t).copied().flatten().filter(|_| bar.tasks.get(t).is_some_and(|task| task.state != TaskState::Active));
+                if aero {
+                    slot.flash = bar.task_flash.get(t).copied().flatten().filter(|_| bar.tasks.get(t).is_some_and(|task| task.state != TaskState::Active));
+                } else {
+                    slot.flashing = bar.tasks.get(t).is_some_and(|task| task.state == TaskState::Flashing);
+                }
             }
             if let SlotOf::Pinned(k, None) = *s {
                 slot.launch = bar.seven_launch.filter(|l| l.0 == k).map_or(0, |l| l.1);
@@ -504,16 +512,25 @@ mod tests {
         assert!(boxes(&Vec::new(), Some(PointerPart::Clock), false).1 > off.1, "the clock's at once");
     }
 
-    /// A running program's button under the pointer gets Windows 7's light in its picture's
-    /// colour, strongest at the pointer's column (and the pointer moved, the light with it).
+    /// Under Aero a running program's button under the pointer gets Windows 7's light in its
+    /// picture's colour, strongest at the pointer's column (and the pointer moved, the light with
+    /// it); Windows 7 Basic none.
     #[test]
     fn a_running_button_under_the_pointer_lights_in_its_colour() {
         let regular = crate::text::Font::parse(include_str!("../tests/fixtures/tahoma-11px.font")).unwrap();
         let bold = crate::text::Font::parse(include_str!("../tests/fixtures/tahoma-11px-bold.font")).unwrap();
         let fonts = Fonts { regular: &regular, bold: &bold };
         let red = Icon { width: 32, height: 32, pixels: vec![0xFFFF_0000; 1024] };
-        let plain = Bar { tasks: vec![task(TaskState::Normal)], big_icons: vec![Some(red)], clock: "3:45 PM".into(), ..Bar::default() };
+        let glass = Some(Framebuffer::new(800, 40, 0xFF4A_6A8A));
+        let plain = Bar { tasks: vec![task(TaskState::Normal)], big_icons: vec![Some(red)], clock: "3:45 PM".into(), seven_glass: glass, ..Bar::default() };
         let r = bar_layout(&fonts, 800, &plain).tasks[0];
+        // Windows 7 Basic: no light (its rule was never measured there).
+        let basic = |glow: Vec<(PointerPart, f32, i32)>| {
+            let mut fb = Framebuffer::new(800, 40, 0);
+            paint_bar(&mut fb, &fonts, &Bar { pointer: Some(PointerPart::Task(0)), glow, seven_glass: None, ..plain.clone() });
+            fb.pixels
+        };
+        assert_eq!(basic(vec![]), basic(vec![(PointerPart::Task(0), 1.0, r.x + 3)]), "Basic has no light");
         let painted = |glow: Vec<(PointerPart, f32, i32)>| {
             let mut fb = Framebuffer::new(800, 40, 0);
             paint_bar(&mut fb, &fonts, &Bar { pointer: Some(PointerPart::Task(0)), glow, ..plain.clone() });

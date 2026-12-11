@@ -1,4 +1,4 @@
-//! What one frame of the 7 bar costs, part by part, at the owner's screen width (2560): the
+//! What one frame of the 7 bar costs, part by part, at a 2560-pixel-wide screen: the
 //! magnifier's read of the screen behind it, the glass's blur, the bar's drawing and enlarging,
 //! and the frame clock's pace (`DwmFlush`, `frame.rs`) next to a 15 ms `SetTimer`'s. Reads the screen only
 //! (an unshown magnifier); clicks and moves nothing. `cargo run --release --example frame_cost`.

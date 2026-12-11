@@ -1676,9 +1676,9 @@ fn theme_form(_p: &Properties) -> &'static ThemeForm {
 
 /// The XP style's group under the Size group: its two option buttons on one row, and the plain
 /// line under them (the group 57 high). The 7 style's: the Aero list, Transparency and Thicker lines
-/// (59 high, so that it fits under the six looks).
+/// (57 high as XP's, so that it fits under the seven looks).
 const XP_GROUP_H: i32 = 57;
-const SEVEN_GROUP_H: i32 = 59;
+const SEVEN_GROUP_H: i32 = 57;
 /// In the 7 style's group: the Aero list (as the Size group's lists), Transparency beside it,
 /// Thicker lines under them.
 const AERO_FIELD_W: i32 = 108;
@@ -1702,8 +1702,8 @@ const LIST_X: i32 = 92;
 /// An open list's rows (as Shut Down's in Windows 2000).
 const DROP_ROW_H: i32 = 13;
 
-/// Where drop-down list `list` opens: under its field (over it when there is no room under it,
-/// as Windows' lists open), at least as wide as the field and as its widest entry, kept inside
+/// Where drop-down list `list` opens: under its field (the Aero list over it when there is no room
+/// under it), at least as wide as the field and as its widest entry, kept inside
 /// the window.
 fn drop_frame(font: &Font, p: &Properties, list: Part) -> Option<Rect> {
     let field = match list {
@@ -1719,7 +1719,9 @@ fn drop_frame(font: &Font, p: &Properties, list: Part) -> Option<Rect> {
     let w = field.w.max(widest);
     let x = field.x.min(SIZE.0 - 4 - w);
     let h = choices.len() as i32 * DROP_ROW_H + 2;
-    let y = if field.bottom() + h > SIZE.1 - 4 { field.y - h } else { field.bottom() };
+    // Only the Aero list, the 7 style's, opens over its field (as Windows' lists do with no room
+    // under them); the classic looks' lists open downward as they always have.
+    let y = if list == Part::AeroList && field.bottom() + h > SIZE.1 - 4 { field.y - h } else { field.bottom() };
     Some(Rect::new(x, y, w, h))
 }
 
@@ -1929,7 +1931,7 @@ pub fn layout(p: &Properties, fonts: &Fonts) -> PropertiesLayout {
             } else if p.seven() {
                 parts.push((Part::AeroList, aero_field(g)));
                 parts.push(check(Part::Check(Check::Transparency), TRANSPARENCY_X, g.style_y + 18));
-                parts.push(check(Part::Check(Check::ThickLines), 36, g.style_y + 38));
+                parts.push(check(Part::Check(Check::ThickLines), 36, g.style_y + 36));
             }
         }
         Page::OwnTaskbar => {

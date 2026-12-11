@@ -48,7 +48,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
     seven("seven/task-progress-red-pm", include_bytes!("../assets/seven/task-progress-red-pm.rgba")),
     seven("seven/task-progress-marquee-pm", include_bytes!("../assets/seven/task-progress-marquee-pm.rgba")),
     // 121x80 cells of 2 bytes: the light Windows 7 draws in code over a running program's button
-    // under the pointer (its "colour hot-track"), measured on the Reference VM (Windows 7
+    // under the pointer (its "colour hot-track"), measured on the contributor's VM (Windows 7
     // Ultimate, Aero, 100%) from one-colour test pictures at every pointer column: for each pixel,
     // the share of the picture's colour and the share of white plus 64 (both of 255; a white share
     // below 0 darkens), the pixel then `bar * (255 - colour - white) + colour * c + 255 * white`
