@@ -128,8 +128,9 @@ RetroBar and 98.css do the same).
 | **Flashing** button | raised bevel, face = flashing face, text = flashing text, regular weight | same | RetroBar `TaskButtonFlashing` |
 | First button | x = 60 | x = 61 | derived; Screenshot S2 (95) |
 | **Dragged** button (Bevel95's own: no Windows before 7 dragged task buttons) | its look from before the press (raised, or the Active look for the window in front, its checkerboard moving with it); the pressed point stays under the pointer, 1x pixel for 1x pixel; it stops at the row's ends; drawn over the others; it takes the place its middle is over (the line between two places is the middle of the gap between them) | same | ours (PROVISIONAL), `tasks::drag_step` |
+| Windows 7's dragged slot | held: it moves once the pointer goes more than 12 pixels sideways at 150% (8 at 100%); then it follows the pointer from where it is, a pinned slot and a running one alike; **it goes past the last slot, along the band's empty part, to the band's end** (its right edge 11 pixels before the language button at 150%; our rule: the end of the slots' room), never left of the first slot nor over Start or the notification area; the pointer off the bar (above it, even 150 pixels) or past the ends, it keeps following along the bar only, no Jump List; let go past the last slot it settles in the last place; drawn over the others | — | Windows 7 at 150%, 2026-12-08 and 2026-12-10, `tasks::drag_step_to`, `bar::seven_drag_end` |
 | Sliding buttons | a neighbour whose place changes, the dragged button at its release, every button after Esc: **100 ms**, quick at first and gentle at the end (quadratic ease-out: three quarters of the way at half the time), whole 1x pixels | same | ours (PROVISIONAL), `tasks::SLIDE_MS` |
-| Repaint while dragging or sliding | the task area only: at each move of the pointer and on a 15 ms timer (Windows' timers come about every 16 ms; measured live: 396 steps in 6.5 s), stopped at rest | same | ours, `bar::MOTION_MS` |
+| Repaint while dragging or sliding | the task area only: at each move of the pointer and at each of the screen's frames (the frame clock, `frame.rs`: DWM's frames, at least 12 ms apart; a 15 ms timer came every 15.5 ms on average, 30 at worst, out of step with the screen), stopped at rest | same | ours, `frame.rs` |
 
 ## Notification area and clock
 
@@ -2287,6 +2288,19 @@ the top-left half are treated as a scaled fallback (including 60, 72, 96 and 128
 Large artwork and centred padding are retained. The 48px list keeps its existing 32px
 corner cutoff. The rule does not crop or enlarge an icon's contents.
 
+## XP's and 7's Start menu: the account's own picture (2026-12-09, `platform/win/src/account_picture.rs`)
+
+- The user tile shows the signed-in account's own picture, as XP and 7 show the account's picture there: the file
+  Windows 10 and 11 name in HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\<SID>, value
+  Image96 (else the next larger, else the largest smaller), read on a thread of its own at the bar's start and
+  looked at again at each opening (a changed picture shows at the next one).
+- Its centre square (a wider picture loses its sides, a taller one its top and bottom), each pixel the average of
+  what it covers (`Icon::square`): 7's at 48, 60, 72 or 96 (3/4 of the 64, 80, 96 or 128 frame, an eighth in,
+  under the frame's glass, as the stock picture); XP's at 48, at 9,9 in its 62 square frame, as the stock one.
+- No picture (none set, its file gone or unreadable): the stock ones as before, 7's flower and XP's chess.
+- Not measured: how XP and 7 themselves shrink a picture chosen at another size (both stored it already fitted:
+  XP at 48, 7 at 128); the area average is Bevel95's.
+
 ## XP's and 7's notification pictures (2026-12-03)
 
 From the owner's own XP SP3 and 7 SP1 files (their 32-bit images, straight alpha; decisions.md, "XP's and
@@ -2412,6 +2426,30 @@ the notification area and the pointer; the "»" in three).
 - **Not drawn by Bevel95** (captured): the unlocked bar (34 rows from y 566, TaskbarSizingBarBottom; the
   grip TaskbarGripper.bmp 6x16 at x 106..111, y 576..595; the first button at 116), Show Title, Show Text,
   Large Icons (the bar 46 rows), two rows, dragging an icon (a black insertion mark).
+
+## Windows 7's notification icons dragged (measured 2026-12-10 on Windows 7 Ultimate SP1 at 100% and 125%, `core/src/seven/tray_drag.rs`, `platform/win/src/tray_drag.rs`)
+- A program's icon held with the left button, on the bar or in the box, is dragged once the pointer is more than
+  4 pixels from the press (5 drags, 4 does not), at both scales.
+- The dragged icon's picture follows the pointer at 50%, its bottom right corner at the pointer (top left = pointer
+  less the picture's size). The icon itself stays in its place, as it was, until the drop; nothing slides.
+- Over the arrow the box opens at once (and stays open); the box also stays open when the drag leaves it.
+- The insertion mark is a black I-beam 6 pixels wide whatever the scale (first and last rows 6, the next ones in 4,
+  the stem 2). In the box: the cell's height (32 rows at 100%, 40 at 125%), its stem in the middle of the gap after
+  the icon before. On the bar: from the bar's third row to its last (38 rows at 100%, 46 at 125%), its stem 4
+  pixels after the icon before; there the glass shows through the black (lit 1D4673 to 255B95; Bevel95 draws it
+  light blue at 25%, PROVISIONAL: fitted on that one colour). Over the arrow: last in the box.
+- The mark stands before the icon whose cell (its picture and half the gap after it) the pointer is over, also
+  over the cell's right half.
+- Let go on the bar or in the box: the icon is there at once (no motion), shown on the bar or hidden in the box,
+  the box laid out again in place. Let go elsewhere, or Esc: nothing changes (the box stays open).
+- Windows remembers the order; Bevel95 keeps it in `notification-icons.txt` (`order` lines after the choices).
+- The system icons (Action Center, network, volume, power) drag like the others: reordered among the programs'
+  icons, into the box over the arrow and back; dropped right of the last icon (before the clock) an icon goes
+  last (measured 2026-12-10). Bevel95's own network and battery icons and Windows' volume icon do the same,
+  shown unless dragged into the box (`hide` lines; `id:1` and `id:2` with no program are Bevel95's own).
+- The icon's program hears nothing at the press: at a release without a drag (a click, or a press held 1.5 s
+  without moving) it gets WM_LBUTTONDOWN, WM_LBUTTONUP (and NIN_SELECT for a version 4 icon) all at once; after a
+  drag, nothing (spied with a version 0 and a version 4 icon, on the bar and in the box).
 
 ## Windows 7's box of hidden icons: the Customize line (2026-12-04, GitHub issue 13)
 
@@ -2573,6 +2611,279 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
   drawn from the PCs' test files' facts, 15 photographs of the live windows); 98's Location reads "C:\Test" in the
   captures taken after its window was refreshed, "C:\TEST" before.
 
+## Windows 7's Aero glass (measured 2026-12-08 on Windows 7 Ultimate SP1, `core/src/seven/glass.rs`)
+
+- Sources: the Windows 7 VM's captures (1349x715 and 1920x955, 100%) over black, white, single lines and noise
+  forms behind the taskbar, for the 16 colour presets and Sky at ten intensities, with transparency on and off;
+  the colours as DWM keeps them (`HKCU\Software\Microsoft\Windows\DWM`); aero.msstyles' own pictures.
+- The glass over a blurred background pixel `b`: `b * blur + C * color + C * Y(b) * afterglow` per channel, the
+  three balances in hundredths (DWM's `ColorizationBlurBalance`, `ColorizationColorBalance`,
+  `ColorizationAfterglowBalance`), `C` the colour, `Y` the Rec. 709 luma (0 to 1). Exact on the captures over
+  plain colours.
+- The blur: a 15-tap kernel down (sum 201) and a 21-tap kernel across that goes by the column's phase from the
+  region's left (`x % 4`); it reads 10 columns and 7 rows past the bar, the screen's edge pixels repeated.
+- The 16 presets (colour, then colour, afterglow and blur balances): Sky 6B74B8FC 8/43/49 ... Frost 54FCFCFC
+  5/35/60 (the list: `PRESETS`). The balances follow the colour's alpha `p` (percent): afterglow `5 + (p - 10) *
+  4/3` up to 40%, then `45 - (p - 40) * 4/3`; blur `50 - (p - 40) * 2/3` from 40%; colour the rest (whole numbers,
+  cut).
+- Transparency off: one colour, `share = (p - 10) * 4/3` cut to a whole number, the colour that share of the way
+  from grey 223 (77 of the 78 channels of 26 captures exact, one 1 off).
+- The reflection, in both: aero.msstyles' DWM atlas (STREAM 971, 1357x780), DWMWindow part 40 at (555, 0, 1357,
+  604), stretched over the whole screen (nearest pixel), laid over the glass and under the theme's pictures at 3/4
+  of its alpha; it is streaks of white and of black. Within 1 for 99% of the channels.
+- Over the glass: TaskBar2Composited::TaskBar part 1 (picture 845, margins 0, 0, 2, 0) at the zones,
+  TaskBand2Composited::TaskBand2 part 1 (picture 1028, margins 39, 39, 2, 0) between them; the task buttons are
+  TaskBand2's own (1014; TaskBand2Composited overrides only parts 1 and 2); the orb at 100% is explorer.exe's
+  6805 at (0, -7); Show desktop solved from the captures over black and white.
+- Read: Bevel95 reads the screen behind the bar through Windows' magnifier with the bar left out of the
+  magnifier's picture (the bar stays in screen captures), on a thread of its own (`glass::serve`), which makes every
+  read of the program (the magnifier serves only the first thread that used it: on a second one
+  `MagSetImageScalingCallback` fails, 2026-12-10). Only under Aero with transparency on: the thread starts at the
+  first glass asked for, the WinEvent hooks are set only while the bar has clear glass. It reads only on an event (a
+  window moves, shows, hides or comes to the front; the bar moves or changes colour), then at most every 16.7 ms (a
+  60 Hz screen's frame) until 30 reads in a row find the same picture, and then sleeps; never while the bar is
+  hidden, auto-hidden, behind a fullscreen program or switched to Windows' taskbar. Each change is blurred there and
+  the bar painted; the bar's thread never waits on a read (until the glass is ready, the last one at the bar's size
+  or the one colour stands in). A read at the bar's size (2,580×47) takes 13.3 ms
+  (2026-12-10, `examples/frame_cost.rs`: four of a 300 Hz screen's frames; 1 to 4 ms of processor), the blur 3 ms.
+  Its magnifiers are made again when the windows left out change (a magnifier that has read takes a new list about
+  100 ms later, and the glass showed a preview just opened). One magnifier for each size read (the bar's, the
+  previews', a flyout's; three at most, the one read least lately made again): making one takes about 70 ms.
+- Left out of every read as well, as DWM shows no window above the glass: Bevel95's previews, box of hidden icons,
+  Jump List, flyouts and every menu (since 2026-12-09: the bar's right-click menu, which stands over the bar's top
+  rows, showed blurred in the glass as a glow round the menu).
+
+## Windows 7's flyouts' Aero frame and the Aero box of hidden icons (measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/seven/flyout.rs`, `overflow.rs`)
+
+- Sources: the Windows 7 VM's captures at 96, 120, 144, 168 and 192 DPI (1920x1080 and 3024x1608), active
+  captionless test windows with a sizing border (100 to 500 rows high) and the box of hidden icons with one and
+  five icons, each over a black and a white desktop and over glass sheets (windows whose whole client is glass)
+  of known pixels; aero.msstyles' DWM atlas (STREAM 971). The core's frame equals the eight boxes' captures within
+  0.20 of a unit on average, more than 2 off on at most 7 pixels, the worst 6 (a bottom corner at 96 DPI).
+- The frame: 8, 9, 11, 12, 13 pixels each side at the five DPIs; from outside a dark line (glass 0.197, nothing
+  added), a light line (glass 0.197 and 204 added), the glass, a light line (glass 0.43, 144 added), a dark line
+  (glass 0.427, 14 added). Its corners and the shadow round it (13, 12, 17, 19 pixels left, top, right, bottom,
+  the same at every DPI) as a nine-grid of DWM's pixels per DPI (`art/assets/seven/dwm-frame-*.bin`: the
+  background's share, the glass's, the colour added and a flag byte), the window's corners 24 square.
+- The reflection over a window's glass (and its light lines, not its dark ones): DWMWindow part 40 stretched over
+  the screen as for the bar, moved across by an eighth of the window centre's distance from the screen's middle
+  (`u = (x - (cx - SW / 2) / 8) * 802 / SW - 0.5`, `v = y * 604 / SH - 0.5`), read bilinear, at 0.9 of its alpha.
+  Within half a unit rms on eight glass sheets (six at 3024x1608, two at 1920x1080). No parallax down.
+- The white over the same: `1 - (1 - glow) * (1 - band)`, the glow DWMWindow part 34's first picture (228x175
+  alphas) at 0.75, unscaled from each top corner (the left one on the left half, mirrored on the right half), the
+  band part 43's first picture (118 rows) stretched linearly from row `B - 1` down to row `(H + 2B - 5) / 4`, its
+  last two rows (3, 3) under it. The bottom corners' pixels each take their own share (most all of it, the outer
+  light arc none, two pixels about half).
+- PROVISIONAL: on windows taller than about 250 rows the band's last rows are up to 10 darker than Windows' (a
+  500-row window at 168 DPI); the box is never that tall.
+- The box (100 / 125 / 150 / 175 / 200%): the face as the Basic box's (white; the cells twice the notification
+  icon, as many columns as the square root rounded up; 8 columns left of the cells, 10 right, 7 rows above and 7
+  below, at every scale), at least as wide as the link and 31 (the link 66 / 79 / 96 / 113 / 128 wide), the cells
+  centred in it (the half to the left); the Customize band 43 / 48 / 53 / 58 / 60 rows, the link's ink 17 / 19 /
+  21 / 22 / 23 rows down it and one column right of the link's centred place. Faces measured: one icon 97x89,
+  110x102, 127x115, 144x128, 159x138; five icons 114x121, 138x142, 162x163, -, 210x202.
+- Its window is the face and the frame (one icon at 100%: 113x105), centred on the arrow's picture, its bottom
+  8 / 10 / 12 / 14 / 16 rows above the bar's top. The Basic box keeps its one-pixel frame 646464 and its bottom row
+  on the row above the bar (a capture at 100%).
+- Not matched yet: the link's letters (Windows' ClearType fringes differ from Bevel95's Segoe UI on 259 to 556
+  pixels of the link; its ink's place and size are Windows').
+
+## Windows 7's language button (measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/seven/mod.rs`, `platform/win/src/language.rs`)
+
+- Sources: the Windows 7 VM with French (France) and English (United States): the bar over black and white
+  backdrops at 96, 120, 144 and 192 DPI, and at 96, 120, 144 and 192 the button at rest, under the pointer,
+  pressed and its menu; aero.msstyles picture 1046 (13x174, 6 states of 29 rows: normal (empty), hot, pressed,
+  disabled, checked, hot checked); msctf.dll / msutb.dll's strings ("Show the Language bar").
+- When: while Windows has more than one keyboard layout (GetKeyboardLayoutList); with one, no button. Its letters
+  are the window in front's language (its thread's layout, followed every tick): the first two letters of the
+  locale's abbreviated name (FRA, ENU, DEU: FR, EN, DE).
+- The band: from the programs' band's end (their fade ends at its left) to the notification area, 35, 40, 47,
+  (52), 58 wide for "FR" at 96, 120, 144, (168), 192 DPI; on the zone's own colour. Other letters: wider or
+  narrower by their ink.
+- The letters: white, ClearType, their ink 11, 11, 12, (12), 13 in from the band's left and their tops 13, 17, 20,
+  (23), 26 rows below the bar's top. Windows 7's are a smaller Segoe UI from 120 DPI (cap height 9, 10, 12, 15
+  rows at 96, 120, 144, 192, where 9 pt gives 9, 11, 13, 17); the style draws its 9 pt letters (Windows 7's
+  ClearType blend): at 96 DPI 77 of the band's 1 400 pixels more than 24 units off, the ink a column narrower.
+- The box under the pointer and pressed: picture 1046's states 1 and 2 (premultiplied), a nine-grid of sizing
+  margins 6, 6, 15, 13; 7 in from the band's left, 20, 24, 28, (32), 36 wide and 26, 30, 34, (38), 42 high (its
+  first and last rows empty), centred in the bar's height less 4 (top 5, 7, 9, (11), 13). Lower than its margins
+  (26 rows at 96 DPI), the margins are squeezed in proportion (the top one to 15 x 26 / 28 rounded down, 13 rows),
+  each by nearest neighbour: Windows 7's rows 0-2, 4-10, 12-14, 16-28 (each captured row within
+  2 units of that row laid over the bar).
+- The tooltip under the pointer: the language's English name ("French (France)").
+- A left click opens the menu at the pointer: one entry per language, its two letters before its name ("FR
+  French (France)", "EN English (United States)"), the window in front's checked, a separator, "Show the Language
+  bar". Choosing a language switches the window that was in front (WM_INPUTLANGCHANGEREQUEST). Windows 7's menu is
+  the text services' flat menu, at 96 DPI 178 x 77: border 646464, a gutter F2F2F2 38 wide (the check's ink at
+  5..11, the letters' at 21), the face FDFDFD (names' ink from 45), entries 23 rows, the separator 6 (its line on
+  the third), the entry under the pointer 3399FF framed C0DDFC, Segoe UI 9 pt black; at 192 DPI the gutter
+  barely grows and the letters run into it.
+- Not done (shortcuts): the style's menu is its Windows 7 popup menu with the names only (not the flat menu, no
+  letters in the gutter, no "Show the Language bar"); a language with several layouts lists each layout ("English
+  (United States) - French") where Windows 7 adds a keyboard button beside the language's; the button looks the
+  same while its menu is open; the other looks (95/98/2000's indicator, XP's language bar) show nothing.
+- PROVISIONAL: 168 DPI (between its neighbours); the letters' font from 120 DPI.
+
+## Windows 7's bar tooltips (measured 2026-12-10 on Windows 7 Ultimate SP1, `platform/win/src/tip.rs`)
+
+- Sources: the Windows 7 VM at 96 DPI (Aero): captures of the tooltips of Start, pinned Internet Explorer,
+  Show desktop, the hidden icons' arrow and the clock, and films of them coming and going (about 100 ms a frame).
+- Texts: "Start", a pinned program's shortcut name ("Internet Explorer"), "Show desktop", "Show hidden icons",
+  the clock's long date; under Aero a running program's button shows its previews and no tooltip.
+- Size: the theme's tooltip (`seven::popup`), the letters plus 13 wide and 20 high (the clock's: plus 12, 21).
+  A drop shadow of 3 pixels right and below is not drawn.
+- Place: at the pointer's x (Start 27 for the pointer at 27; the arrow likewise), its bottom edge on the top of
+  the thing it names: Start's button stands 7 rows above the bar (the box's last row 8 above the bar), Show
+  desktop's and the clock's last row just above the bar, the arrow's 2 rows into it; a pinned program's is
+  centred over its button wherever the pointer is on it (x 40..138 over the button 59..118); all kept 1 inside
+  the screen's right edge.
+- Timing: Start, the clock and the others after the double-click time (500 ms), a pinned program after about
+  1.5 s (three times it); a fade in from nothing over about 200 ms; gone at once when the pointer leaves, and
+  after about 5 s (ten double-click times) if it stays.
+- Not done: other DPIs (sizes scaled, PROVISIONAL); the Basic look's tooltip of a running button (its label,
+  unmeasured); the shadow.
+
+## Windows 7's property sheets: Bevel95 Settings and Taskbar Properties under the 7 style (2026-12-09, `core/src/aero_controls.rs`)
+
+Under the 7 style both sheets wear Windows 7's look; 95, 98, 2000 and XP draw them as before (their goldens
+unchanged). The window host gives them `theme::WIN7_DIALOGS` (`platform/win/src/kit.rs` `sheet_look`); the other
+kit windows keep the bar's look.
+
+- **Layout**: 2000's, unchanged. Windows 7's own Taskbar and Start Menu Properties (explorer.exe.mui DIALOG 6,
+  205, 10) are 252 x 218 dialog units in MS Shell Dlg 8 pt with DS_SHELLFONT, which Windows 7 maps to Tahoma 8 pt
+  (11 px), 2000's font: the same pixels for the same dialog units. Their own pages are not reproduced: the sheets
+  keep Bevel95's pages.
+- **Colours** (`WIN7_DIALOGS`): face F0F0F0, 3D light E3E3E3, highlight FFFFFF, shadow A0A0A0, dark shadow
+  696969, selection 3399FF with white; a grayed label is not etched.
+- **Controls** (`aero_controls`, aero.msstyles' own 96-DPI pictures drawn by the theme rule `xp::paint_part`):
+  Button part 1 (push button: 6 states of 23 rows, sizing margins 6, 6, 5, 5, the default button's state 5,
+  text black, grayed 838383), 2 (radio button, 8 states of 13), 3 (check box, 20 states of 13; their grayed text
+  6D6D6D), 4 (group box: 5 x 6, margins 2, 2, 2, 3, tiled, line D5DFE5, caption black on a gap in the line);
+  ComboBox part 5 (a drop-down list: 4 states of 21, margins 3, 3, 4, 4) with part 6's glyph (a 7 x 4 arrow,
+  black, AFAFAF grayed); Tab part 1 (5 states of 19, margins 2, 2, 13, 4; the tab in front its state 3, one row
+  taller so that it opens into the page, the first tab keeping the pane's left line as part 2 does); the pane
+  (part 9) an 898C95 line round a white page (part 10), the line 2 columns short of the page's right edge and 1
+  row short of its bottom (white beyond). The pictures hold premultiplied colours (the combo's corners prove it:
+  5C5C5C at alpha C8 over white gives 939393); DWM's atlas holds straight ones. The focus rectangle is
+  DrawFocusRect's: every other pixel XORed with F0F0F0, one row taller than the text above and below. The lists: ListView's 828790 border with a white line
+  inside. Hot states follow the pointer as under XP.
+- **Frame, Aero**: DWM's frame (`seven::flyout::paint_around`, the flyouts' measured nine-grid, round the client
+  rather than the frame's inside so the caption is glass too) over the glass behind the window (with Enable
+  transparency, the screen behind it blurred and coloured, see "The glass follows" below; without, or until it
+  is read, one colour: the opaque colour); the caption (rows 6 to 27) is glass as the frame's side is below its corner,
+  with the side's glow and the reflection, the top's two inner lines then just above the client (matched to 1 level
+  over the contributor's VM's own desktop); the title in Segoe UI 9 pt ClearType black (the contributor's VM's GDI letters,
+  `text::segoe_caption`, laid out at Segoe UI's unrounded design advances, 12 px to the em, each letter
+  at the next whole pixel: GDI's rounded advances run 3 pixels short over the title) on a white glow, a blurred box round the
+  title's line rather than round each letter (fitted within 0.05: 0.42 inside, Gaussian edges 8.2 pixels across
+  and 2.5 down, from 4.1 left of the title to 0.6 past it, 1.3 above its cell to 2.4 below); the sheet's icon
+  (imageres.dll group 80, 16 x 16) at (8, 7). The X alone is DWMWindow part 9 (part 7 is the X of a group; its
+  left edge differs), part 10 when the window is not in front, glyph 12 from the DWM atlas (STREAM 971), states
+  normal, hot, pressed, and its glow when hot (part 11). No "?": Windows 7's sheet has none.
+- **Dialog letters**: ClearType Tahoma 11 px (`text::tahoma_cleartype`, captured black on white on the contributor's VM); GDI
+  clips the first letter's left fringe at the text's left edge, and where two letters' cells overlap their
+  levels add (they are not maxed). The advances are the aliased Tahoma 11's.
+- **Measured** (Windows 7's Taskbar and Start Menu Properties, 96 DPI): window 414 x 461, client from (8, 30)
+  398 x 423 (frame 8 left, right and below; 30 rows above); the X 49 x 21 over x 359 to 407 (6 from the right
+  edge), rows 0 to 20, its picture's padding column and row clipped, the glyph at (19, 3) in it; the title's ink
+  from x 29 (after the sheet's 16-pixel icon at (8, 7)), capitals on rows 10 to 18.
+- **Frame, Basic** (Aero off): uxtheme's Window parts from aero.msstyles: the caption 934, the frame's sides 941 and
+  942 and bottom 940, the close button 936 with its 96-DPI glyph 937; their second state (the X's last four) when
+  the window is not in front. Measured on the contributor's VM's sheet with DWM's frame turned off for it
+  (DWMWA_NCRENDERING_POLICY): the X 31 x 17 at 10 from the right and 10 down; the icon at (10, 10), lighter than
+  DWM's (solved from the sheet in front and behind); the title at (30, 11) at GDI's whole-pixel advances, no glow,
+  434E54 when not in front. Active and hot: 20 frame pixels differ (the icon's solved edges); behind: 865 (the
+  title's 434E54 ClearType blend, `cleartype.rs`).
+- **Open drop-down list** (`open_list`, the contributor's VM's Taskbar location list): top line ABADB3 (corners EAEBEC),
+  sides DBDCE3, bottom E3E9EF (corners F6F6F8), rows of 13, the one under the pointer 3399FF with white text,
+  the text two pixels in and clipped at the row (its first ClearType edge shows); the drop shadow black at 0.443
+  at most, fading out over 5 pixels right and below, in over 5 from 5 in from the left and top.
+- **Scroll bar** (`scroll_bar`, ScrollBar parts 1 with glyph image 718, 3 with gripper 9, and track 6): exact
+  on the contributor's VM's Customize Start Menu list at 17 wide; Bevel95's bars are 16 wide, so the pictures' middle column
+  is left out (PROVISIONAL).
+- **Motion** (measured 2026-12-10 on a clone of the contributor's VM: Taskbar and Start Menu Properties at 96 DPI, films of
+  full-screen frames at about 30 a second; `core/src/aero_motion.rs`): Windows 7's controls cross-fade, linearly,
+  from what they showed to their new state's picture (uxtheme's buffered-paint animations), over the time
+  aero.msstyles gives for that pair of states: its TRANSITIONDURATIONS (TMT 6000, an INTLIST: the number of
+  states, then milliseconds from each state, row, to each state, column), read as data from the VARIANT NORMAL
+  table. Button part 1 (push button; normal, hot, pressed, disabled, defaulted, defaulted animating):
+  normal to hot 225, hot to normal 1000, to pressed 150, pressed to normal or hot 225, disabled to normal 375,
+  defaulted to hot 225, hot to defaulted 1000, defaulted to defaulted animating 1000. Part 2 (radio button):
+  hover 225 both ways, pressed 150 or 225, checking at once (unchecked pressed to checked hot 0), the
+  unchecked one fading 225. Part 3 (check box): hover 225, pressed 100, checked 100 (unchecked pressed to
+  checked hot). ComboBox part 0 (the drop-down list's): 225 in, 635 out, 150 pressed. Filmed: the push button
+  in about 225 and out about 1000 (16 even steps), the check box pressed and checked in about 100 each, the
+  drop-down list in 225 and out about 640. The default button at rest pulses between its state and the next,
+  1000 ms each way (linear; 2 seconds round, filmed), while its window is in front. The tabs change at once
+  (filmed: in and out the same frame; their theme data says 750 ms for every pair, which the tab control does
+  not use). Not faded (no durations, or not filmed): the group box, the scroll bar, the caption's X (DWM's own
+  fade, not measured). A change during a fade starts again from what shows then; the button's label is drawn
+  over the fade, not in it. Bevel95 paints a frame every 15 ms while anything fades (about 1 ms a paint at 96
+  DPI with the frame kept: `PropertiesWindow` paints DWM's frame again only when its glass or the X
+  changes), and not otherwise. The pulse is painted in steps of 100 ms, the default button alone
+  (`PropertiesWindow::pulse_at`).
+- **Hot area** (the contributor's VM, 2026-12-10): a check box or radio button lights (hot, pressed) while the pointer is
+  anywhere on the control, its label too, not only on the box (`aero_controls::lit_by`).
+- **The caption's X, measured again** (the contributor's VM at 96 DPI, 2026-12-10, `xcmp` of the X's 49 x 21 against
+  Bevel95's): its row 0 is the frame's dark top line (the picture shows from row 1); the glyph's picture
+  repeats its outer columns, DWM shows the 11 middle ones (ink from column 20 to 30); the glow lies under
+  the button both hot and held. Within 7 levels on average at rest, hot and held (the rest is the glass
+  behind, which differs); not in front, the X's shape matches and only the inactive glass differs (as
+  above). DWM fades it: hot in about 100 ms, out about 175 (filmed: the glow goes at once, the rest in
+  about 150), held at once (`aero_motion`, "caption close").
+- **Corners**: the window is shaped (a region, `Form::cut_rows`) to the frame's own round corners, the
+  pixels where DWM's frame has no glass (`seven::flyout::cut_rows`: 5, 3, 2, 1, 1, 1 columns at the top
+  corners and the same at the bottom ones), so what is behind shows there, as on Windows 7; Windows 11's own
+  rounding is turned off for it (DWMWCP_DONOTROUND). Not compared with the contributor's VM pixel by pixel.
+- **Opening and closing** (`core/src/seven/window_anim.rs`, `platform/win/src/window_anim.rs`): DWM's
+  animation, filmed on the contributor's VM: opening, the window grows from 0.9 to its size and fades in, linearly, in
+  about 160 ms (145 at 96 DPI, 170 at 200%), about its middle column and a point about a fifth of the way
+  down (23%, 17%); closing, it shrinks to about 0.93 by the square of the time towards a point 77% down and
+  fades out late (1 - t^6), in about 190 ms (filmed at 200% only). Drawn by a see-through picture of the
+  window over it (the window unseen until it has grown in) or where it was; Windows 11's own animation is
+  turned off for the window (DWMWA_TRANSITIONS_FORCEDISABLED) under the 7 style only. Under Aero only:
+  Windows 7 Basic had no such animation (its windows show and go at once), and other looks keep Windows' own.
+  PROVISIONAL (few films at the contributor's VM's pace); minimizing not measured (the sheets have no minimize).
+- **The glass follows** (`platform/win/src/properties_window.rs` `ask_glass`): only under Aero with Enable
+  transparency (never under Basic, nor with transparency off). The screen round the window (the bar and the
+  window itself left out) is read on the bar's glass thread (`glass::read_later`), never waited for: the frame
+  keeps its last glass meanwhile. A read is asked when the window opens or moves, the look or colour changes,
+  or another window moves, shows, hides or comes to the front (the bar's window-event hooks, `glass::follow`);
+  one at a time, asked again meanwhile it reads once more. The glass is made again only when the screen, the
+  window's place or the colour changed, and then only the frame's four strips are blurred (the client covers
+  the rest: about a quarter of the window's area, each strip starting on a column of the blur's phase, so the
+  pixels are the whole blur's); a new glass is read once more, until two reads agree. Nothing changes: nothing
+  is read.
+- Other sizes: drawn at 96 DPI and enlarged with the window, as XP's skin is.
+- **Compared** (`core/tests/seven_sheets.rs`, ignored tests `compare_windows_7s_taskbar_page` with `VM_PAGE`
+  and `VM_MODE`, and `compare_windows_7s_scroll_bar`: Windows 7's pages drawn with these painters at the contributor's VM's
+  own control rectangles, over the contributor's VM's desktop). Taskbar page: client 1500 of 164,000 pixels differ (the
+  default OK button pulses, about 1340 caught mid-pulse; Apply's grey ClearType blend, 159). Start Menu page:
+  1560 (the same two). With the list open: 1640. Aero frame: most pixels within 1 to 2 levels; what differs
+  more is in the caption (the title's letters: Windows 7 places each at a fraction of a pixel, our letters are
+  whole-pixel captures; the glow's corners) and 1 to 3 levels in the side glow.
+- PROVISIONAL: the Aero frame when not in front (paler glass, a channel fit: Windows 7's inactive frame is not
+  the active one's glass with other balances, nor an affine of it; still far off); the Toolbars page (its tree
+  view) not compared; other DPIs enlarge the 96-DPI pictures; the fades' frames are 15 ms timer ticks (Windows 7's
+  own steps came at about 16 a second on the contributor's VM, which may be the VM's own pace); the radio button's and the
+  combo's pressed durations taken from the theme, not filmed; the pulse's phase starts when the window opens.
+
+## Windows 7's ClearType blend (measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/cleartype.rs`)
+
+- The 7 style's letters (Segoe UI with ClearType: the bar, the Start menu, the menus, the flyouts, the Jump List)
+  are laid over their background as a stock Windows 7 lays them: ClearType contrast 1200, Windows' default
+  (white on black 0, 58, 102, 144, 182, 219, 255 for the levels 0 to 6), measured on the contributor's Windows 7
+  VM. Until 2026-12-09 they followed the maintainers' Windows 7 Reference PC, which has the stock values but whose
+  emulator draws them differently (114, 155, 186, 212, 234): black on the menus' F0F0F0 gave 221, 200, 175, 145,
+  106 for the levels 1 to 5, a stock Windows 7 206, 171, 135, 96, 54.
+- The Vista look uses the same table (its Segoe UI letters and the Start menu's bold words), so its letters
+  changed with it. Vista has no golden pictures; only its private comparison sees the change.
+- The table (`art/assets/fonts/cleartype-blend.bin`): for each of the twelve inks the style draws with (00, FF, 6D,
+  57, 28, 45, 4B, 02, 15, 71, 70, C0, each as a grey), every background grey 0..=255 and every level, the value
+  GDI itself gave in the VM, drawing Segoe UI 12 px "WMag" into a 32-bit DIB (the levels from the same words white
+  on black); the value seen most often where a level gave two (0.7% of the readings). Checked on 144 coloured
+  backgrounds: 99.6% of 133 000 channels as the table says, the rest a step off.
+
 ## The look's mouse pointers (read 2026-12-08 from each Windows' own files; `art/src/system_pointers.rs`)
 Each Windows' default pointers, cut to their visible pixels: width x height and the hot spot (x, y) inside that cut,
 at 1x. Sources: 95's and 98's USER.EXE and 2000's and XP's user32.dll (CURSOR resources, 32 x 32, one bit; group
@@ -2670,3 +2981,51 @@ active caption 000080 with white text, inactive caption FFFFFF with black text, 
 | Run (3.1) | 378 x 161; "Command Line:" (MS Sans Serif 8 bold) at 10,44; field 10,61 235 x 20, black 1 px border, text 3 in, its cell 3 down; Run Minimized's box 10,95, its letters 18 right of the box, a row under its top; OK 294,34, Cancel 294,61, Browse... 294,89, Help 294,123, each 70 x 23; OK shown as the default only once something is typed (captures 11, 30b); at 36,51 from Program Manager's corner |
 | Menu check | VGA.DRV's check 1 in from the menu's border, 2 below the item's top |
 | Quick Search (3.1 dress, Bevel95's own) | Run's dialog 378 x 211: "Search for:" at 10,44, Run's field, a list box 10,89 235 x 106 (rows 13, 8 shown, MS Sans Serif 8 bold, no pictures), Run (default) and Cancel where Run has OK and Cancel; centred on the screen |
+
+## Windows 7's task buttons: progress and flashing (measured 2026-12-09 on a clone of the contributor's VM, `core/src/seven/mod.rs`)
+
+**Receiving progress.** ITaskbarList3 in each program finds the first `Shell_TrayWnd` and sends to
+the window in its `TaskbandHWND` property `WM_USER+64` (SetProgressValue: wParam the window,
+lParam done of 65534) and `WM_USER+65` (SetProgressState: 0 none, 1 indeterminate, 2 normal, 4
+error, 8 paused). Bevel95's stand-in tray carries that property pointing at its bar, so progress
+arrives with no injection; each message is passed on to Explorer's own taskband. A value turns a
+none or indeterminate state normal.
+
+**Progress** (100% and 125%), under the button's light and frame, over the bar: aero.msstyles
+TaskBand2 pictures 1018 (green, normal), 1020 (yellow, paused), 1019 (red, error), 1021 (the
+marquee), each 42x5 premultiplied, laid opaque as stored, rows stretched with margins 2 and 2,
+columns with 2 and 3 (yellow 2 and 2, the marquee 0 and 0). The fill is round(button width x done
+/ 65534) wide, at least 4; a fill narrower than the side margins draws them, ending at the fill's
+end (0 to 7% show the same 3-column sliver; 8% is 5 wide). The marquee is as wide as the button and
+crosses it from fully left to fully right in 1500 ms, linearly, again and again. Under the
+pointer and pressed, the button's light is laid over the fill; the front window's frame lies over
+it too. Checked within 2 levels outside the icon for green, yellow and red at 50% and 100%,
+inactive and in front.
+
+**Flashing** (100%). Windows sends HSHELL_FLASH and HSHELL_REDRAW in turn every 530 ms (the caret
+blink time; FlashWindowEx count n: n flashes then a last HSHELL_FLASH; FLASHW_STOP: one
+HSHELL_REDRAW; ForegroundFlashCount 7). Explorer draws a flashing button as the theme's orange
+(1014 state 7) laid under the running frame (state 1, also under the pointer and pressed: no frame
+change, no pointer light), with a light of 0xFFE466 (the measured hot light's shape, its middle
+one column right of the button's) between them. Each HSHELL_FLASH lights orange and light within
+50 ms; they hold 1050 ms; after the last one the button dims five times 2020 ms each (down, up,
+down, up, down) to half the orange and a sixth of the light, then in 2000 ms the light goes out
+and the orange becomes whole, and stays until the window comes to the front. An HSHELL_REDRAW
+lights both, then puts the light out in about 400 ms and the orange in 560 ms. PROVISIONAL: the
+mid-fade colours are within about 5 levels (two curves stand for Explorer's own fade), the flash at
+other scales, a progress and a flash together (Explorer showed one or the other; Bevel95 lays the
+orange over the fill).
+
+## Windows 7's task buttons: launch feedback, pin and unpin (measured 2026-12-10 on a clone of the contributor's VM at 100%, `core/src/seven/mod.rs`, `core/src/tasks.rs`)
+
+- **Launch feedback.** A pinned program that is not running, clicked: its slot shows the frame of
+  the button in front (state 4; same light top-down fill, measured row by row within a few levels),
+  fading in from about 250 ms after the click, nearly whole at 890 ms, slowing down
+  (`launch_look`). Its program's first window ends it (the slot becomes that window's button,
+  which wears the same frame). With no window (a pinned `wscript.exe` that shows none), it holds
+  until 5050 ms after the click, then goes out evenly in 1050 ms. Internet Explorer's warm start
+  showed its window at about 470 ms. Not measured at other scales: the frame is the theme's,
+  laid at each scale like the other states.
+- **Unpin** of a pinned program that is not running: its slot goes at once (no fade), and the slots
+  after it slide back to their places in about 250 ms, as after a drag (`SEVEN_SLIDE_MS`,
+  `Motion::seed`).
