@@ -881,6 +881,12 @@ impl Form for HelpTopics {
             _ => true,
         }
     }
+    /// The mouse's Back button and the browser key (issue 50) in a topic's window: its Back
+    /// button, when it can go back and the Options menu is not open. 95's Help had no Forward.
+    fn browse(&mut self, way: crate::kit::Browse) -> Option<Vec<Effect<Part>>> {
+        let back = way == crate::kit::Browse::Back && self.is_article() && !self.options && self.enabled(Part::Back);
+        Some(if back { vec![Effect::Activate(Part::Back)] } else { Vec::new() })
+    }
     fn focus(&self) -> Part {
         self.focus
     }

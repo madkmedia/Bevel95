@@ -820,6 +820,18 @@ impl FolderWindow {
         self.era != Era::Win95
     }
 
+    /// Something the side buttons must not cut into (issue 50): a rename box, an open menu of
+    /// the menu bar, the address bar's open list, a drag of icons, of the bar between the panes or
+    /// of a column's divider.
+    pub fn busy_for_browse(&self) -> bool {
+        self.view.renaming().is_some()
+            || self.chosen.is_some()
+            || self.list.is_some()
+            || self.view.dragging()
+            || self.split_drag.is_some()
+            || self.divider_drag.is_some()
+    }
+
     /// The menu bar's titles.
     pub fn titles(&self) -> &'static [&'static str] {
         menus::titles_in(self.era, self.xp)
@@ -2952,6 +2964,12 @@ impl Form for FolderWindow {
         }
     }
 
+    fn browse(&mut self, way: crate::kit::Browse) -> Option<Vec<Effect<Part>>> {
+        let busy = self.busy_for_browse();
+        // Taken whatever it does: nothing is passed on to Windows from a folder window.
+        Some(browse_command(self.era, &self.nav, busy, way).map(|c| vec![Effect::Activate(Part::Command(c))]).unwrap_or_default())
+    }
+
     fn alt_key_with_mods(&mut self, key: Key, _mods: Mods) -> Option<Vec<Effect<Part>>> {
         match key {
             // Alt+Enter: the Properties of the selected icons (with none: the folder's).
@@ -3667,10 +3685,75 @@ impl Form for FolderWindow {
     }
 }
 
+/// What the mouse's side buttons and a keyboard's browser keys do in a folder window (GitHub issue
+/// 50), as today's Explorer does them: in the 98, 2000 and XP looks Back and Forward exactly as the
+/// toolbar's buttons and Alt+Left / Alt+Right, and nothing when the window has nowhere to go that
+/// way. Windows 95 had neither the buttons nor a history (each folder its own window): there Back is
+/// what Backspace does in that look (the folder above, opened or brought forward: `Command::Up`), and
+/// Forward does nothing. Nothing at all while `busy` (`FolderWindow::busy_for_browse`).
+pub fn browse_command(era: Era, nav: &menus::Nav, busy: bool, way: crate::kit::Browse) -> Option<Command> {
+    use crate::kit::Browse;
+    if busy {
+        return None;
+    }
+    match (era, way) {
+        (Era::Win95, Browse::Back) => Some(Command::Up),
+        (Era::Win95, Browse::Forward) => None,
+        (_, Browse::Back) => nav.back.then_some(Command::Back),
+        (_, Browse::Forward) => nav.forward.then_some(Command::Forward),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::desktop::DesktopCommand as D;
+
+    /// The side buttons (issue 50): per look, per history, never while something is going on.
+    #[test]
+    fn the_side_buttons_go_back_and_forward_as_the_look_does() {
+        use crate::kit::Browse::{Back, Forward};
+        let nav = |back: bool, forward: bool| menus::Nav { back, forward, ..menus::Nav::default() };
+        for era in [Era::Win98, Era::Win2000] {
+            assert_eq!(browse_command(era, &nav(true, true), false, Back), Some(Command::Back));
+            assert_eq!(browse_command(era, &nav(true, true), false, Forward), Some(Command::Forward));
+            assert_eq!(browse_command(era, &nav(false, true), false, Back), None, "no history back");
+            assert_eq!(browse_command(era, &nav(true, false), false, Forward), None, "no history forward");
+            assert_eq!(browse_command(era, &nav(true, true), true, Back), None, "busy");
+            assert_eq!(browse_command(era, &nav(true, true), true, Forward), None, "busy");
+        }
+        // 95: Back is Backspace's Up, whatever the history; Forward nothing.
+        assert_eq!(browse_command(Era::Win95, &nav(false, false), false, Back), Some(Command::Up));
+        assert_eq!(browse_command(Era::Win95, &nav(true, true), false, Forward), None);
+        assert_eq!(browse_command(Era::Win95, &nav(true, true), true, Back), None, "busy");
+
+        // The window: the button does what Alt+Left does, and is taken even when it does nothing.
+        let mut w = FolderWindow::new(Era::Win98, "C:\\", Icon { width: 0, height: 0, pixels: Vec::new() }, true, (400, 300));
+        w.set_nav(nav(true, false));
+        assert_eq!(w.browse(Back), Some(vec![Effect::Activate(Part::Command(Command::Back))]));
+        assert_eq!(w.browse(Back), w.alt_key_with_mods(Key::Left, Mods::default()));
+        assert_eq!(w.browse(Forward), Some(Vec::new()), "taken, nothing done");
+        // A menu of the menu bar open, the address list open: nothing.
+        w.chosen = Some(0);
+        assert_eq!(w.browse(Back), Some(Vec::new()));
+        w.chosen = None;
+        w.list = Some((Vec::new(), None));
+        assert_eq!(w.browse(Back), Some(Vec::new()));
+        w.list = None;
+        // 95: the folder above, as Backspace.
+        let mut w = FolderWindow::new(Era::Win95, "C:\\", Icon { width: 0, height: 0, pixels: Vec::new() }, true, (400, 300));
+        assert_eq!(w.browse(Back), Some(vec![Effect::Activate(Part::Command(Command::Up))]));
+        assert_eq!(w.browse(Forward), Some(Vec::new()));
+        // A rename box open: nothing, in either look.
+        for era in [Era::Win95, Era::Win98] {
+            let mut w = window(3, (400, 300));
+            w.set_era(era);
+            w.set_nav(nav(true, true));
+            assert!(w.begin_rename(1));
+            assert_eq!(w.browse(Back), Some(Vec::new()), "{era:?}");
+            assert_eq!(w.browse(Forward), Some(Vec::new()), "{era:?}");
+        }
+    }
 
     fn fonts() -> (Font, Font) {
         let regular = Font::parse(include_str!("../../tests/fixtures/ms-sans-serif-11px.font")).unwrap();

@@ -57,6 +57,38 @@ pub struct Mods {
     pub ctrl: bool,
 }
 
+/// The mouse's side buttons and a keyboard's browser keys (GitHub issue 50): Back (XBUTTON1,
+/// APPCOMMAND_BROWSER_BACKWARD) and Forward (XBUTTON2, APPCOMMAND_BROWSER_FORWARD), as today's
+/// Explorer and browsers take them. A window that has Back and Forward says what they do there
+/// (`Form::browse`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Browse {
+    Back,
+    Forward,
+}
+
+impl Browse {
+    /// The side button a WM_XBUTTONUP names (the high word of its wParam: XBUTTON1 1, XBUTTON2 2).
+    pub fn of_xbutton(button: u16) -> Option<Browse> {
+        match button {
+            1 => Some(Browse::Back),
+            2 => Some(Browse::Forward),
+            _ => None,
+        }
+    }
+
+    /// The command a WM_APPCOMMAND names (the high word of its lParam without the device bits,
+    /// FAPPCOMMAND_MASK 0xF000): APPCOMMAND_BROWSER_BACKWARD 1, APPCOMMAND_BROWSER_FORWARD 2;
+    /// every other command is not one of these.
+    pub fn of_app_command(high_word: u16) -> Option<Browse> {
+        match high_word & 0x0FFF {
+            1 => Some(Browse::Back),
+            2 => Some(Browse::Forward),
+            _ => None,
+        }
+    }
+}
+
 impl Key {
     /// Windows' virtual key for it (the host translated it from one).
     pub fn vk(self) -> u16 {
@@ -386,6 +418,13 @@ pub trait Form {
     }
     /// The mouse wheel turned (`notches` up is positive).
     fn wheel(&mut self, _notches: i32) {}
+    /// The mouse's Back or Forward side button, or a keyboard's browser key (`Browse`), anywhere on
+    /// the window: what it does here (`Some`: the window took it, also when nothing could be done,
+    /// so Windows does not pass it on), or `None`: the window has no such thing and Windows' default
+    /// handling goes on. The host asks only while nothing is held (a drag, a pressed button).
+    fn browse(&mut self, _way: Browse) -> Option<Vec<Effect<Self::Part>>> {
+        None
+    }
     /// Text from the clipboard for the focused field.
     fn paste(&mut self, _text: &str) {}
     /// The text a Cut or Copy of the focused field left for the clipboard (after `Effect::Copy`).
@@ -619,6 +658,24 @@ pub fn step<P: Copy + Eq>(stops: &[P], from: P, back: bool) -> Option<P> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The side buttons and the browser keys are told apart from everything else (issue 50).
+    #[test]
+    fn side_buttons_and_browser_keys_are_back_and_forward() {
+        assert_eq!(Browse::of_xbutton(1), Some(Browse::Back));
+        assert_eq!(Browse::of_xbutton(2), Some(Browse::Forward));
+        assert_eq!(Browse::of_xbutton(0), None);
+        assert_eq!(Browse::of_xbutton(4), None);
+        // APPCOMMAND_BROWSER_BACKWARD and _FORWARD, from the mouse (FAPPCOMMAND_MOUSE 0x8000), the
+        // keyboard (0) or another device (0x1000).
+        assert_eq!(Browse::of_app_command(1), Some(Browse::Back));
+        assert_eq!(Browse::of_app_command(0x8001), Some(Browse::Back));
+        assert_eq!(Browse::of_app_command(0x1002), Some(Browse::Forward));
+        // Refresh (3), volume up (10), media keys: not these.
+        for other in [0u16, 3, 10, 0x800E, 46] {
+            assert_eq!(Browse::of_app_command(other), None, "{other:#x}");
+        }
+    }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Part {

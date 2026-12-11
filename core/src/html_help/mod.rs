@@ -1335,6 +1335,16 @@ impl Form for HtmlHelp {
         }
     }
 
+    /// The mouse's side buttons and the browser keys (issue 50): Back and Forward as the toolbar's
+    /// buttons and Alt+Left / Alt+Right; nothing while a menu is open or there is nowhere to go.
+    fn browse(&mut self, way: crate::kit::Browse) -> Option<Vec<Effect<Part>>> {
+        let hit = if way == crate::kit::Browse::Forward { Hit::Forward } else { Hit::Back };
+        if self.popup.is_none() && self.enabled(Part::Control(hit)) {
+            self.navigate_history(hit == Hit::Forward);
+        }
+        Some(Vec::new())
+    }
+
     fn typed(&mut self, c: char) -> Vec<Effect<Part>> {
         if let Some(popup) = &self.popup {
             let key = c.to_ascii_lowercase();

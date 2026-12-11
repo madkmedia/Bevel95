@@ -765,6 +765,17 @@ impl Form for BrowserWindow {
         }
     }
 
+    /// The mouse's side buttons and the browser keys over the window's own parts (issue 50): Back
+    /// and Forward as the toolbar's buttons and Alt+Left / Alt+Right; nothing while a menu of the
+    /// menu bar is open or there is nowhere to go. Over the page the page itself takes them.
+    fn browse(&mut self, way: crate::kit::Browse) -> Option<Vec<Effect<Part>>> {
+        let tool = match way {
+            crate::kit::Browse::Back => Tool::Back,
+            crate::kit::Browse::Forward => Tool::Forward,
+        };
+        Some(if self.chosen.is_none() && self.tool_enabled(tool) { vec![Effect::Activate(Part::Tool(tool))] } else { Vec::new() })
+    }
+
     fn alt_key_with_mods(&mut self, key: Key, _mods: Mods) -> Option<Vec<Effect<Part>>> {
         let tool = match key {
             Key::Left => Tool::Back,
@@ -1260,5 +1271,18 @@ mod tests {
         assert_eq!(w.alt_key_with_mods(Key::Right, Mods::default()), Some(vec![Effect::Activate(Part::Tool(Tool::Forward))]));
         assert_eq!(w.access('g'), vec![Effect::Activate(Part::Menu(3))], "98's Go");
         assert_eq!(w.access('d'), vec![Effect::Activate(Part::Address)]);
+    }
+
+    /// The side buttons (issue 50) do what Alt+Left and Alt+Right do; taken even when nowhere to go.
+    #[test]
+    fn side_buttons_go_back_and_forward() {
+        use crate::kit::Browse;
+        let mut w = window(Era::Win2000, (600, 410));
+        assert_eq!(w.browse(Browse::Back), Some(vec![]), "nowhere to go");
+        w.with_nav(|n| n.history_changed(true, false));
+        assert_eq!(w.browse(Browse::Back), Some(vec![Effect::Activate(Part::Tool(Tool::Back))]));
+        assert_eq!(w.browse(Browse::Forward), Some(vec![]));
+        w.chosen = Some(0);
+        assert_eq!(w.browse(Browse::Back), Some(vec![]), "a menu is open");
     }
 }

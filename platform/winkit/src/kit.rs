@@ -52,7 +52,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_ENDSESSION, WM_QUERYENDSESSION, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN,
     WM_PAINT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFOCUS, WM_SETICON, WM_SIZE, WM_SYSCHAR,
-    WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MINIMIZEBOX,
+    WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER, WM_APPCOMMAND, WM_XBUTTONUP, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MINIMIZEBOX,
     WS_POPUP, WS_SYSMENU,
 };
 
@@ -666,6 +666,24 @@ impl<H: Hosted> Host<H> {
                     form.wheel(notches);
                 }
                 (Some(0), Vec::new(), notches != 0)
+            }
+            // The mouse's side buttons and a keyboard's browser keys (GitHub issue 50): Back and
+            // Forward where the window has them. Taken (TRUE, so Windows makes no WM_APPCOMMAND of
+            // the button and passes nothing on) only when the form takes it; never while a part is
+            // held. A WM_APPCOMMAND is taken only for this window itself, not for a child window of
+            // its own (a web page's: the page goes back and forward itself).
+            WM_XBUTTONUP | WM_APPCOMMAND => {
+                let way = if msg == WM_XBUTTONUP {
+                    bevel_core::kit::Browse::of_xbutton((wparam >> 16) as u16)
+                } else if wparam as HWND == self.hwnd {
+                    bevel_core::kit::Browse::of_app_command((lparam as usize >> 16) as u16)
+                } else {
+                    None
+                };
+                match way.filter(|_| !self.ctl.holding()).and_then(|w| form.browse(w)) {
+                    Some(effects) => (Some(1), effects, true),
+                    None => (None, Vec::new(), false),
+                }
             }
             // The menu key opens the focused text field's menu (brief 95).
             WM_KEYDOWN if wparam == 0x5D && form.field_menu(false).is_some() => (Some(0), vec![Effect::FieldMenuKey], true),
