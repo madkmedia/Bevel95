@@ -21,13 +21,19 @@ pub const INSTALL_TITLE: &str = "Before you install";
 /// The portable copy's window title.
 pub const START_TITLE: &str = "Before you start";
 
-/// The paragraphs both say (the person approved these words on 2026-12-11; keep them exactly).
+/// The paragraphs both say (the person approved these words on 2026-12-11, the Internet paragraph
+/// in its second wording the same day: the check for a new version stays on by default; keep them
+/// exactly).
 pub const PARAGRAPHS: [&str; 4] = [
     concat!(crate::product_name!(), " is free and open source. Anyone can read its code."),
     concat!(
         "Internet: ",
         crate::product_name!(),
-        " connects to the internet only if you ask it to. It contacts github.com when you switch on the check for a new version, and it loads web pages when you use its classic Internet Explorer. A firewall program may alert you about this. ",
+        " checks github.com once a day for a new version. You can switch this off in the Welcome window when ",
+        crate::product_name!(),
+        " first starts, before it has connected at all, or later in ",
+        crate::product_name!(),
+        " Settings. It also loads web pages when you use its classic Internet Explorer. A firewall program may alert you about either. ",
         crate::product_name!(),
         " sends nothing about you or your PC."
     ),
@@ -300,7 +306,7 @@ mod tests {
         assert_eq!(
             start_text(),
             "Bevel95 is free and open source. Anyone can read its code.\n\n\
-             Internet: Bevel95 connects to the internet only if you ask it to. It contacts github.com when you switch on the check for a new version, and it loads web pages when you use its classic Internet Explorer. A firewall program may alert you about this. Bevel95 sends nothing about you or your PC.\n\n\
+             Internet: Bevel95 checks github.com once a day for a new version. You can switch this off in the Welcome window when Bevel95 first starts, before it has connected at all, or later in Bevel95 Settings. It also loads web pages when you use its classic Internet Explorer. A firewall program may alert you about either. Bevel95 sends nothing about you or your PC.\n\n\
              Antivirus: some antivirus programs wrongly flag Bevel95, because it is new and it replaces the taskbar. You may have to allow it in your antivirus program yourself.\n\n\
              No warranty: Bevel95 comes as it is, without warranty, under the GPL licence.\n\n\
              If you would rather not, click Cancel and nothing is changed."
