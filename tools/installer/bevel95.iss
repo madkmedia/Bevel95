@@ -159,6 +159,9 @@ Filename: "{code:StartFile}"; Parameters: "{code:StartParams}"; WorkingDir: "{ap
 SetupAborted=Bevel95 was not installed completely.%n%nRun this installer again to repair it. Your settings are kept.
 ; The first page's title (core/src/before_note.rs: INSTALL_TITLE).
 WizardInfoBefore=Before you install
+; Its two lines above the note, as plain as possible (the person, 2026-12-11).
+InfoBeforeLabel=A few things to know first.
+InfoBeforeClickLabel=
 
 [Code]
 const
@@ -369,6 +372,21 @@ begin
     Log('another install or removal of Bevel95 is running; this installer ends');
     if not BevelSilent then
       MsgBox(BusyWords, mbInformation, MB_OK);
+  end;
+end;
+
+{ "Before you install" has no "click Next" line (InfoBeforeClickLabel is empty): the note's box takes
+  the line's place, so no empty band stands between the page's heading and the note. }
+procedure InitializeWizard;
+var
+  Gap: Integer;
+begin
+  Gap := WizardForm.InfoBeforeMemo.Top - WizardForm.InfoBeforeClickLabel.Top;
+  if Gap > 0 then
+  begin
+    WizardForm.InfoBeforeClickLabel.Visible := False;
+    WizardForm.InfoBeforeMemo.Top := WizardForm.InfoBeforeClickLabel.Top;
+    WizardForm.InfoBeforeMemo.Height := WizardForm.InfoBeforeMemo.Height + Gap;
   end;
 end;
 

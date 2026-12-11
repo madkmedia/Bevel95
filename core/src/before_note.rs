@@ -328,6 +328,11 @@ mod tests {
         assert!(setting("InfoBeforeFile={#SourcePath}before-you-install.txt"), "the page's text");
         assert!(setting("DisableWelcomePage=yes"), "so that the note is the first page");
         assert!(setting(&format!("WizardInfoBefore={INSTALL_TITLE}")), "its title");
+        // Its two lines above the note as plain as possible (the person, 2026-12-11): one short line,
+        // no "click Next" line, and the note's box moved up into that line's place.
+        assert!(setting("InfoBeforeLabel=A few things to know first."), "the line under the title");
+        assert!(setting("InfoBeforeClickLabel="), "no 'click Next' line");
+        assert!(iss.contains("WizardForm.InfoBeforeMemo.Top := WizardForm.InfoBeforeClickLabel.Top;"), "no empty band above the note");
         assert!(iss.contains("function ShouldSkipPage(PageID: Integer): Boolean;"), "an update skips it");
         assert!(iss.contains("procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);"), "Cancel ends at once");
         // No page of Inno's own before it: the licence, password and user pages are not used.
