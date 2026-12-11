@@ -1942,6 +1942,37 @@ pub fn open_item(id: String) {
     }
 }
 
+/// `open_item` with the verb the keys asked for (Ctrl+Shift at a double-click or Enter: GitHub
+/// issue 51): a program file or a shortcut to one starts as administrator, decided and started on a
+/// thread of its own; anything else (the look's own icons, folders, documents) opens as usual.
+pub fn open_item_as(id: String, asked: bevel_core::elevate::Verb) {
+    if asked == bevel_core::elevate::Verb::Default || id.starts_with("::") {
+        open_item(id);
+        return;
+    }
+    let again = id.clone();
+    bevel_winkit::elevate::start_or(id, asked, 0, move || open_item(again));
+}
+
+/// A start from the bar with Ctrl+Shift held (the Start menu's entries, Quick Search's results;
+/// GitHub issue 51): a program file or a shortcut to one as administrator, decided and started on a
+/// thread of its own; anything else as `start_shortcut` and `window_list::launch` start it (on that
+/// thread: a shortcut to a folder in Bevel95's folder window when the style's folders are its own).
+pub(crate) fn start_asked(target: String, asked: bevel_core::elevate::Verb) {
+    let own = crate::bar::with_app(|app| bevel_core::folder::shortcut::own_folder_windows(app.bar_style, crate::start_menu::xp_own_folders())).unwrap_or(false);
+    let again = target.clone();
+    bevel_winkit::elevate::start_or(target, asked, 0, move || {
+        if own
+            && bevel_core::folder::shortcut::is_shortcut(&again)
+            && let Some(folder) = bevel_winkit::shortcut::folder_of(&again, bevel_winkit::shortcut::PATIENCE)
+            && open_in_folder_window(&folder)
+        {
+            return;
+        }
+        crate::window_list::launch_and_wait(&again);
+    });
+}
+
 /// What an icon's `id` is, as the log may show it (decisions.md, "No private text in the log"):
 /// the look's own icons by their fixed names, anything else (a path with the person's file or
 /// folder name) by its kind only (`log::path_kind`: "a folder", "a .txt file").
@@ -2799,10 +2830,12 @@ pub unsafe extern "system" fn desktop_proc(hwnd: HWND, msg: u32, wparam: WPARAM,
                 if button == Button::Right {
                     st.right_hit = hit;
                 }
-                let plain = mods == Mods::default();
+                // Ctrl+Shift with a double-click: as administrator (GitHub issue 51), as Explorer.
+                let plain = mods == Mods::default() || (mods.ctrl && mods.shift);
                 let double = button == Button::Left && plain && hit.is_some() && st.second_click(hit, wx, wy);
                 (double.then(|| hit.map(|i| st.view.items[i].id.clone())).flatten(), dirty)
             });
+            let asked = bevel_core::elevate::asked(mods.ctrl, mods.shift);
             if msg == WM_LBUTTONDOWN {
                 // SAFETY: our own window, while its button is down.
                 unsafe { SetCapture(hwnd) };
@@ -2814,7 +2847,7 @@ pub unsafe extern "system" fn desktop_proc(hwnd: HWND, msg: u32, wparam: WPARAM,
                         st.view.cancel();
                     }
                 });
-                open_item(id);
+                open_item_as(id, asked);
             }
             return 0;
         }
@@ -3002,8 +3035,10 @@ pub unsafe extern "system" fn desktop_proc(hwnd: HWND, msg: u32, wparam: WPARAM,
                 if key == Key::Escape {
                     stop_drag_timer(hwnd);
                 }
+                // Ctrl+Shift+Enter: as administrator (GitHub issue 51).
+                let asked = bevel_core::elevate::asked(ctrl, shift);
                 for id in open.unwrap_or_default() {
-                    open_item(id);
+                    open_item_as(id, asked);
                 }
                 return 0;
             }

@@ -3363,8 +3363,9 @@ mod tests {
         }
         // Not data files: a shortcut's target in a test, and the end of "bevel95.old.log"
         // (the log is renamed with that extension), and the extension of the desktop's New Text
-        // Document.
-        for other in ["notes.txt", "old.log", ".txt"] {
+        // Document; and a live test's record (`winkit::elevate`), written only by a scratch portable
+        // copy, never by an installed one.
+        for other in ["notes.txt", "old.log", ".txt", "elevation-test.txt"] {
             named.remove(other);
         }
         assert!(named.contains("programs.txt") && named.contains("programs.old.txt"), "{named:?}");

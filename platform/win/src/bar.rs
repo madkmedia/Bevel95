@@ -1763,6 +1763,16 @@ fn run_desktop_command_now(code: usize, by_keyboard: bool, ticket: u32) {
     }
     let bar = BAR_HWND.load(Ordering::SeqCst) as HWND;
     match command {
+        // Today's Windows' Run as administrator / Run as different user (GitHub issue 51): one file,
+        // decided again and started off this thread; Windows' own prompt.
+        Some(c @ (RunAsAdmin | RunAsOtherUser)) => {
+            if let [one] = targets.as_slice()
+                && one.kind == bevel_core::desktop::ItemKind::File
+            {
+                let verb = if c == RunAsAdmin { bevel_core::elevate::Verb::Admin } else { bevel_core::elevate::Verb::OtherUser };
+                bevel_winkit::elevate::start_or(one.id.clone(), verb, 0, || log("desktop: the icon chosen cannot be run that way now; nothing was started"));
+            }
+        }
         Some(Open) => targets.into_iter().for_each(|t| desktop::open_item(t.id)),
         Some(Explore) => crate::file_ops::explore(&targets),
         Some(ItemProperties) => {

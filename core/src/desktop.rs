@@ -78,10 +78,16 @@ pub enum DesktopCommand {
     /// The latest release's page in the person's own browser ("Updated version available!", the
     /// Bevel95 submenu's first entry while a newer version is known; brief 125).
     UpdatePage,
+    /// Today's Windows' "Run as administrator" on a program file or a shortcut to one (GitHub issue
+    /// 51, `crate::elevate`): Windows' "runas" verb, its own elevation prompt.
+    RunAsAdmin,
+    /// Today's Windows' "Run as different user" (Shift held as the menu opened; a program file only):
+    /// Windows' "runasuser" verb, its own box asking for the account.
+    RunAsOtherUser,
 }
 
 impl DesktopCommand {
-    const ALL: [DesktopCommand; 29] = [
+    const ALL: [DesktopCommand; 31] = [
         DesktopCommand::Arrange(Arrange::Name),
         DesktopCommand::Arrange(Arrange::Type),
         DesktopCommand::Arrange(Arrange::Size),
@@ -111,6 +117,8 @@ impl DesktopCommand {
         DesktopCommand::UnlockDrive,
         DesktopCommand::Support,
         DesktopCommand::UpdatePage,
+        DesktopCommand::RunAsAdmin,
+        DesktopCommand::RunAsOtherUser,
     ];
 
     /// A number standing for the command in a window message (`from_code` reads it back).
@@ -341,8 +349,55 @@ fn item_label(era: Era, command: DesktopCommand) -> &'static str {
         CreateShortcut => "Create &Shortcut",
         Delete => "&Delete",
         Rename => "Rena&me",
+        RunAsAdmin => crate::elevate::RUN_AS_ADMIN,
+        RunAsOtherUser => crate::elevate::RUN_AS_OTHER_USER,
         _ => "P&roperties",
     }
+}
+
+/// `entries` with today's Windows' Run as administrator (and Run as different user) right below Open
+/// as `offer` says (`crate::elevate::offer`), for one file only: a deliberate addition in every look
+/// (GitHub issue 51; none of the three Windows had it in this menu).
+fn with_offer(mut entries: Vec<Option<DesktopCommand>>, kinds: &[ItemKind], offer: crate::elevate::Offer) -> Vec<Option<DesktopCommand>> {
+    if kinds != [ItemKind::File] {
+        return entries;
+    }
+    let Some(open) = entries.iter().position(|e| *e == Some(DesktopCommand::Open)) else { return entries };
+    let added = [offer.admin.then_some(DesktopCommand::RunAsAdmin), offer.other_user.then_some(DesktopCommand::RunAsOtherUser)];
+    for (k, c) in added.into_iter().flatten().enumerate() {
+        entries.insert(open + 1 + k, Some(c));
+    }
+    entries
+}
+
+/// `item_entries` with `offer`'s entries (the folder windows' menu on an item).
+pub fn item_entries_offering(kinds: &[ItemKind], offer: crate::elevate::Offer) -> Vec<Option<DesktopCommand>> {
+    with_offer(item_entries(kinds), kinds, offer)
+}
+
+/// `item_menu` with `offer`'s entries.
+pub fn item_menu_offering(era: Era, kinds: &[ItemKind], recycle_full: bool, offer: crate::elevate::Offer) -> Menu {
+    menu_of(era, item_entries_offering(kinds, offer), recycle_full)
+}
+
+/// What entry `index` of `item_menu_offering` does.
+pub fn item_at_offering(kinds: &[ItemKind], offer: crate::elevate::Offer, index: usize) -> Option<DesktopCommand> {
+    item_entries_offering(kinds, offer).get(index).copied().flatten()
+}
+
+/// `desktop_item_entries` with `offer`'s entries (the classic and XP desktop's menu on an icon).
+pub fn desktop_item_entries_offering(kinds: &[ItemKind], offer: crate::elevate::Offer) -> Vec<Option<DesktopCommand>> {
+    with_offer(desktop_item_entries(kinds), kinds, offer)
+}
+
+/// `desktop_item_menu` with `offer`'s entries.
+pub fn desktop_item_menu_offering(era: Era, kinds: &[ItemKind], recycle_full: bool, offer: crate::elevate::Offer) -> Menu {
+    menu_of(era, desktop_item_entries_offering(kinds, offer), recycle_full)
+}
+
+/// What entry `index` of `desktop_item_menu_offering` does.
+pub fn desktop_item_at_offering(kinds: &[ItemKind], offer: crate::elevate::Offer, index: usize) -> Option<DesktopCommand> {
+    desktop_item_entries_offering(kinds, offer).get(index).copied().flatten()
 }
 
 /// The commands of the menu on the selected icons, `None` for a separator: the entries every
@@ -681,6 +736,39 @@ mod tests {
         assert!(item_menu(Era::Win2000, &bin, false).entries[0].bold, "Open is the default");
         assert_eq!(item_at(&bin, 2), Some(DesktopCommand::EmptyRecycleBin));
         assert_eq!(item_at(&bin, 3), None);
+    }
+
+    /// Run as administrator below Open on one program (issue 51), Run as different user below it with
+    /// Shift; nothing for anything else, and the menus without an offer stay as they were.
+    #[test]
+    fn run_as_administrator_comes_below_open_on_one_program() {
+        use crate::elevate::Offer;
+        let both = Offer { admin: true, other_user: true };
+        let admin = Offer { admin: true, other_user: false };
+        for era in Era::ALL {
+            let labels_of = |m: Menu| m.entries.iter().map(|e| if e.label.is_empty() { "-".to_string() } else { e.label.clone() }).collect::<Vec<_>>();
+            let m = labels_of(item_menu_offering(era, &[ItemKind::File], true, admin));
+            assert_eq!(m[..3], ["&Open", "Run as &administrator", "-"], "{era:?}");
+            let m = labels_of(item_menu_offering(era, &[ItemKind::File], true, both));
+            assert_eq!(m[..4], ["&Open", "Run as &administrator", "Run as di&fferent user", "-"], "{era:?}");
+            let m = item_menu_offering(era, &[ItemKind::File], true, both);
+            assert!(m.entries[0].bold && !m.entries[1].bold, "Open stays the default");
+            let d = labels_of(desktop_item_menu_offering(era, &[ItemKind::File], true, admin));
+            assert_eq!(d[..3], ["&Open", "Run as &administrator", "-"], "{era:?}");
+        }
+        assert_eq!(item_at_offering(&[ItemKind::File], both, 1), Some(DesktopCommand::RunAsAdmin));
+        assert_eq!(item_at_offering(&[ItemKind::File], both, 2), Some(DesktopCommand::RunAsOtherUser));
+        assert_eq!(item_at_offering(&[ItemKind::File], admin, 2), None, "the line");
+        assert_eq!(desktop_item_at_offering(&[ItemKind::File], admin, 1), Some(DesktopCommand::RunAsAdmin));
+        // Without an offer, and for anything but one file, the menus are as before.
+        assert_eq!(item_entries_offering(&[ItemKind::File], Offer::default()), item_entries(&[ItemKind::File]));
+        for kinds in [vec![ItemKind::Folder], vec![ItemKind::File, ItemKind::File], vec![ItemKind::Drive], vec![ItemKind::System(System::MyComputer)]] {
+            assert_eq!(item_entries_offering(&kinds, both), item_entries(&kinds), "{kinds:?}");
+            assert_eq!(desktop_item_entries_offering(&kinds, both), desktop_item_entries(&kinds), "{kinds:?}");
+        }
+        for c in [DesktopCommand::RunAsAdmin, DesktopCommand::RunAsOtherUser] {
+            assert_eq!(DesktopCommand::from_code(c.code()), Some(c));
+        }
     }
 
     #[test]

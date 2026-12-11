@@ -135,8 +135,41 @@ pub fn system_program(name: &str) -> String {
 pub fn run_typed(text: &str, minimized: bool) -> bool {
     use std::ptr::null;
     let text = text.trim();
-    if text.is_empty() {
+    let Some((program, args, home)) = typed_parts(text) else { return false };
+    let (verb, file, params, folder) = (wide("open"), wide(&program), wide(&args), wide(&home.to_string_lossy()));
+    let params_ptr = if args.is_empty() { null() } else { params.as_ptr() };
+    let show = if minimized {
+        windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWMINNOACTIVE
+    } else {
+        windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL
+    };
+    // SAFETY: valid null-terminated strings.
+    let result = unsafe { windows_sys::Win32::UI::Shell::ShellExecuteW(null_mut(), verb.as_ptr(), file.as_ptr(), params_ptr, folder.as_ptr(), show) };
+    if result as usize <= 32 {
+        log(&format!("Run: could not start {} (ShellExecute error {})", crate::log::typed_kind(text), result as usize));
         return false;
+    }
+    log(&format!("Run: started {}", crate::log::typed_kind(text)));
+    true
+}
+
+/// What was typed into a Run box started with Windows' "runas" verb (Ctrl+Shift+Enter, as today's
+/// Windows' Run box does; GitHub issue 51): the same program, arguments and folder as `run_typed`,
+/// and Windows' own elevation prompt. Whatever was typed is tried, as Windows' Run tries it (a name
+/// Windows cannot start that way fails as it would). `None`: nothing was typed. Waits for the
+/// person's answer to the prompt: call it off the Run box's thread.
+pub fn run_typed_as_admin(text: &str, owner: windows_sys::Win32::Foundation::HWND) -> Option<bevel_core::elevate::Ended> {
+    let (program, args, home) = typed_parts(text.trim())?;
+    crate::com::init();
+    Some(crate::elevate::start_with(&program, (!args.is_empty()).then_some(args.as_str()), Some(&home), bevel_core::elevate::Verb::Admin, owner))
+}
+
+/// What a typed Run command starts: the program (whole when found in the person's own folder), its
+/// arguments (with a portable copy's flag for one of its own programs) and the folder it starts in
+/// (the person's own). `None` for an empty text.
+fn typed_parts(text: &str) -> Option<(String, String, PathBuf)> {
+    if text.is_empty() {
+        return None;
     }
     // A relative name means one in the person's own folder, as in Windows' Run (which starts
     // programs there), then the PATH and the registered programs (ShellExecute); never one in
@@ -168,21 +201,7 @@ pub fn run_typed(text: &str, minimized: bool) -> bool {
         Some(flag) => format!("{args} {flag}"),
         None => args,
     };
-    let (verb, file, params, folder) = (wide("open"), wide(&program), wide(&args), wide(&home.to_string_lossy()));
-    let params_ptr = if args.is_empty() { null() } else { params.as_ptr() };
-    let show = if minimized {
-        windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWMINNOACTIVE
-    } else {
-        windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL
-    };
-    // SAFETY: valid null-terminated strings.
-    let result = unsafe { windows_sys::Win32::UI::Shell::ShellExecuteW(null_mut(), verb.as_ptr(), file.as_ptr(), params_ptr, folder.as_ptr(), show) };
-    if result as usize <= 32 {
-        log(&format!("Run: could not start {} (ShellExecute error {})", crate::log::typed_kind(text), result as usize));
-        return false;
-    }
-    log(&format!("Run: started {}", crate::log::typed_kind(text)));
-    true
+    Some((program, args, home))
 }
 
 /// `name` in `folder` when it is relative (no drive, not starting with a backslash); a whole path,

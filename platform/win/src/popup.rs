@@ -122,9 +122,10 @@ pub enum Kind {
     /// The desktop's Bevel95 submenu (true: it starts with "Updated version available!").
     DesktopOwn(bool),
     /// The menu on the selected desktop icons, of these kinds: entry i is
-    /// `bevel_core::desktop::item_at(kinds, i)`, carried out on the icons of the ticket
-    /// (`desktop::targets_of`), the selection when the menu opened.
-    DesktopItem(Vec<bevel_core::desktop::ItemKind>, u32),
+    /// `bevel_core::desktop::desktop_item_at_offering(kinds, offer, i)`, carried out on the icons of
+    /// the ticket (`desktop::targets_of`), the selection when the menu opened; the offer of Run as
+    /// administrator as it was found when the menu opened (GitHub issue 51).
+    DesktopItem(Vec<bevel_core::desktop::ItemKind>, u32, bevel_core::elevate::Offer),
     /// Bevel95's own icon's menu in Windows' notification area: entry i is
     /// `bevel_core::tray_icon::command_at(i)`.
     OwnIcon,
@@ -398,12 +399,17 @@ pub fn open_desktop_item_menu(bar: HWND, x: i32, y: i32, ticket: u32) {
     let Some(era) = with_app(|app| app.era) else {
         return;
     };
-    let kinds: Vec<_> = crate::desktop::targets_of(ticket).iter().map(|t| t.kind).collect();
+    let targets = crate::desktop::targets_of(ticket);
+    let kinds: Vec<_> = targets.iter().map(|t| t.kind).collect();
     if kinds.is_empty() {
         return;
     }
-    let menu = Menu { show_keys: era.always_shows_keys(), ..bevel_core::desktop::desktop_item_menu(era, &kinds, crate::desktop::recycle_full()) };
-    open_root(bar, Kind::DesktopItem(kinds, ticket), menu, MenuStyle::Popup, At::Point(x, y));
+    // Today's Windows' Run as administrator (and with Shift Run as different user) on one program
+    // file or a shortcut to one (GitHub issue 51; a shortcut read within `elevate::MENU_PATIENCE`).
+    let chosen: Vec<(String, bevel_core::desktop::ItemKind)> = targets.into_iter().map(|t| (t.id, t.kind)).collect();
+    let offer = bevel_winkit::elevate::offer_for(&chosen);
+    let menu = Menu { show_keys: era.always_shows_keys(), ..bevel_core::desktop::desktop_item_menu_offering(era, &kinds, crate::desktop::recycle_full(), offer) };
+    open_root(bar, Kind::DesktopItem(kinds, ticket, offer), menu, MenuStyle::Popup, At::Point(x, y));
 }
 
 /// Opens the menu of Bevel95's own icon in Windows' notification area for a right click at
@@ -1743,7 +1749,7 @@ fn choose(level: usize, index: usize) {
             Some(command) => Action::Desktop(command, 0),
             None => return,
         },
-        Kind::DesktopItem(kinds, ticket) => match bevel_core::desktop::desktop_item_at(&kinds, index) {
+        Kind::DesktopItem(kinds, ticket, offer) => match bevel_core::desktop::desktop_item_at_offering(&kinds, offer, index) {
             Some(command) => Action::Desktop(command, ticket),
             None => return,
         },
@@ -1840,11 +1846,16 @@ fn choose(level: usize, index: usize) {
         // vanished menu still has the focus (so it may come to the front), then the menus close
         // without taking the focus back.
         Action::Open(target) => {
+            // Ctrl+Shift held at the click or Enter: a program as administrator (GitHub issue 51),
+            // decided off this thread; anything that cannot be started so starts as usual.
+            let asked = bevel_winkit::elevate::asked_by_keys();
             let menus = vanish();
             let started = std::time::Instant::now();
+            if asked != bevel_core::elevate::Verb::Default {
+                crate::desktop::start_asked(target, asked);
             // A shortcut to a folder opens Bevel95's folder window (GitHub issue 18; read off
             // this thread); anything else starts here as always.
-            if !crate::desktop::start_shortcut(&target) {
+            } else if !crate::desktop::start_shortcut(&target) {
                 window_list::launch(&target);
             }
             let took = started.elapsed().as_millis();

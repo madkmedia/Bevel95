@@ -379,7 +379,14 @@ fn activate(part: Part) {
                 unsafe { SetWindowRgn(hwnd, CreateRectRgn(0, 0, 0, 0), 1) };
             }
             let started = Instant::now();
-            window_list::launch(&target);
+            // Ctrl+Shift held at Enter or the double-click: a program as administrator (GitHub issue
+            // 51), decided off this thread; anything else starts as usual.
+            let asked = bevel_winkit::elevate::asked_by_keys();
+            if asked != bevel_core::elevate::Verb::Default {
+                crate::desktop::start_asked(target, asked);
+            } else {
+                window_list::launch(&target);
+            }
             let took = started.elapsed().as_millis();
             if took > 250 {
                 log(&format!("starting a program from Quick Search took {took} ms (its window was already gone)"));

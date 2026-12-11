@@ -90,6 +90,8 @@ impl Command {
                     | DesktopCommand::Rename
                     | DesktopCommand::ItemProperties
                     | DesktopCommand::EmptyRecycleBin
+                    | DesktopCommand::RunAsAdmin
+                    | DesktopCommand::RunAsOtherUser
             ),
             Command::InvertSelection | Command::Restore => true,
             _ => false,
@@ -518,6 +520,8 @@ pub fn item_help(era: Era, c: D) -> &'static str {
         D::Delete => "Deletes the selected items.",
         D::Rename => "Renames the selected item.",
         D::ItemProperties => "Displays the properties of the selected items.",
+        D::RunAsAdmin => crate::elevate::RUN_AS_ADMIN_HELP,
+        D::RunAsOtherUser => crate::elevate::RUN_AS_OTHER_USER_HELP,
         _ => "",
     }
 }

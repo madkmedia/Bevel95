@@ -276,6 +276,20 @@ fn activate(part: Part) {
     match (d.kind, part) {
         (_, Part::TitleClose | Part::Cancel | Part::No) => close(),
         (_, Part::TitleHelp | Part::Help) => launch("https://support.microsoft.com/windows"),
+        // Ctrl+Shift with Enter or OK: as administrator, as today's Windows' Run box does (GitHub
+        // issue 51). The box closes and Windows shows its own prompt; a failure shows Windows' own
+        // message (ShellExecuteEx's), a cancelled prompt nothing.
+        (DialogKind::Run, Part::Ok) if bevel_winkit::elevate::asked_by_keys() == bevel_core::elevate::Verb::Admin => {
+            let text = d.text.clone();
+            remember(&text);
+            close();
+            let spawned = bevel_winkit::worker::spawn("run as administrator", move || {
+                let _ = bevel_winkit::shell::run_typed_as_admin(&text, null_mut());
+            });
+            if let Err(e) = spawned {
+                log(&format!("Run: could not start a thread to run as administrator: {e}"));
+            }
+        }
         (DialogKind::Run, Part::Ok) => {
             if run_command(&d.text) {
                 remember(&d.text);

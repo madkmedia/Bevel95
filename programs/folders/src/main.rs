@@ -4420,8 +4420,11 @@ fn open_selected(hwnd: HWND) {
     // One shortcut to a folder goes there as the folder itself would (GitHub issue 18): in this
     // window, unless each folder opens in a window of its own.
     let here = (targets.len() == 1 && !own).then(|| kit::with::<FolderHost, _>(|h| (hwnd as usize, h.id))).flatten();
+    // Ctrl+Shift held (Enter, a double-click): a program as administrator, as Explorer does (GitHub
+    // issue 51); anything else opens as usual.
+    let asked = bevel_winkit::elevate::asked_by_keys();
     for t in targets {
-        open_target_from(t, here);
+        open_target_from(t, here, (asked, hwnd as usize));
     }
 }
 
@@ -4471,14 +4474,15 @@ fn shown_locked_acts(kind: ItemKind, fresh_locked: bool) -> bool {
 /// Opens an item as Explorer would: a folder or a drive in a window of its own here, Control Panel
 /// and Printers as Windows' own, a file with its program.
 fn open_target(t: Target) {
-    open_target_from(t, None);
+    open_target_from(t, None, (bevel_core::elevate::Verb::Default, 0));
 }
 
 /// `open_target`; a shortcut whose target is a folder (read off this thread, GitHub issue 18)
 /// opens Bevel95's folder window there: in the window `here` (its handle and id) while it still
 /// shows what it showed, else in a window of its own (`links_found`). Any other shortcut opens as
-/// Windows opens it, as before.
-fn open_target_from(t: Target, here: Option<(usize, usize)>) {
+/// Windows opens it, as before. `asked`: the verb the keys asked for and the window that asked
+/// (`elevate::try_start` decides whether the item can be started so; else it opens as usual).
+fn open_target_from(t: Target, here: Option<(usize, usize)>, asked: (bevel_core::elevate::Verb, usize)) {
     if unlock_shown_locked(&t) {
         return;
     }
@@ -4497,6 +4501,9 @@ fn open_target_from(t: Target, here: Option<(usize, usize)>) {
                     }
                     // SAFETY: posting to the program's own hidden window.
                     unsafe { PostMessageW(hub as HWND, WM_ITEMS.id(), 0, 7) };
+                    return;
+                }
+                if bevel_winkit::elevate::try_start(&target, asked.0, asked.1 as HWND).is_some() {
                     return;
                 }
                 bevel_winkit::com::init();
@@ -4559,7 +4566,7 @@ fn run(hwnd: HWND, command: Command, by_keyboard: bool) {
                 file_ops::properties(&[Target { id: recycle::BIN_ID.into(), name: "Recycle Bin".into(), kind: ItemKind::System(bevel_core::desktop_icons::System::RecycleBin) }]);
                 return;
             }
-            Command::Shared(D::Cut | D::Copy | D::Paste | D::PasteShortcut | D::CreateShortcut | D::Rename | D::Explore | D::Open | D::NewFolder | D::NewTextDocument | D::NewShortcut | D::UnlockDrive) => {
+            Command::Shared(D::Cut | D::Copy | D::Paste | D::PasteShortcut | D::CreateShortcut | D::Rename | D::Explore | D::Open | D::NewFolder | D::NewTextDocument | D::NewShortcut | D::UnlockDrive | D::RunAsAdmin | D::RunAsOtherUser) => {
                 return;
             }
             _ => {}
@@ -4690,6 +4697,16 @@ fn run(hwnd: HWND, command: Command, by_keyboard: bool) {
                 for letter in selection.iter().filter_map(|t| root_letter(&t.id)) {
                     log(&format!("folders: Unlock Drive... on {letter}:"));
                     bevel_winkit::bitlocker::start_unlock(letter);
+                }
+            }
+            // Today's Windows' Run as administrator / Run as different user (GitHub issue 51): Windows'
+            // own prompt; only one file, whose kind is decided again off this thread.
+            D::RunAsAdmin | D::RunAsOtherUser => {
+                if let [one] = selection.as_slice()
+                    && one.kind == ItemKind::File
+                {
+                    let verb = if c == D::RunAsAdmin { bevel_core::elevate::Verb::Admin } else { bevel_core::elevate::Verb::OtherUser };
+                    bevel_winkit::elevate::start_or(one.id.clone(), verb, hwnd as usize, || log("folders: the item chosen cannot be run that way now; nothing was started"));
                 }
             }
             D::ItemProperties if offered(D::ItemProperties) => properties_of(selection, by_keyboard),
@@ -6070,7 +6087,11 @@ fn item_menu(hwnd: HWND) {
     }
     let held = held_selection();
     let Some((_, look)) = the_look() else { return };
-    let mut menu = bevel_core::desktop::item_menu(era, &kinds, false);
+    // Today's Windows' Run as administrator (and with Shift Run as different user) on one program
+    // file or a shortcut to one (GitHub issue 51; a shortcut read within `elevate::MENU_PATIENCE`).
+    let chosen: Vec<(String, ItemKind)> = targets().into_iter().map(|t| (t.id, t.kind)).collect();
+    let offer = bevel_winkit::elevate::offer_for(&chosen);
+    let mut menu = bevel_core::desktop::item_menu_offering(era, &kinds, false, offer);
     // Tabs (brief 110): one folder chosen: "Open in New Tab" right under the entries that open
     // it (before the menu's first line).
     let new_tab_at = (TAB_SETTINGS.with(Cell::get).0 != tabs::Place::Off && matches!(kinds.as_slice(), [ItemKind::Folder]))
@@ -6080,8 +6101,8 @@ fn item_menu(hwnd: HWND) {
     }
     let kinds_at = |i: usize| match new_tab_at {
         Some(k) if i == k => None,
-        Some(k) if i > k => bevel_core::desktop::item_at(&kinds, i - 1),
-        _ => bevel_core::desktop::item_at(&kinds, i),
+        Some(k) if i > k => bevel_core::desktop::item_at_offering(&kinds, offer, i - 1),
+        _ => bevel_core::desktop::item_at_offering(&kinds, offer, i),
     };
     // Windows 95 underlined the access keys in every menu (the Reference PC's -c-rmenu-file).
     menu.show_keys = era.always_shows_keys();
