@@ -1,9 +1,9 @@
 //! Windows 7's windows opening and closing (`bevel_core::seven::window_anim`) for Bevel95's own
-//! windows under the 7 style (the property sheets): Windows 11's own
-//! animation is turned off for them (DWMWA_TRANSITIONS_FORCEDISABLED, and its round corners:
-//! Windows 7's frame has its own), and a picture of the window, see-through to the pointer, grows
-//! and fades in over it while the window itself is still unseen, or shrinks and fades out where it
-//! was once it has gone.
+//! windows under the 7 style (the property sheets): Windows 11's own animation is turned off for
+//! them (DWMWA_TRANSITIONS_FORCEDISABLED, and its round corners: Windows 7's frame has its own),
+//! and under Aero a picture of the window, see-through to the pointer, grows and fades in over it
+//! while the window itself is still unseen, or shrinks and fades out where it was once it has
+//! gone. Windows 7 Basic had no such animation, and other looks keep Windows' own.
 
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
@@ -62,10 +62,14 @@ pub fn windows_animation_off(hwnd: HWND) {
     }
 }
 
-/// From a window's `created`: under the 7 style (`seven`) it opens as Windows 7's did.
-pub fn opened<H: Hosted>(hwnd: HWND, seven: bool) {
-    windows_animation_off(hwnd);
+/// From a window's `created`: under the 7 style (`seven`) it opens as Windows 7's did, growing
+/// in only under Aero (`aero`).
+pub fn opened<H: Hosted>(hwnd: HWND, seven: bool, aero: bool) {
     if !seven {
+        return;
+    }
+    windows_animation_off(hwnd);
+    if !aero {
         return;
     }
     let Some(picture) = kit::picture::<H>() else { return };
@@ -77,9 +81,9 @@ pub fn opened<H: Hosted>(hwnd: HWND, seven: bool) {
     start(hwnd, picture, rect_of(hwnd));
 }
 
-/// Closes the open window of kind `H`, which closes as Windows 7's did under the 7 style (`seven`).
-pub fn close<H: Hosted>(seven: bool) {
-    let shot = kit::hwnd::<H>().filter(|_| seven).and_then(|hwnd| Some((kit::picture::<H>()?, rect_of(hwnd))));
+/// Closes the open window of kind `H`, which shrinks away as Windows 7's did under Aero (`aero`).
+pub fn close<H: Hosted>(aero: bool) {
+    let shot = kit::hwnd::<H>().filter(|_| aero).and_then(|hwnd| Some((kit::picture::<H>()?, rect_of(hwnd))));
     kit::close::<H>();
     if let Some((picture, at)) = shot {
         start(null_mut(), picture, at);

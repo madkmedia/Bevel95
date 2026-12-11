@@ -15,69 +15,15 @@
 //! 750 ms, which Windows 7's tab control does not use).
 //!
 //! The host paints through `with_motion`, with the time, and keeps painting about 60 times a
-//! second while `Motion::busy` (the last paint had a fade under way or a pulsing button).
+//! second while `Motion::busy` (the last paint had a fade under way). The pulse is slow: the host
+//! paints only the button again (`Motion::pulse_at`), a few times a second.
 
 use std::cell::RefCell;
 use std::time::Instant;
 
+use bevel_art::seven_theme::{CAPTION_CLOSE, CHECK_BOX, DROP_LIST, PUSH_BUTTON, RADIO_BUTTON};
+
 use crate::fb::{Framebuffer, Rect};
-
-/// aero.msstyles' TRANSITIONDURATIONS (TMT 6000) for Button part 1, the push button: milliseconds
-/// from the state of the row to that of the column, states counted from 0 (normal, hot, pressed,
-/// disabled, defaulted, defaulted and animating). 0: at once.
-const PUSH_BUTTON: &[&[u16]] = &[
-    &[0, 225, 150, 150, 225, 0],
-    &[1000, 0, 150, 150, 1000, 0],
-    &[225, 225, 0, 0, 225, 0],
-    &[375, 0, 0, 0, 375, 0],
-    &[225, 225, 150, 150, 0, 1000],
-    &[0, 0, 0, 0, 0, 0],
-];
-
-/// Button part 2, the radio button (unchecked then checked, each normal, hot, pressed, disabled).
-const RADIO_BUTTON: &[&[u16]] = &[
-    &[0, 225, 150, 150, 225, 0, 0, 0],
-    &[225, 0, 225, 150, 0, 225, 0, 0],
-    &[225, 225, 0, 150, 0, 0, 225, 0],
-    &[225, 0, 0, 0, 0, 0, 0, 150],
-    &[225, 0, 0, 0, 0, 225, 150, 150],
-    &[0, 225, 0, 0, 225, 0, 150, 150],
-    &[225, 225, 225, 150, 225, 225, 0, 150],
-    &[0, 0, 0, 150, 225, 0, 0, 0],
-];
-
-/// Button part 3, the check box (unchecked, checked, mixed, implicit, excluded; each normal, hot,
-/// pressed, disabled).
-const CHECK_BOX: &[&[u16]] = &[
-    &[0, 225, 100, 100, 0, 225, 100, 100, 0, 225, 100, 100, 0, 225, 100, 100, 0, 225, 100, 100],
-    &[225, 0, 100, 100, 225, 0, 100, 225, 225, 0, 100, 225, 225, 0, 100, 225, 225, 0, 100, 225],
-    &[100, 100, 0, 100, 100, 100, 0, 100, 100, 100, 0, 100, 100, 100, 0, 100, 100, 100, 0, 100],
-    &[100, 225, 100, 0, 100, 225, 100, 0, 100, 225, 100, 0, 100, 225, 100, 0, 100, 225, 100, 0],
-    &[0, 225, 100, 100, 0, 225, 100, 100, 0, 225, 100, 100, 0, 225, 100, 100, 0, 225, 100, 100],
-    &[225, 0, 100, 100, 225, 0, 100, 225, 225, 0, 100, 225, 225, 0, 100, 225, 225, 0, 100, 225],
-    &[100, 100, 0, 100, 100, 100, 0, 100, 100, 100, 0, 100, 100, 100, 0, 100, 100, 100, 0, 100],
-    &[100, 225, 100, 0, 100, 225, 100, 0, 100, 225, 100, 0, 100, 225, 100, 0, 100, 225, 100, 0],
-    &[0, 225, 100, 100, 0, 225, 100, 100, 0, 225, 100, 100, 0, 225, 100, 100, 0, 225, 100, 100],
-    &[225, 0, 100, 100, 225, 0, 100, 225, 225, 0, 100, 225, 225, 0, 100, 225, 225, 0, 100, 225],
-    &[100, 100, 0, 100, 100, 100, 0, 100, 100, 100, 0, 100, 100, 100, 0, 100, 100, 100, 0, 100],
-    &[100, 225, 100, 0, 100, 225, 100, 0, 100, 225, 100, 0, 100, 225, 100, 0, 100, 225, 100, 0],
-    &[0, 225, 100, 100, 0, 225, 100, 100, 0, 225, 100, 100, 0, 225, 100, 100, 0, 225, 100, 100],
-    &[225, 0, 100, 225, 225, 0, 100, 225, 225, 0, 100, 225, 225, 0, 100, 225, 225, 0, 100, 225],
-    &[100, 100, 0, 100, 100, 100, 0, 100, 100, 100, 0, 100, 100, 100, 0, 100, 100, 100, 0, 100],
-    &[100, 225, 100, 0, 100, 225, 100, 0, 100, 225, 100, 0, 100, 225, 100, 0, 100, 225, 100, 0],
-    &[0, 225, 100, 100, 0, 225, 100, 100, 0, 225, 100, 100, 0, 100, 100, 100, 0, 225, 100, 100],
-    &[225, 0, 100, 225, 225, 0, 100, 225, 225, 0, 100, 225, 225, 0, 100, 225, 225, 0, 100, 225],
-    &[100, 100, 0, 100, 100, 100, 0, 100, 100, 100, 0, 100, 100, 100, 0, 100, 100, 100, 0, 100],
-    &[100, 225, 100, 0, 100, 225, 100, 0, 100, 225, 100, 0, 100, 225, 100, 0, 100, 225, 100, 0],
-];
-
-/// ComboBox (its part 0, which the read-only drop-down list, part 5, takes): normal, hot, pressed,
-/// disabled.
-const DROP_LIST: &[&[u16]] = &[&[0, 225, 150, 150], &[635, 0, 150, 150], &[225, 225, 0, 0], &[375, 0, 0, 0]];
-
-/// The caption's X (DWM's, not aero.msstyles'; filmed on the contributor's VM: hot in about 100 ms, out about
-/// 175, pressed at once): normal, hot, pressed.
-const CAPTION_CLOSE: &[&[u16]] = &[&[0, 100, 0], &[175, 0, 0], &[175, 0, 0]];
 
 /// How long the default button takes from one end of its pulse to the other (PBS_DEFAULTED to
 /// PBS_DEFAULTED_ANIMATING's 1000 ms; the contributor's VM's films: back again in as long).
@@ -125,6 +71,8 @@ pub struct Motion {
     shown: Vec<Shown>,
     busy: bool,
     pulse: bool,
+    /// Where the default button pulsed in the last paint.
+    pulse_at: Option<Rect>,
 }
 
 impl Motion {
@@ -133,10 +81,15 @@ impl Motion {
         Motion { since: Some(Instant::now()), ..Motion::default() }
     }
 
-    /// Whether the last paint had something under way (a fade, a pulsing default button): the
-    /// host paints again a frame later.
+    /// Whether the last paint had a fade under way: the host paints again a frame later.
     pub fn busy(&self) -> bool {
         self.busy
+    }
+
+    /// Where the default button pulsed in the last paint (the canvas's pixels): the host paints
+    /// that again, slowly, and nothing else for it.
+    pub fn pulse_at(&self) -> Option<Rect> {
+        self.pulse_at
     }
 }
 
@@ -153,7 +106,7 @@ pub fn with_motion<R>(m: &mut Motion, now: u64, scene: u64, pulse: bool, f: impl
         m.shown.clear();
         m.scene = scene;
     }
-    (m.now, m.busy, m.pulse) = (now, false, pulse);
+    (m.now, m.busy, m.pulse, m.pulse_at) = (now, false, pulse, None);
     let outer = MOTION.with_borrow_mut(|cur| cur.replace(std::mem::take(m)));
     let out = f();
     *m = MOTION.with_borrow_mut(|cur| std::mem::replace(cur, outer)).unwrap_or_default();
@@ -216,7 +169,9 @@ pub(crate) fn fade(fb: &mut Framebuffer, part: &'static str, state: i32, r: Rect
     let mut target = grab(fb, clip);
     MOTION.with_borrow_mut(|m| {
         let Some(m) = m.as_mut() else { return };
-        m.busy |= pulse.is_some();
+        if pulse.is_some() {
+            m.pulse_at = Some(clip);
+        }
         let Some(s) = m.shown.iter_mut().find(|s| s.part == part && s.r == clip) else {
             m.shown.push(Shown { part, r: clip, state, from: None, start: now, ms: 0, last: target });
             return;
@@ -301,12 +256,13 @@ mod tests {
             let mut m = Motion::started();
             let mut fb = Framebuffer::new(2, 1, 0);
             with_motion(&mut m, now, 0, pulse, || fade(&mut fb, "push button", 4, R, Some(5), |fb, s| fb.fill(R, if s == 4 { 0xFF00_0000 } else { 0xFFFF_FFFF })));
-            (fb.get(0, 0) & 255, m.busy())
+            assert!(!m.busy(), "a pulse alone is not a fade");
+            (fb.get(0, 0) & 255, m.pulse_at())
         };
-        assert_eq!(shade(0, true), (0, true));
-        assert_eq!(shade(1000, true), (255, true));
-        assert_eq!(shade(2000, true), (0, true));
+        assert_eq!(shade(0, true), (0, Some(R)));
+        assert_eq!(shade(1000, true), (255, Some(R)));
+        assert_eq!(shade(2000, true), (0, Some(R)));
         assert!((0x7C..=0x83).contains(&shade(1500, true).0));
-        assert_eq!(shade(1000, false), (0, false));
+        assert_eq!(shade(1000, false), (0, None));
     }
 }

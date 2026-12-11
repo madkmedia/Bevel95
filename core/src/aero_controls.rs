@@ -19,6 +19,8 @@
 //! theme when the sheets get native sizes). Hot states come from the pointer the host follows
 //! (`luna_controls::with_hot`).
 
+use bevel_art::seven_theme::CAPTION_ADVANCES;
+
 use crate::art::Look;
 use crate::fb::{Framebuffer, Icon, Rect};
 use crate::luna_controls::{State, is_hot, state_of};
@@ -449,8 +451,9 @@ pub fn open_list(fb: &mut Framebuffer, font: &Font, frame: Rect, choices: &[&str
     const FADE: [f32; 5] = [0.027, 0.124, 0.38, 0.74, 1.0];
     const LEAD: [f32; 5] = [0.0, 0.115, 0.336, 0.664, 0.885];
     let (r, b) = (frame.right(), frame.bottom());
-    for y in frame.y + 4..b + 5 {
-        for x in frame.x + 4..r + 5 {
+    // The shadow, only where it falls on the canvas.
+    for y in (frame.y + 4).max(0)..(b + 5).min(fb.height) {
+        for x in (frame.x + 4).max(0)..(r + 5).min(fb.width) {
             if frame.contains(x, y) {
                 continue;
             }
@@ -482,26 +485,6 @@ pub fn open_list(fb: &mut Framebuffer, font: &Font, frame: Rect, choices: &[&str
     }
 }
 
-/// Segoe UI's own advances (hmtx, 2048 to the em) for U+0020 to U+00FF: the caption lays its title
-/// out with them unrounded, 12 px to the em, each letter at the next whole pixel (measured on the contributor's VM's
-/// sheet: GDI's rounded advances run 3 pixels short over its title).
-const CAPTION_ADVANCES: [u16; 224] = [
-    561, 582, 803, 1210, 1104, 1676, 1639, 471, 618, 618, 854, 1401, 444, 819, 444, 798,
-    1104, 1104, 1104, 1104, 1104, 1104, 1104, 1104, 1104, 1104, 444, 444, 1401, 1401, 1401, 918,
-    1956, 1321, 1174, 1268, 1436, 1036, 1000, 1405, 1454, 545, 731, 1188, 964, 1839, 1532, 1544,
-    1147, 1544, 1225, 1088, 1073, 1407, 1272, 1913, 1208, 1132, 1168, 618, 776, 618, 1401, 850,
-    549, 1042, 1204, 946, 1206, 1071, 641, 1206, 1159, 496, 496, 1018, 496, 1764, 1159, 1200,
-    1204, 1206, 712, 869, 694, 1159, 981, 1480, 940, 991, 926, 618, 490, 618, 1401, 1322,
-    1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322,
-    1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322, 1322,
-    561, 582, 1104, 1104, 1138, 1104, 490, 918, 848, 1823, 803, 1036, 1401, 819, 1823, 850,
-    772, 1401, 750, 750, 578, 1182, 938, 444, 420, 719, 882, 1036, 1856, 1906, 1950, 918,
-    1321, 1321, 1321, 1321, 1321, 1321, 1762, 1268, 1036, 1036, 1036, 1036, 545, 545, 545, 545,
-    1436, 1532, 1544, 1544, 1544, 1544, 1544, 1401, 1544, 1407, 1407, 1407, 1407, 1132, 1147, 1114,
-    1042, 1042, 1042, 1042, 1042, 1042, 1704, 946, 1071, 1071, 1071, 1071, 496, 496, 496, 496,
-    1145, 1159, 1200, 1200, 1200, 1200, 1200, 1401, 1200, 1159, 1159, 1159, 1159, 991, 1204, 991
-];
-
 fn caption_advance(ch: char) -> f32 {
     let units = (ch as usize).checked_sub(32).and_then(|i| CAPTION_ADVANCES.get(i)).copied().unwrap_or(1104);
     f32::from(units) * 12.0 / 2048.0
@@ -531,6 +514,15 @@ fn erf(x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A list past the canvas's edge casts its shadow only on the canvas (reading under it
+    /// past the bottom panicked).
+    #[test]
+    fn an_open_lists_shadow_stays_on_the_canvas() {
+        let mut fb = Framebuffer::new(40, 30, 0xFFFF_FFFF);
+        open_list(&mut fb, crate::text::tahoma_cleartype(false), Rect::new(10, 5, 30, 28), &["A", "B"], 0);
+        assert_eq!((fb.width, fb.height, fb.pixels.len()), (40, 30, 1200));
+    }
 
     /// Every picture holds its states whole (the art's sizes against the table).
     #[test]

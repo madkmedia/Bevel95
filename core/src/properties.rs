@@ -2682,17 +2682,26 @@ pub struct PropertiesWindow {
     /// Windows 7's frame as last painted, and what it was painted for (its glass and the X's
     /// state): a fade paints the frame again only when one of those changed.
     frame: std::cell::RefCell<Option<(crate::aero_controls::Glass, i32, Framebuffer)>>,
+    /// The host's pulse step is due: only the default button is painted again (`take_dirty`).
+    pub pulse_due: bool,
 }
 
 impl PropertiesWindow {
     pub fn new(props: Properties, fonts: &Fonts) -> PropertiesWindow {
         let layout = layout(&props, fonts);
-        PropertiesWindow { props, layout, seven: None, motion: Default::default(), frame: Default::default() }
+        PropertiesWindow { props, layout, seven: None, motion: Default::default(), frame: Default::default(), pulse_due: false }
     }
 
-    /// Whether a control is fading or the default button pulsing (the host paints again soon).
+    /// Whether a control is fading (the host paints again a frame later).
     pub fn animating(&self) -> bool {
         self.seven.is_some() && self.motion.borrow().busy()
+    }
+
+    /// Where the default button pulses (the window in front), in the form's pixels: the host
+    /// paints only that again, a few times a second (`pulse_due`).
+    pub fn pulse_at(&self) -> Option<Rect> {
+        let (dx, dy) = self.shift();
+        self.motion.borrow().pulse_at().filter(|_| self.seven.is_some()).map(|r| Rect::new(r.x + dx, r.y + dy, r.w, r.h))
     }
 
     /// How far the classic picture is moved in the window.
@@ -2790,6 +2799,12 @@ impl kit::Form for PropertiesWindow {
     }
     fn set_screen(&mut self, x: i32, y: i32) {
         self.props.screen = (x, y);
+    }
+    fn take_dirty(&mut self) -> Option<Vec<Rect>> {
+        if !std::mem::take(&mut self.pulse_due) {
+            return None;
+        }
+        self.pulse_at().map(|r| vec![r])
     }
     /// Windows 7's Aero frame: its round corners show what is behind the window.
     fn cut_rows(&self) -> Vec<(i32, i32, i32)> {

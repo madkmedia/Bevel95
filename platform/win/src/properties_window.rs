@@ -57,6 +57,9 @@ const ANIM_MS: u32 = 15;
 /// Ticks `ANIM_TIMER` runs after any other message (the paint after a pointer's move may have
 /// started a fade).
 const ANIM_IDLE: u32 = 2;
+/// The default button's pulse (2 seconds round), in slow steps that paint only the button.
+const PULSE_TIMER: usize = 4;
+const PULSE_MS: u32 = 100;
 
 impl<const OWN: bool> SheetHost<OWN> {
     const SHEET: Sheet = if OWN { Sheet::Bevel95 } else { Sheet::Taskbar };
@@ -100,10 +103,10 @@ impl<const OWN: bool> Hosted for SheetHost<OWN> {
     }
     /// Opens as Windows 7's windows did under the 7 style (`window_anim`).
     fn created(hwnd: windows_sys::Win32::Foundation::HWND) {
-        let seven = kit::with::<Self, _>(|h| h.form.seven.is_some()).unwrap_or(false);
+        let (seven, aero) = kit::with::<Self, _>(|h| (h.form.seven.is_some(), h.form.seven.as_ref().is_some_and(|g| !g.basic))).unwrap_or_default();
         // The picture that grows in has its frame's glass already.
         refresh_glass::<OWN>();
-        crate::window_anim::opened::<Self>(hwnd, seven);
+        crate::window_anim::opened::<Self>(hwnd, seven, aero);
     }
     fn request_close() {
         close_one::<OWN>();
@@ -111,9 +114,9 @@ impl<const OWN: bool> Hosted for SheetHost<OWN> {
     fn timers() -> &'static [(usize, u32)] {
         // Only Bevel95 Settings has the list of programs.
         if OWN {
-            &[(LIST_TIMER, LIST_TICK_MS), (ANIM_TIMER, ANIM_MS)]
+            &[(LIST_TIMER, LIST_TICK_MS), (ANIM_TIMER, ANIM_MS), (PULSE_TIMER, PULSE_MS)]
         } else {
-            &[(ANIM_TIMER, ANIM_MS)]
+            &[(ANIM_TIMER, ANIM_MS), (PULSE_TIMER, PULSE_MS)]
         }
     }
     fn timer_needed(&self, id: usize) -> bool {
@@ -126,6 +129,7 @@ impl<const OWN: bool> Hosted for SheetHost<OWN> {
                 }
                 seven && (self.idle.get() < ANIM_IDLE || self.form.animating())
             }
+            PULSE_TIMER => self.form.pulse_at().is_some(),
             _ => true,
         }
     }
@@ -135,6 +139,11 @@ impl<const OWN: bool> Hosted for SheetHost<OWN> {
             let busy = self.form.animating();
             self.idle.set(if busy { 0 } else { self.idle.get() + 1 });
             return busy;
+        }
+        if id == PULSE_TIMER {
+            // Only the button is painted again (`PropertiesWindow::take_dirty`).
+            self.form.pulse_due = self.form.pulse_at().is_some();
+            return self.form.pulse_due;
         }
         let p = &mut self.form.props;
         if id != LIST_TIMER || p.current_page() != Page::Programs {
@@ -309,10 +318,10 @@ fn place<const OWN: bool>(w: i32, h: i32) -> (i32, i32) {
     .unwrap_or((0, 0))
 }
 
-/// Closes the window as Windows 7's closed under the 7 style (`window_anim`).
+/// Closes the window as Windows 7's closed under Aero (`window_anim`).
 fn close_one<const OWN: bool>() {
-    let seven = kit::with::<SheetHost<OWN>, _>(|h| h.form.seven.is_some()).unwrap_or(false);
-    crate::window_anim::close::<SheetHost<OWN>>(seven);
+    let aero = kit::with::<SheetHost<OWN>, _>(|h| h.form.seven.as_ref().is_some_and(|g| !g.basic)).unwrap_or(false);
+    crate::window_anim::close::<SheetHost<OWN>>(aero);
 }
 
 /// Closes both windows (without applying anything), and first the window that Taskbar

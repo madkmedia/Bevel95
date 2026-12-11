@@ -2817,9 +2817,10 @@ kit windows keep the bar's look.
   (filmed: in and out the same frame; their theme data says 750 ms for every pair, which the tab control does
   not use). Not faded (no durations, or not filmed): the group box, the scroll bar, the caption's X (DWM's own
   fade, not measured). A change during a fade starts again from what shows then; the button's label is drawn
-  over the fade, not in it. Bevel95 paints a frame every 15 ms while anything fades or the default button
-  pulses (about 1 ms a paint at 96 DPI with the frame kept: `PropertiesWindow` paints DWM's frame again only
-  when its glass or the X changes), and not otherwise.
+  over the fade, not in it. Bevel95 paints a frame every 15 ms while anything fades (about 1 ms a paint at 96
+  DPI with the frame kept: `PropertiesWindow` paints DWM's frame again only when its glass or the X
+  changes), and not otherwise. The pulse is painted in steps of 100 ms, the default button alone
+  (`PropertiesWindow::pulse_at`).
 - **Hot area** (the contributor's VM, 2026-12-10): a check box or radio button lights (hot, pressed) while the pointer is
   anywhere on the control, its label too, not only on the box (`aero_controls::lit_by`).
 - **The caption's X, measured again** (the contributor's VM at 96 DPI, 2026-12-10, `xcmp` of the X's 49 x 21 against
@@ -2839,7 +2840,8 @@ kit windows keep the bar's look.
   down (23%, 17%); closing, it shrinks to about 0.93 by the square of the time towards a point 77% down and
   fades out late (1 - t^6), in about 190 ms (filmed at 200% only). Drawn by a see-through picture of the
   window over it (the window unseen until it has grown in) or where it was; Windows 11's own animation is
-  turned off for the window (DWMWA_TRANSITIONS_FORCEDISABLED).
+  turned off for the window (DWMWA_TRANSITIONS_FORCEDISABLED) under the 7 style only. Under Aero only:
+  Windows 7 Basic had no such animation (its windows show and go at once), and other looks keep Windows' own.
   PROVISIONAL (few films at the contributor's VM's pace); minimizing not measured (the sheets have no minimize).
 - Other sizes: drawn at 96 DPI and enlarged with the window, as XP's skin is.
 - **Compared** (`core/tests/seven_sheets.rs`, ignored tests `compare_windows_7s_taskbar_page` with `VM_PAGE`

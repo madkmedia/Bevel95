@@ -737,7 +737,8 @@ impl<H: Hosted> Host<H> {
                 }
                 // A form that names the parts its timer changed (Paint's Airbrush, held still)
                 // gets only those painted again, as after an event; every other form as before.
-                if let Some(parts) = self.hosted.form_mut().take_dirty()
+                let dirty = self.hosted.form_mut().take_dirty();
+                if let Some(parts) = dirty.clone()
                     && self.uses_parts.get()
                     && self.kept.borrow().is_some()
                     && self.plain()
@@ -750,6 +751,11 @@ impl<H: Hosted> Host<H> {
                         }
                     }
                     return (Some(0), later);
+                }
+                // A form that is not kept and names its parts (the 7 style's sheets, a pulsing
+                // button): only those screen pixels are painted again.
+                if let Some(parts) = dirty.filter(|_| !self.uses_parts.get()) {
+                    return (Some(0), self.repaint_parts(&parts));
                 }
                 self.relayout();
                 return (Some(0), vec![Later::Repaint]);
