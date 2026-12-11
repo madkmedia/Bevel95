@@ -2307,6 +2307,22 @@ Placed in the notification area as every icon is (XP: 16 at the icons' places; 7
 `Dpi::tray_icon`). Bevel95's thresholds: 7's speaker at 0, 1/3, 2/3; 7's battery warning at 10% and cross
 at 5% (Windows 7's default levels), levels rounded to the nearest frame.
 
+## XP's Start menu: the user's name (measured 2026-12-11 on the XP Reference PC with six names; `core::xp_start::paint_name`, `core/tests/xp_name.rs`)
+
+XP Professional SP3, Luna blue, 96 DPI; Luna's StartPanel.UserPane: Franklin Gothic Medium 14,
+TextColor 255 255 255, TEXTSHADOWOFFSET 2, 2, textshadowcolor 9 66 139, TextShadowType continuous.
+The same name drawn by the PC equals one published screenshot of stock XP pixel for pixel
+(Toasty Tech's "Nathan", 4,095 of 4,095).
+
+| what | value |
+|---|---|
+| letters | Franklin Gothic Medium 19 px (14 pt), XP's "Standard" smoothing (the same 16 shares as the title's), drawn by the PC itself: 468 letters, cell 24 rows, baseline 18 (`text::xp_user_name`) |
+| place | pen at x 67, the cell's top at row 20 of the menu (every name, any length) |
+| colour | FFFFFF, laid over what is under it as the title's lighter side (`(b·(255 − a) + f·(a + 1)) >> 8`; 1 level off on about 1 in 6 letter pixels) |
+| shadow | for each pixel, n = the letters' pixels with any ink in the block one column left and one row above to two columns right and three rows below; 16 n − 3 (at most 255) of 09428B, laid as XP's desktop labels' shadow (`xp_desktop::over`); the letters over it. Within 2 levels for most pixels; at most 14 (short names) and 22 (long ones) off |
+| a long name | cut with "..." to fit the band's right edge (313 wide from the pen): a 313-wide name stays whole, a 323-wide one shows "...Wellington ..." |
+| a later state | after the menu was opened from the keyboard (Ctrl+Esc) XP draws the band over itself: the shadow darker, the letters' edges lighter (389 of 20,224 band pixels, up to 184); also in GUIdebook's first-run screenshot. Not drawn: Bevel95 draws the first state |
+
 ## XP's Start menu fold-outs (measured 2026-12-09 on the XP Reference PC, `winxp-truecolor-allprograms*` and `winxp-truecolor-foldout-*`; `core::xp_cascade`, `core/tests/xp_foldouts_pc.rs`)
 
 XP Professional SP3, Luna blue, 800x600, the Start menu's top at row 92. All Programs, every folder under
