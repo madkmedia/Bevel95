@@ -3173,48 +3173,69 @@ fn merge(rects: Vec<Rect>) -> Vec<Rect> {
 pub fn label_lines(font: &Font, name: &str, era: Era, expanded: bool) -> Vec<String> {
     let lines = wrap(font, name, era == Era::Win2000 && expanded);
     if expanded || era == Era::Win95 || lines.len() <= 2 {
-        return lines;
+        return lines.into_iter().map(|(l, _)| l).collect();
     }
-    // The second line is the rest of the name, ending in "..." where it no longer fits.
-    let rest = lines[1..].join(" ");
-    vec![lines[0].clone(), font.elide(&rest, WRAP_W)]
+    let first = lines[0].0.clone();
+    // The second line is the rest of the name, ending in "..." where it no longer fits: the lines
+    // after the first joined again as they broke, with a space where they broke at one and without
+    // where they broke between two East Asian characters (also after a first line that was itself
+    // shortened with "...").
+    let mut rest = String::new();
+    for (k, (line, after_space)) in lines.into_iter().enumerate().skip(1) {
+        if k > 1 && after_space {
+            rest.push(' ');
+        }
+        rest.push_str(&line);
+    }
+    vec![first, font.elide(&rest, WRAP_W)]
 }
 
-/// Word-wraps `text` to `WRAP_W`; a word too long for a line is broken between letters
-/// (`break_words`) or shortened with "...".
-fn wrap(font: &Font, text: &str, break_words: bool) -> Vec<String> {
+/// Word-wraps `text` to `WRAP_W`, each line with whether it begins after a space of `text` (false:
+/// it continues a word cut where the line was full, or text broken between characters); a word too
+/// long for a line is broken between letters (`break_words`) or shortened with "...". Chinese and
+/// Japanese names, which have no spaces, may break between any two of their characters
+/// (`text::pieces`), as East Asian Windows broke them; a decomposed syllable is never cut.
+fn wrap(font: &Font, text: &str, break_words: bool) -> Vec<(String, bool)> {
     let mut lines = Vec::new();
     // A name may begin with spaces (Windows 98 named a drive without a label " (C:)"): they stay
     // in front of the first line.
     let body = text.trim_start_matches(' ');
     let mut line = text[..text.len() - body.len()].to_string();
-    for word in body.split(' ') {
-        let candidate = if line.trim().is_empty() { format!("{line}{word}") } else { format!("{line} {word}") };
+    let mut after_space = true;
+    for (first, word) in body.split(' ').flat_map(|w| crate::text::pieces(w).into_iter().enumerate().map(|(k, p)| (k == 0, p))) {
+        if line.is_empty() {
+            after_space = first;
+        }
+        let candidate = if line.trim().is_empty() || !first { format!("{line}{word}") } else { format!("{line} {word}") };
         if font.measure(&candidate) <= WRAP_W {
             line = candidate;
             continue;
         }
         if !line.is_empty() {
-            lines.push(std::mem::take(&mut line));
+            lines.push((std::mem::take(&mut line), after_space));
         }
         line = word.to_string();
+        after_space = first;
         while font.measure(&line) > WRAP_W {
             if !break_words {
-                lines.push(font.elide(&line, WRAP_W));
+                lines.push((font.elide(&line, WRAP_W), after_space));
                 line.clear();
                 break;
             }
+            let stops = crate::text::extra::stops(&line);
             let chars: Vec<char> = line.chars().collect();
-            let mut k = chars.len();
-            while k > 1 && font.measure(&chars[..k].iter().collect::<String>()) > WRAP_W {
-                k -= 1;
+            let mut s = stops.len() - 1;
+            while s > 1 && font.measure(&chars[..stops[s]].iter().collect::<String>()) > WRAP_W {
+                s -= 1;
             }
-            lines.push(chars[..k].iter().collect());
+            let k = stops[s.max(1)];
+            lines.push((chars[..k].iter().collect(), after_space));
             line = chars[k..].iter().collect();
+            after_space = false;
         }
     }
     if !line.is_empty() || lines.is_empty() {
-        lines.push(line);
+        lines.push((line, after_space));
     }
     lines
 }
@@ -3363,6 +3384,21 @@ mod tests {
         assert_eq!(label_lines(&f, word, Era::Win2000, true), ["Abcdefghijk", "lmnopqrstuv", "wxyz"]);
         assert_eq!(label_lines(&f, word, Era::Win2000, false), ["Abcdefgh..."]);
         assert_eq!(label_lines(&f, "", Era::Win98, false), [""]);
+        // A Japanese and Chinese name has no spaces: it breaks between characters (never before
+        // the small "ォ"), in every look, on two lines and then "..." as a Latin name.
+        let cjk = "日本語のフォルダと中文的文件";
+        for era in [Era::Win95, Era::Win98, Era::Win2000] {
+            assert_eq!(label_lines(&f, cjk, era, false), ["日本語のフォルダと中文", "的文件"], "{era:?}");
+        }
+        assert_eq!(label_lines(&f, "フォルダフォルダフォルダフォルダフォルダフォルダ", Era::Win98, false), ["フォルダフォルダフォル", "ダフォルダフォル..."]);
+        // Each line says whether it began after a space: the lines after a first line shortened
+        // with "..." are joined again with a space only where they broke at one.
+        let s = |l: &str, b: bool| (l.to_string(), b);
+        assert_eq!(
+            wrap(&f, "Abcdefghijklmnopqrstuvwxyz 日本語のフォルダと中文的文件", false),
+            [s("Abcdefgh...", true), s("日本語のフォルダと中文", true), s("的文件", false)]
+        );
+        assert_eq!(label_lines(&f, "Abcdefghijklmnopqrstuvwxyz 日本語のフォルダと中文的", Era::Win98, false), ["Abcdefgh...", "日本語のフォルダ..."]);
     }
 
     #[test]

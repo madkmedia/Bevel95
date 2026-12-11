@@ -108,6 +108,26 @@ fn hot_fill(fb: &mut Framebuffer, r: Rect) {
     crate::xp4::paint_part_as(crate::xp4::Master::MenuFill, fb, &one, 1, 0, (0, 0, 0, 0), r, false);
 }
 
+/// All Programs' fill (`r` its entry, 35 rows from x 2): x 8 to 181, the arrow's 24 rows (the PC's
+/// foldout-keys-allprograms-selected).
+fn all_programs_fill(r: Rect) -> Rect {
+    Rect::new(r.x + 6, r.y + 6, 174, 24)
+}
+
+/// The box entry `index` opens its fold-out beside (1x, from the menu's corner), and whether the
+/// fold-out goes up from it: All Programs from its label and arrow (x 8 to 144, the arrow's rows;
+/// the menu opens right of the arrow, its bottom on the arrow's: the PC's allprograms captures,
+/// 145..361 x 217..523), My Recent Documents from its fill (its top on the fill's, right of it: the
+/// PC's foldout-recent, 372 x 195).
+pub fn cascade_box(menu: &Menu, layout: &MenuLayout, index: usize) -> Option<(Rect, bool)> {
+    let r = *layout.rects.get(index)?;
+    match item_at(menu, index)? {
+        Item::AllPrograms => Some((Rect::new(r.x + 6, r.y + 6, 137, 24), true)),
+        Item::Right(_) => Some((right_fill(r), false)),
+        _ => None,
+    }
+}
+
 /// The right column's entries, top to bottom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Right {
@@ -400,10 +420,18 @@ pub fn paint(fb: &mut Framebuffer, fonts: &Fonts, menu: &Menu, layout: &MenuLayo
             Item::AllPrograms => {
                 // Its label right-aligned before the arrow (MoreProgramsArrow, at 129, 6 into the
                 // row on the owner's XP). Under the pointer only the arrow changes (its own lighter
-                // picture; no fill: the owner's menu-hot-allprograms).
+                // picture; no fill: the XP Reference PC's menu-hot-allprograms). Chosen by a key, or with its
+                // menu open, XP fills its box (x 8 to 181, the arrow's 24 rows) and its label is
+                // white (the PC's foldout-keys-allprograms-selected; with the menu open the menu
+                // lies over the box from x 145: allprograms-hot-row, foldout-keys-right-first).
+                let filled = menu.open_child == Some(i) || (hot && keys);
+                if filled {
+                    hot_fill(fb, all_programs_fill(r));
+                }
                 let w = fonts.bold.measure("All Programs");
-                text(fb, fonts.bold, (129 - 6 - w, r.y + 13), &entry.label, i32::MAX, LEFT_TEXT, keys);
-                crate::xp4::paint_part_as(crate::xp4::Master::MenuMoreArrow, fb, &pic(MORE_ARROW_PIC, 16), 2, i32::from(hot), (0, 0, 0, 0), Rect::new(129, r.y + 6, 16, 24), false);
+                text(fb, fonts.bold, (129 - 6 - w, r.y + 13), &entry.label, i32::MAX, if filled { rgb(0xFFFFFF) } else { LEFT_TEXT }, keys);
+                let state = i32::from(hot || filled);
+                crate::xp4::paint_part_as(crate::xp4::Master::MenuMoreArrow, fb, &pic(MORE_ARROW_PIC, 16), 2, state, (0, 0, 0, 0), Rect::new(129, r.y + 6, 16, 24), false);
             }
             Item::Right(which) => {
                 let &(_, _, bold, icon, _) = RIGHT.iter().find(|r| r.0 == which).unwrap_or(&RIGHT[0]);

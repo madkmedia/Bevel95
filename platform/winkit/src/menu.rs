@@ -660,6 +660,11 @@ fn screen_rect(window: &RECT, rect: Rect, scale: Scale) -> RECT {
 
 /// Tracks a dropdown and any neighboring dropdowns reached by keyboard or mouse.
 pub fn track_bar<H: Hosted>(first: usize, bar: MenuBar<H::F>) -> Option<Selection> {
+    track_bar_in::<H>(first, bar, MenuStyle::Popup)
+}
+
+/// `track_bar` with the menus drawn in `style` (Program Manager's: `MenuStyle::Win31`).
+pub fn track_bar_in<H: Hosted>(first: usize, bar: MenuBar<H::F>, style: MenuStyle) -> Option<Selection> {
     let hwnd = kit::hwnd::<H>()?;
     let look = kit::look_of::<H>()?;
     let scale = look.scale;
@@ -691,7 +696,7 @@ pub fn track_bar<H: Hosted>(first: usize, bar: MenuBar<H::F>) -> Option<Selectio
         let request = Request {
             owner: hwnd,
             menu,
-            style: MenuStyle::Popup,
+            style,
             at: (place.left, place.bottom),
             above: Some(place.top),
             titles: &others,

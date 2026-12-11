@@ -419,7 +419,7 @@ impl Form for FindDialog {
                 let f = self.place(part).unwrap_or_default();
                 self.focus = part;
                 if let Some(e) = self.edit_mut() {
-                    let at = e.index_at(&|_, c| font.glyph(c).advance, x - f.x - 3);
+                    let at = e.index_at_in(font, x - f.x - 3);
                     e.press(at, false);
                 }
                 Press::Done

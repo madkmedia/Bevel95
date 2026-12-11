@@ -6862,6 +6862,7 @@ fn main() {
     bevel_core::luna::use_folder_masters();
     // A panic on a worker thread closes the windows: none is left looking alive (decisions.md).
     bevel_winkit::panic::install(bevel_winkit::panic::close_windows_after);
+    bevel_winkit::font::extra::install();
     look::dpi_aware();
     tab_tip::register();
     // A drive without a disk answers with an error instead of Windows' "insert a disk" box.

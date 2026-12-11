@@ -187,6 +187,164 @@ pub struct Look {
     /// once the desktop has made its own picture from it (`let_go_large`), and asked for again when
     /// that must be made anew (`pictures::needed_again`).
     pub picture: Option<crate::pictures::Got>,
+    /// Windows 3.1's desktop (2026-12-10): no files, only the minimized windows as icons
+    /// (`set_win31_icons`), its silver, a click opening the icon's system menu, a double-click
+    /// restoring it, a double-click on the empty desktop opening the Task List.
+    pub win31: bool,
+}
+
+/// A minimized window as an icon on the 3.1 desktop (`win31.rs` makes them on the bar's thread).
+#[derive(Clone, Debug)]
+pub struct Win31Icon {
+    pub window: u64,
+    pub title: String,
+    /// 32 x 32, in 3.1's 16 colors.
+    pub picture: bevel_core::fb::Icon,
+    /// The picture is the window's own (or its 3.1 program's), not 3.1's plain window.
+    pub own: bool,
+}
+
+/// The icons last handed over by the bar, read (cloned, never taken) by the desktop's thread at
+/// `WM_WIN31`, which every new desktop window also gets at its creation: a desktop made again shows
+/// them without waiting for the next change (the review of the 3.1 commits, finding 3).
+static WIN31_INCOMING: Mutex<Option<Vec<Win31Icon>>> = Mutex::new(None);
+
+/// The icons last handed over, for a desktop window that reads them (they stay for the next).
+fn last_win31_icons(store: &Mutex<Option<Vec<Win31Icon>>>) -> Option<Vec<Win31Icon>> {
+    store.lock().ok().and_then(|i| i.clone())
+}
+/// Posted to the desktop window: new 3.1 icons (or the same again: paint them anew).
+static WM_WIN31: Private = Private::new("Bevel95.Desktop.Win31Icons");
+/// Posted to the bar by the 3.1 desktop: a click on an icon (wParam the window; lParam the
+/// picture's top left in screen pixels) opens its system menu; a double-click restores it (wParam
+/// the window, lParam 1); a double-click on the empty desktop opens the Task List (wParam 0, lParam
+/// the point).
+pub static WM_WIN31_ICON_MENU: Private = Private::new("Bevel95.Bar.Win31IconMenu");
+pub static WM_WIN31_RESTORE: Private = Private::new("Bevel95.Bar.Win31Restore");
+pub static WM_WIN31_TASK_LIST: Private = Private::new("Bevel95.Bar.Win31TaskList");
+
+/// The 3.1 desktop's icons and its own clicks, on the desktop's thread.
+#[derive(Default)]
+struct W31 {
+    icons: Vec<Win31Icon>,
+    /// The active (selected) icon's window.
+    selected: Option<u64>,
+    /// The last left press: its time, place (window pixels) and icon.
+    last: Option<(u32, i32, i32, Option<u64>)>,
+}
+
+thread_local! {
+    static W31_STATE: RefCell<W31> = RefCell::new(W31::default());
+}
+
+/// The bar's minimized windows under the 3.1 style, in their order (`win31::windows_read`).
+pub fn set_win31_icons(icons: Vec<Win31Icon>) {
+    if let Ok(mut i) = WIN31_INCOMING.lock() {
+        *i = Some(icons);
+    }
+    post_to_desktop(WM_WIN31.id());
+}
+
+/// The 3.1 style ended: no icons are kept for the next time (its first list starts afresh).
+pub fn clear_win31_icons() {
+    if let Ok(mut i) = WIN31_INCOMING.lock() {
+        *i = None;
+    }
+}
+
+/// The Task List's Arrange Icons: the icons are always lined up under 3.1; painted anew.
+pub fn win31_arrange() {
+    post_to_desktop(WM_WIN31.id());
+}
+
+/// Whether the desktop's window is there (the 3.1 style's look at itself, `bar::win31_check`).
+pub fn is_up() -> bool {
+    window().is_some()
+}
+
+/// Whether the desktop shows Windows 3.1's (on the desktop's thread).
+fn win31_now() -> bool {
+    STATE.with(|c| c.borrow().as_ref().is_some_and(|st| st.look.win31))
+}
+
+/// The main screen in the desktop's 1x pixels.
+fn main_screen_1x(st: &State) -> Rect {
+    st.screens.first().copied().unwrap_or(Rect::new(0, 0, st.fb.width, st.fb.height))
+}
+
+/// Paints the 3.1 desktop's part `r` (1x): silver, and every icon over it.
+fn win31_paint(st: &mut State, r: Rect) {
+    use bevel_core::win31;
+    st.fb.fill(r, win31::DEFAULT.desktop);
+    let main = main_screen_1x(st);
+    W31_STATE.with(|w| {
+        let w = w.borrow();
+        for (i, icon) in w.icons.iter().enumerate() {
+            let (x, y) = win31::desktop::picture_at(i, main.w, main.h);
+            let selected = w.selected == Some(icon.window);
+            win31::desktop::paint_icon(&mut st.fb, main.x + x, main.y + y, &icon.picture, &icon.title, selected, &win31::DEFAULT, win31::small());
+        }
+    });
+}
+
+/// The icon at (x, y) of the desktop (1x), and its picture's top left there.
+fn win31_hit(st: &State, x: i32, y: i32) -> Option<(u64, i32, i32)> {
+    use bevel_core::win31;
+    let main = main_screen_1x(st);
+    W31_STATE.with(|w| {
+        let w = w.borrow();
+        let titles: Vec<String> = w.icons.iter().map(|i| i.title.clone()).collect();
+        let i = win31::desktop::hit(win31::small(), &titles, main.w, main.h, x - main.x, y - main.y)?;
+        let (px, py) = win31::desktop::picture_at(i, main.w, main.h);
+        Some((w.icons[i].window, main.x + px, main.y + py))
+    })
+}
+
+/// A left press on the 3.1 desktop at `lparam`: a second press in Windows' double-click time and
+/// distance on the same icon restores its window (on the empty desktop: the Task List, round the
+/// pointer); a first press on an icon makes it the active one and opens its system menu above it.
+fn win31_press(hwnd: HWND, lparam: LPARAM) {
+    let (wx, wy) = crate::util::point(lparam);
+    let Some((hit, scale, origin)) = STATE.with(|c| {
+        let b = c.borrow();
+        let st = b.as_ref()?;
+        let (x, y) = point_1x(st, lparam);
+        Some((win31_hit(st, x, y), st.look.scale, virtual_screen()))
+    }) else {
+        return;
+    };
+    // SAFETY: plain queries.
+    let (now, time, dx, dy) = unsafe { (GetMessageTime() as u32, GetDoubleClickTime(), GetSystemMetrics(SM_CXDOUBLECLK), GetSystemMetrics(SM_CYDOUBLECLK)) };
+    let window = hit.map(|h| h.0);
+    let double = W31_STATE.with(|w| {
+        let mut w = w.borrow_mut();
+        let near = w.last.is_some_and(|(t, px, py, was)| now.wrapping_sub(t) <= time && (wx - px).abs() * 2 <= dx && (wy - py).abs() * 2 <= dy && was == window);
+        w.last = if near { None } else { Some((now, wx, wy, window)) };
+        if !near {
+            w.selected = window;
+        }
+        near
+    });
+    with_state(hwnd, |st, _| everything(st));
+    let bar = BAR_HWND.load(Ordering::SeqCst) as HWND;
+    let screen = |x: i32, y: i32| (origin.left + scale.len(x), origin.top + scale.len(y));
+    // SAFETY: messages to the bar; a stale handle just fails.
+    unsafe {
+        match (double, hit) {
+            (true, Some((window, ..))) => {
+                PostMessageW(bar, WM_WIN31_RESTORE.id(), window as usize, 1);
+            }
+            (true, None) => {
+                let (sx, sy) = (origin.left + wx, origin.top + wy);
+                PostMessageW(bar, WM_WIN31_TASK_LIST.id(), 0, point_param(sx, sy));
+            }
+            (false, Some((window, px, py))) => {
+                let (sx, sy) = screen(px, py);
+                PostMessageW(bar, WM_WIN31_ICON_MENU.id(), window as usize, point_param(sx, sy));
+            }
+            (false, None) => {}
+        }
+    }
 }
 
 /// The look to use, handed from the bar to the desktop's thread.
@@ -279,6 +437,9 @@ fn run() {
         let yes: i32 = 1;
         DwmSetWindowAttribute(hwnd, DWMWA_EXCLUDED_FROM_PEEK as u32, (&yes as *const i32).cast(), 4);
         DESKTOP.store(hwnd as usize, Ordering::SeqCst);
+        // A desktop made again (after Windows' taskbar and back, Explorer's restart, a slow first
+        // start) shows the 3.1 icons last handed over at once: they are kept, never taken.
+        PostMessageW(hwnd, WM_WIN31.id(), 0, 0);
         // Files dragged from anywhere (a folder window, Windows' Explorer, a program) drop here.
         bevel_winkit::dragdrop::init();
         bevel_winkit::dragdrop::register(hwnd, desktop_drop);
@@ -1167,6 +1328,9 @@ fn repaint(hwnd: HWND, st: &mut State, r: Rect) {
         crate::seven_store::want_sized(crate::seven_store::Asker::Desktop, &xp_desktop::live_wants(&st.view, st.look.scale, st.look.xp_upscaled));
         let live = |file: &str, n: i32| crate::seven_store::picture_at(file, n);
         xp_desktop::paint_with(&mut xp.out, &xp.ground, &st.view, st.look.theme, &st.look.font, st.look.scale, st.look.xp_upscaled, r, &live)
+    } else if st.look.win31 {
+        win31_paint(st, r);
+        st.look.scale.dirty(r)
     } else {
         let fonts = Fonts { regular: &st.look.font, bold: &st.look.font };
         st.view.paint(&mut st.fb, st.look.theme, &fonts, r);
@@ -1301,6 +1465,7 @@ fn rebuild(hwnd: HWND, force: bool) {
         let mut keep_picture = false;
         if let Some(st) = borrow.as_ref() {
             let same_picture = st.look.era == look.era
+                && st.look.win31 == look.win31
                 && st.look.xp_upscaled == look.xp_upscaled
                 && st.look.scale == s
                 && (st.fb.width, st.fb.height) == size
@@ -1925,6 +2090,10 @@ fn dest_of(item: &bevel_core::desktop_icons::Item) -> bevel_winkit::dragdrop::De
 fn desktop_drop(hwnd: HWND, phase: bevel_winkit::dragdrop::Phase, over: &bevel_winkit::dragdrop::Over) -> Option<bevel_core::drag::Effect> {
     use bevel_core::drag::Effect;
     use bevel_winkit::dragdrop::{Dest, Phase};
+    // Windows 3.1's desktop holds no files: nothing is dropped on it.
+    if win31_now() {
+        return None;
+    }
     let own = OUT.with(|o| o.borrow().clone()).filter(|_| over.own.as_ref().is_some_and(|o| o.source == hwnd));
     let mut dragged = over.files.clone();
     if let Some(o) = &over.own {
@@ -2546,6 +2715,14 @@ pub unsafe extern "system" fn desktop_proc(hwnd: HWND, msg: u32, wparam: WPARAM,
             if msg == WM_MBUTTONDOWN {
                 return 0;
             }
+            // Windows 3.1's desktop: only its icons and the double-click for the Task List; the
+            // right button does nothing there (3.1's desktop had no menu).
+            if win31_now() {
+                if msg == WM_LBUTTONDOWN {
+                    win31_press(hwnd, lparam);
+                }
+                return 0;
+            }
             // While the extension warning is open the desktop takes no clicks (Windows' message
             // box held the desktop until it was answered).
             if STATE.with(|c| c.borrow().as_ref().is_some_and(|st| st.view.is_asking())) {
@@ -2690,6 +2867,21 @@ pub unsafe extern "system" fn desktop_proc(hwnd: HWND, msg: u32, wparam: WPARAM,
                 if st.view.gesture_active() { st.view.update(font, |v| v.cancel()).1 } else { Vec::new() }
             });
             stop_drag_timer(hwnd);
+            return 0;
+        }
+        WM_RBUTTONUP if win31_now() => return 0,
+        WM_KEYDOWN | WM_CHAR | WM_SYSKEYDOWN if win31_now() => return 0,
+        m if m == WM_WIN31.id() => {
+            if let Some(icons) = last_win31_icons(&WIN31_INCOMING) {
+                W31_STATE.with(|w| {
+                    let mut w = w.borrow_mut();
+                    if w.selected.is_some_and(|s| !icons.iter().any(|i| i.window == s)) {
+                        w.selected = None;
+                    }
+                    w.icons = icons;
+                });
+            }
+            with_state(hwnd, |st, _| if st.look.win31 { everything(st) } else { Vec::new() });
             return 0;
         }
         WM_RBUTTONUP => {
@@ -3287,5 +3479,17 @@ mod tests {
         assert_eq!(id_code(""), 0x811C_9DC5);
         assert_eq!(id_code("a"), 0xE40C_292C);
         assert_ne!(id_code("::my-computer"), 0);
+    }
+
+    /// Every desktop window that reads the 3.1 icons gets them whole: one made again after another
+    /// read them shows the same icons (the review of the 3.1 commits, finding 3).
+    #[test]
+    fn the_last_win31_icons_stay_for_a_desktop_made_again() {
+        use crate::desktop::{Win31Icon, last_win31_icons};
+        let store = std::sync::Mutex::new(Some(vec![Win31Icon { window: 7, title: "Notepad".into(), picture: bevel_core::fb::Icon { width: 1, height: 1, pixels: vec![0] }, own: true }]));
+        let first = last_win31_icons(&store).unwrap();
+        let again = last_win31_icons(&store).unwrap();
+        assert_eq!((first.len(), again.len()), (1, 1));
+        assert_eq!(again[0].window, 7);
     }
 }

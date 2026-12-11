@@ -17,7 +17,8 @@ pub fn is_shortcut(name: &str) -> bool {
 /// (Windows' own Explorer, as every folder there).
 pub fn own_folder_windows(style: BarStyle, xp_own: bool) -> bool {
     match style {
-        BarStyle::Classic => true,
+        // Under 3.1 its File Manager is Bevel95's folder window (the 95 look borrowed).
+        BarStyle::Classic | BarStyle::Win31 => true,
         BarStyle::Xp => xp_own,
         BarStyle::Seven | BarStyle::Vista => false,
     }

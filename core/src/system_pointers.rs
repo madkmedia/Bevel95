@@ -95,10 +95,13 @@ pub enum Set {
     Win2000,
     WinXp,
     Win7,
+    /// Windows 3.1's (2026-12-10): VGA.DRV's ten; where it had none (no, hand, the arrow with the
+    /// hourglass, the arrow with the question mark) its arrow.
+    Win31,
 }
 
 impl Set {
-    pub const ALL: [Set; 5] = [Set::Win95, Set::Win98, Set::Win2000, Set::WinXp, Set::Win7];
+    pub const ALL: [Set; 6] = [Set::Win95, Set::Win98, Set::Win2000, Set::WinXp, Set::Win7, Set::Win31];
 
     pub const fn title(self) -> &'static str {
         match self {
@@ -107,6 +110,7 @@ impl Set {
             Set::Win2000 => "Windows 2000",
             Set::WinXp => "Windows XP",
             Set::Win7 => "Windows 7",
+            Set::Win31 => "Windows 3.1",
         }
     }
 
@@ -117,6 +121,7 @@ impl Set {
             Set::Win2000 => Look::Win2000,
             Set::WinXp => Look::WinXp,
             Set::Win7 => Look::Win7,
+            Set::Win31 => Look::Win31,
         }
     }
 
@@ -132,6 +137,7 @@ pub const fn set_for(era: Era, style: BarStyle) -> Set {
         (BarStyle::Xp, _) => Set::WinXp,
         // Vista (2026-12-09): 7's set, borrowed (Vista's own pointers not cut from its PC yet).
         (BarStyle::Seven | BarStyle::Vista, _) => Set::Win7,
+        (BarStyle::Win31, _) => Set::Win31,
         (BarStyle::Classic, Era::Win95) => Set::Win95,
         (BarStyle::Classic, Era::Win98) => Set::Win98,
         (BarStyle::Classic, Era::Win2000) => Set::Win2000,
@@ -243,6 +249,12 @@ const fn pic_name(role: Role, aero: bool) -> &'static str {
 /// pure: never another Windows' hand).
 const fn source(set: Set, role: Role) -> Source {
     let role = if matches!(set, Set::Win95) && matches!(role, Role::Hand) { Role::Arrow } else { role };
+    // Windows 3.1 had none of these four: its arrow.
+    let role = if matches!(set, Set::Win31) && matches!(role, Role::No | Role::Hand | Role::AppStarting | Role::Help) {
+        Role::Arrow
+    } else {
+        role
+    };
     let look = set.look();
     if matches!(set, Set::Win7) && is_aero(role) {
         let steps: &'static [u32] = match role {
@@ -260,11 +272,11 @@ const fn source(set: Set, role: Role) -> Source {
 }
 
 /// Every set's every role, looked up while the core is built.
-static SOURCES: [[Source; 14]; 5] = {
+static SOURCES: [[Source; 14]; 6] = {
     let placeholder = Source::Rows { rows: art::rows("pointer/arrow", Look::Win95), hot: 0 };
-    let mut out = [[placeholder; 14]; 5];
+    let mut out = [[placeholder; 14]; 6];
     let mut s = 0;
-    while s < 5 {
+    while s < 6 {
         let mut r = 0;
         while r < 14 {
             out[s][r] = source(Set::ALL[s], Role::ALL[r]);
@@ -708,6 +720,12 @@ mod tests {
         // 95 had no hand: its arrow.
         assert_eq!(original(Set::Win95, Role::Hand), original(Set::Win95, Role::Arrow));
         assert_ne!(original(Set::Win98, Role::Hand), original(Set::Win98, Role::Arrow));
+        // 3.1 had no hand, "no", busy arrow or help arrow: its arrow; its four-headed arrow is its own.
+        for role in [Role::Hand, Role::No, Role::AppStarting, Role::Help] {
+            assert_eq!(original(Set::Win31, role), original(Set::Win31, Role::Arrow));
+        }
+        assert_ne!(original(Set::Win31, Role::SizeAll), original(Set::Win31, Role::Arrow));
+        assert_ne!(original(Set::Win31, Role::Arrow), original(Set::Win95, Role::Arrow));
         // The animations: 18 frames, 3/60 and 2/60 s a step.
         let busy = original(Set::Win7, Role::Wait);
         assert_eq!((busy.frames.len(), busy.steps.len(), busy.steps[0].1), (18, 18, 3));

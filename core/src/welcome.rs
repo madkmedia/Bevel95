@@ -95,7 +95,8 @@ impl Answers {
     /// The look Bevel95's own windows are drawn in with these answers: the classic look, or the
     /// 2000 look under XP and 7 (as the bar's `set_era` does).
     pub fn shown_era(&self) -> Era {
-        if self.style.is_later() { Era::Win2000 } else { self.era }
+        // 2000 under a later style, 95 under 3.1 (`theme::era_under`).
+        crate::theme::era_under(self.era, self.style)
     }
 }
 
@@ -250,8 +251,26 @@ const FIVE_LOOKS: [(Era, BarStyle, &str); 5] = [
     (Era::Win2000, BarStyle::Xp, "Windows &XP"),
     (Era::Win2000, BarStyle::Seven, "Windows &7"),
 ];
-/// Vista between XP and 7 once it is offered (`theme::VISTA_OFFERED`).
-pub const LOOKS: &[(Era, BarStyle, &str)] = if crate::theme::VISTA_OFFERED { &SIX_LOOKS } else { &FIVE_LOOKS };
+/// With Windows 3.1 first (`theme::WIN31_OFFERED`, 2026-12-10): three rows of three, Windows 7
+/// alone in the third.
+const SEVEN_LOOKS: [(Era, BarStyle, &str); 7] = [
+    (Era::Win95, BarStyle::Win31, "Windows &3.1"),
+    (Era::Win95, BarStyle::Classic, "Windows 9&5"),
+    (Era::Win98, BarStyle::Classic, "Windows 9&8"),
+    (Era::Win2000, BarStyle::Classic, "Windows &2000"),
+    (Era::Win2000, BarStyle::Xp, "Windows &XP"),
+    (Era::Win2000, BarStyle::Vista, "Windows &Vista"),
+    (Era::Win2000, BarStyle::Seven, "Windows &7"),
+];
+/// Vista between XP and 7 once it is offered (`theme::VISTA_OFFERED`); Windows 3.1 first once it is
+/// (`theme::WIN31_OFFERED`).
+pub const LOOKS: &[(Era, BarStyle, &str)] = if crate::theme::WIN31_OFFERED {
+    &SEVEN_LOOKS
+} else if crate::theme::VISTA_OFFERED {
+    &SIX_LOOKS
+} else {
+    &FIVE_LOOKS
+};
 const LOOKS_PER_ROW: usize = 3;
 /// The whole sizes of the Size menu (`config::MENU_SCALES`): 1× to 4×. The welcome lists only those
 /// at which it fits the screen (`sizes_that_fit`), always 1×.
@@ -384,7 +403,8 @@ impl Welcome {
     /// The chosen look's place in `LOOKS`.
     pub fn look_index(&self) -> usize {
         let a = &self.answers;
-        LOOKS.iter().position(|&(era, style, _)| style == a.style && (style.is_later() || era == a.era)).unwrap_or(0)
+        // A later style or 3.1 whatever era settings.txt has beside it.
+        LOOKS.iter().position(|&(era, style, _)| style == a.style && (style != BarStyle::Classic || era == a.era)).unwrap_or(0)
     }
 
     /// The size chosen in the row: None for a size it does not list (a quarter size, or in the
@@ -459,7 +479,8 @@ pub fn layout_with(font: &Font, listed: usize, exit_shortcut: bool) -> WelcomeLa
     let mut groups = Vec::new();
     let group_w = WIDTH - 2 * GROUP_X;
     let mut y = TEXT_Y + lines.len() as i32 * font.height + 10;
-    // The looks: two rows, XP and 7 under 95 and 98 (as Setup's questions page had them).
+    // The looks: rows of three (as Setup's questions page had them); with Windows 3.1 first, three
+    // rows (3.1, 95, 98; 2000, XP, Vista; 7), the group and everything under it one row lower.
     let rows = LOOKS.len().div_ceil(LOOKS_PER_ROW) as i32;
     let look_h = 40 + (rows - 1) * ROW;
     groups.push((LOOK_GROUP, Rect::new(GROUP_X, y, group_w, look_h)));
@@ -900,7 +921,7 @@ mod tests {
     fn each_click_maps_to_the_menus_command() {
         let mut w = window();
         let mut c = Controller::default();
-        assert_eq!(w.welcome.look_index(), 1, "Windows 98 to start with");
+        assert_eq!(w.welcome.look_index(), 2, "Windows 98 to start with (after 3.1 and 95)");
         // Every look by a click.
         for (i, &(era, style, _)) in LOOKS.iter().enumerate() {
             let r = w.layout.rect(Part::Look(i)).unwrap();
@@ -950,7 +971,7 @@ mod tests {
     fn the_window_follows_the_bar() {
         let mut w = window();
         w.welcome.follow(Era::Win2000, BarStyle::Xp, Scale::whole(3), false);
-        assert_eq!((w.welcome.look_index(), w.welcome.size_index(), w.welcome.answers.desktop), (3, Some(2), false));
+        assert_eq!((w.welcome.look_index(), w.welcome.size_index(), w.welcome.answers.desktop), (4, Some(2), false));
         assert_eq!(w.welcome.answers.era, Era::Win98, "under XP the classic look stays what it was");
         assert_eq!(w.welcome.era(), Era::Win2000, "drawn in the 2000 look under XP");
         w.welcome.follow(Era::Win2000, BarStyle::Seven, Scale::from_quarters(6), true);
@@ -961,6 +982,11 @@ mod tests {
         c.access(&mut w, '5');
         assert_eq!((w.welcome.answers.era, w.welcome.answers.style), (Era::Win95, BarStyle::Classic));
         assert!(w.welcome.enabled(Part::Desktop));
+        // Windows 3.1 (offered since 2026-12-10): the first button, chosen by 3, over 95.
+        assert_eq!(c.access(&mut w, '3'), vec![Effect::Activate(Part::Look(0))]);
+        assert_eq!((w.welcome.answers.era, w.welcome.answers.style, w.welcome.look_index()), (Era::Win95, BarStyle::Win31, 0));
+        w.welcome.follow(Era::Win98, BarStyle::Win31, Scale::whole(1), true);
+        assert_eq!(w.welcome.look_index(), 0, "3.1 whatever era beside it");
     }
 
     /// The Size row lists a size only where the welcome, in its tallest look, fits the work area
@@ -969,7 +995,10 @@ mod tests {
     fn the_row_lists_only_sizes_that_fit() {
         for (work, want) in [
             ((1920, 1040), 2), // 1080p: 1× and 2×
-            ((2560, 1400), 3), // 1440p
+            // 1440p: 1× and 2× since Windows 3.1's row (2026-12-10: the welcome 20 rows taller, 479
+            // at 3× with the note; 3× was listed with six looks, 459)
+            ((2560, 1400), 2),
+            ((2560, 1440), 3), // 1440p without a taskbar (the 3.1 style)
             ((3840, 2120), 4), // 2160p: every size
             ((1024, 728), 1),  // 1024 x 768
             ((640, 440), 1),   // smaller than the welcome at 1×: still 1×
@@ -1055,7 +1084,7 @@ mod tests {
         assert!(l.note_y + l.note.len() as i32 * font().height < ok.y);
         assert_eq!(
             w.tab_stops(),
-            [Part::Look(1), Part::Size(1), Part::Desktop, Part::WindowsKey(0), Part::StartWithWindows, Part::UpdateCheck, Part::Pointers, Part::Ok]
+            [Part::Look(2), Part::Size(1), Part::Desktop, Part::WindowsKey(0), Part::StartWithWindows, Part::UpdateCheck, Part::Pointers, Part::Ok]
         );
         assert!(NOTE.contains("Ctrl+Win+T") && NOTE.contains("Bevel95 Settings"));
     }

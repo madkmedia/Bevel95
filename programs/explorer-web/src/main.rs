@@ -802,6 +802,7 @@ fn main() {
     bevel_winkit::shell::start_in_profile();
     bevel_winkit::log::started();
     bevel_winkit::panic::install(bevel_winkit::panic::close_windows_after);
+    bevel_winkit::font::extra::install();
     look::dpi_aware();
     bevel_winkit::com::init();
     load_remembered();

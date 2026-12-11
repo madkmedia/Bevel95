@@ -95,6 +95,10 @@ impl Hosted for Calc {
         save(self);
         kit::close::<StatsBox>();
     }
+    /// The session ends: calculator.txt written now (its window may never see `closing`).
+    fn session_ending(&mut self) {
+        save(self);
+    }
     /// The bar changed its look or size: the Calculator follows (the number shown stays).
     fn look_changed() {
         let (era, look) = look::load();
@@ -418,6 +422,7 @@ fn main() {
     bevel_winkit::log::started();
     // A panic on a worker thread closes the windows: none is left looking alive (decisions.md).
     bevel_winkit::panic::install(bevel_winkit::panic::close_windows_after);
+    bevel_winkit::font::extra::install();
     look::dpi_aware();
     let (era, paints) = look::load();
     let settings = Settings::parse(&state_file::load(&settings_path()).text().unwrap_or_default());

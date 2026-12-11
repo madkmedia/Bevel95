@@ -1144,7 +1144,7 @@ impl Form for FileProps {
             Some(Part::Name) => {
                 if let (Some(font), Some(r)) = (&self.font, self.part_rect(Part::Name)) {
                     let scroll = self.name.scroll.get();
-                    let at = self.name.index_at(&|_, c| font.glyph(c).advance, x - (r.x + 3) + scroll);
+                    let at = self.name.index_at_in(font, x - (r.x + 3) + scroll);
                     self.name.press(at, false);
                 }
                 self.focus = Part::Name;
@@ -1186,7 +1186,7 @@ impl Form for FileProps {
         if self.hit(x, y) == Some(Part::Name) {
             if let (Some(font), Some(r)) = (&self.font, self.part_rect(Part::Name)) {
                 let scroll = self.name.scroll.get();
-                let at = self.name.index_at(&|_, c| font.glyph(c).advance, x - (r.x + 3) + scroll);
+                let at = self.name.index_at_in(font, x - (r.x + 3) + scroll);
                 self.name.double_click(at);
             }
             return Some(Vec::new());

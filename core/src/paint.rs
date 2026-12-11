@@ -130,7 +130,8 @@ pub fn live_icon_boxes(theme: &Theme, fonts: &Fonts, width: i32, bar: &Bar) -> V
         crate::theme::BarStyle::Xp => crate::xp::live_icon_boxes(theme, fonts, width, bar),
         crate::theme::BarStyle::Seven => crate::seven_bar::live_icon_boxes(fonts, width, bar),
         crate::theme::BarStyle::Vista => crate::vista::live_icon_boxes(fonts, width, bar),
-        crate::theme::BarStyle::Classic => Vec::new(),
+        // 3.1 has no bar (its theme is the 95 look's in 16 colors, `theme::bar_theme`).
+        crate::theme::BarStyle::Classic | crate::theme::BarStyle::Win31 => Vec::new(),
     }
 }
 
@@ -163,7 +164,7 @@ pub fn bar_layout(theme: &Theme, fonts: &Fonts, width: i32, bar: &Bar) -> BarLay
         crate::theme::BarStyle::Xp => return crate::xp::bar_layout(theme, fonts, width, bar),
         crate::theme::BarStyle::Seven => return crate::seven_bar::bar_layout(fonts, width, bar),
         crate::theme::BarStyle::Vista => return crate::vista::bar_layout(fonts, width, bar),
-        crate::theme::BarStyle::Classic => {}
+        crate::theme::BarStyle::Classic | crate::theme::BarStyle::Win31 => {}
     }
     let number = bar.tray_number.as_ref().filter(|(_, text)| !text.is_empty()).map(|&(i, _)| i);
     let quick = bar.quick_launch.as_ref().map(quick_launch::Band::shape);
@@ -177,7 +178,7 @@ pub fn paint_bar(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, bar: &Bar) 
         crate::theme::BarStyle::Xp => return crate::xp::paint_bar(fb, theme, fonts, bar),
         crate::theme::BarStyle::Seven => return crate::seven_bar::paint_bar(fb, fonts, bar),
         crate::theme::BarStyle::Vista => return crate::vista::paint_bar(fb, fonts, bar),
-        crate::theme::BarStyle::Classic => {}
+        crate::theme::BarStyle::Classic | crate::theme::BarStyle::Win31 => {}
     }
     let c = &theme.colors;
     fb.fill(Rect::new(0, 0, fb.width, fb.height), c.face);
@@ -689,6 +690,12 @@ pub struct Menu {
     /// (its entry under the pointer, separator and check background; its group list) where they
     /// differ from Windows 7's.
     pub vista: bool,
+    /// The entry whose submenu is open now (kept by the bar while the submenu shows): XP's Start
+    /// menu fills All Programs then (2026-12-09).
+    pub open_child: Option<usize>,
+    /// XP's My Recent Documents (`MenuStyle::XpCascade`): 10 columns narrower than All Programs'
+    /// menus (`xp_cascade`).
+    pub xp_documents: bool,
 }
 
 /// Runs `f` with the fonts `menu` is drawn with: Explorer's bold for an Explorer menu.
@@ -710,7 +717,9 @@ impl Menu {
     /// Start menu skips them.
     pub fn selectable(&self, i: usize, style: MenuStyle) -> bool {
         self.entries.get(i).is_some_and(|e| {
-            e.kind != EntryKind::Separator && (!e.disabled || matches!(style, MenuStyle::Popup | MenuStyle::SevenPopup))
+            // (XP's fold-outs highlight their "(Empty)" row too: the PC's foldout-recent-empty-hot)
+            e.kind != EntryKind::Separator
+                && (!e.disabled || matches!(style, MenuStyle::Popup | MenuStyle::SevenPopup | MenuStyle::XpCascade | MenuStyle::Win31))
         })
     }
 }
@@ -734,6 +743,36 @@ pub enum MenuStyle {
     /// painted by `seven::popup` at the menu's `seven_dpi`, in the screen's own pixels.
     SevenPopup,
     SevenList,
+    /// Windows XP's Start menu fold-outs (All Programs, its folders, My Recent Documents;
+    /// 2026-12-09): laid out and painted by `xp_cascade`.
+    XpCascade,
+    /// Windows 3.1's menus (2026-12-10): a window's system menu on the desktop's icons, laid out and
+    /// painted by `win31::menu` (a label's shortcut after a tab, as the other popups have it).
+    Win31,
+}
+
+/// `menu`'s entries as 3.1's menu has them.
+fn win31_entries(menu: &Menu) -> Vec<crate::win31::menu::Entry> {
+    use crate::win31::menu::Entry;
+    menu.entries
+        .iter()
+        .map(|e| match e.kind {
+            EntryKind::Separator => Entry::Separator,
+            _ => {
+                let (label, shortcut) = e.label.split_once('\t').unwrap_or((&e.label, ""));
+                Entry::Item { label: label.to_string(), shortcut: shortcut.to_string(), grayed: e.disabled, checked: e.mark.is_some() }
+            }
+        })
+        .collect()
+}
+
+/// 3.1's menu laid out: its size with the shadow's pixel right and below.
+fn win31_layout(menu: &Menu) -> MenuLayout {
+    let entries = win31_entries(menu);
+    let font = crate::win31::system();
+    let (w, h) = crate::win31::menu::size(font, &entries);
+    let rects = crate::win31::menu::entry_rects(font, &entries);
+    MenuLayout { width: w + 1, height: h + 1, rects, shortcut_x: 0, frame: 1, columns: vec![(0, w)], lines: Vec::new(), scroll: None }
 }
 
 /// Where a menu's entries go, and its size, at 1×.
@@ -777,8 +816,9 @@ fn frame_of(theme: &Theme, style: MenuStyle) -> i32 {
     match style {
         MenuStyle::Popup => theme.popup.frame,
         MenuStyle::Start | MenuStyle::StartSmall | MenuStyle::Cascade => theme.start_menu.frame,
-        MenuStyle::XpStart | MenuStyle::SevenStart | MenuStyle::SevenList => 0,
+        MenuStyle::XpStart | MenuStyle::SevenStart | MenuStyle::SevenList | MenuStyle::XpCascade => 0,
         MenuStyle::SevenPopup => 3,
+        MenuStyle::Win31 => 1,
     }
 }
 
@@ -859,6 +899,8 @@ fn item_width(theme: &Theme, fonts: &Fonts, menu: &Menu, style: MenuStyle) -> i3
         MenuStyle::SevenStart => crate::seven_start::layout(menu).width,
         MenuStyle::SevenPopup => crate::seven::popup::layout(menu, menu.seven_dpi.unwrap_or_default()).width,
         MenuStyle::SevenList => crate::seven::popup::list_layout(menu, menu.seven_dpi.unwrap_or_default()).width,
+        MenuStyle::XpCascade => crate::xp_cascade::column_width(fonts, menu),
+        MenuStyle::Win31 => win31_layout(menu).width,
     }
 }
 
@@ -869,6 +911,13 @@ pub fn layout_menu(theme: &Theme, fonts: &Fonts, menu: &Menu, style: MenuStyle, 
 }
 
 fn layout_menu_with(theme: &Theme, fonts: &Fonts, menu: &Menu, style: MenuStyle, max_height: i32) -> MenuLayout {
+    if style == MenuStyle::Win31 {
+        return win31_layout(menu);
+    }
+    if style == MenuStyle::XpCascade {
+        // (`max_height` the screen's: XP's columns break a row and a pixel short of it)
+        return crate::xp_cascade::layout(fonts, menu, crate::xp_cascade::max_height(max_height));
+    }
     let m = &theme.start_menu;
     let frame = frame_of(theme, style);
     let left = frame + if style == MenuStyle::Start { m.banner_w } else { 0 };
@@ -1069,7 +1118,8 @@ impl MenuLayout {
 pub fn layout_long_menu(theme: &Theme, fonts: &Fonts, menu: &Menu, style: MenuStyle, screen_h: i32, long: Long, offset: i32) -> MenuLayout {
     menu_fonts(fonts, menu, |fonts| {
         let base = layout_menu_with(theme, fonts, menu, style, screen_h);
-        if base.columns.len() <= 1 {
+        // (XP's fold-outs always go on in their own columns)
+        if base.columns.len() <= 1 || style == MenuStyle::XpCascade {
             return base;
         }
         match long {
@@ -1174,6 +1224,8 @@ fn paint_scrolled(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, menu: &Men
         seven_saved: Vec::new(),
         seven_dpi: menu.seven_dpi,
         vista: menu.vista,
+        open_child: None,
+        xp_documents: menu.xp_documents,
     };
     let part_layout = MenuLayout {
         rects: showing.iter().filter_map(|&i| layout.rects.get(i)).map(|r| Rect::new(r.x, r.y - scroll.offset, r.w, r.h)).collect(),
@@ -1334,6 +1386,12 @@ const XP_MENU_WHITE: u32 = 0xFFFF_FFFF;
 const XP_MENU_LINE: u32 = 0xFFAC_A899;
 
 fn paint_menu_with(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, menu: &Menu, style: MenuStyle, layout: &MenuLayout) {
+    if style == MenuStyle::Win31 {
+        // Under the shadow's two outer corners: the desktop's silver (the menu opens on the desktop).
+        fb.fill(Rect::new(0, 0, fb.width, fb.height), crate::win31::DEFAULT.desktop);
+        crate::win31::menu::paint(fb, 0, 0, &crate::win31::DEFAULT, crate::win31::system(), &win31_entries(menu), menu.hover);
+        return;
+    }
     if style == MenuStyle::SevenStart {
         crate::seven_start::paint(fb, fonts, menu, layout);
         return;
@@ -1348,6 +1406,10 @@ fn paint_menu_with(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, menu: &Me
     }
     if style == MenuStyle::XpStart {
         crate::xp_start::paint(fb, fonts, menu, layout);
+        return;
+    }
+    if style == MenuStyle::XpCascade {
+        crate::xp_cascade::paint(fb, fonts, menu, layout);
         return;
     }
     if let Some(scroll) = layout.scroll {

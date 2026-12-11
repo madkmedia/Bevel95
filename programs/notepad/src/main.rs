@@ -356,6 +356,7 @@ fn main() {
     bevel_winkit::shell::start_in_profile();
     bevel_winkit::log::started();
     bevel_winkit::panic::install(bevel_winkit::panic::close_windows_after);
+    bevel_winkit::font::extra::install();
     // A reading or saving thread that panics gives the window back (the text can be saved).
     bevel_winkit::off_thread::on_failure(files::work_failed);
     look::dpi_aware();

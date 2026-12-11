@@ -80,6 +80,23 @@ pub(crate) const ENTRIES: &[Entry] = &[
     xp("xp/menu-separator-left", include_bytes!("../assets/xp/menu-separator-left.rgba")),
     xp("xp/menu-separator-right", include_bytes!("../assets/xp/menu-separator-right.rgba")),
     xp("xp/menu-right-icons", include_bytes!("../assets/xp/menu-right-icons.rgba")),
+    // The Start menu's fold-outs (All Programs, its folders, My Recent Documents; `core::xp_cascade`,
+    // `core/tests/xp_foldouts_pc.rs`, `cut_xp_foldout_art`). 184x22: StartMenu::Toolbar's background
+    // (StartGroupBackground; margins 6, 5, 3, 4). 8x6: StartMenu::Toolbar.Button (StartGroupToolbarButton),
+    // 3 states of 2 rows (normal, under the pointer, pressed; margins 6, 1, 0, 0; red see-through).
+    // 185x9: StartMenu::MenuBand.Seperator (StartGroupSeperator; margins 6, 1, 3, 0; alpha).
+    xp("xp/menu-group", include_bytes!("../assets/xp/menu-group.rgba")),
+    xp("xp/menu-group-button", include_bytes!("../assets/xp/menu-group-button.rgba")),
+    xp("xp/menu-group-separator", include_bytes!("../assets/xp/menu-group-separator.rgba")),
+    // 16x16: XP's folder picture (shell32 20) as XP laid it on a fold-out's row, cut from the XP
+    // Reference PC's foldout-plain-allprograms: each pixel XP's PREMULTIPLIED colour (the capture
+    // less white's share) with the icon file's own alpha.
+    xp("xp/menu-group-folder", include_bytes!("../assets/xp/menu-group-folder.rgba")),
+    // 5x21: Windows' drop shadow right of and below a fold-out, each pixel's share of black
+    // (premultiplied black), measured on the XP Reference PC's allprograms-first against start-open:
+    // the right shadow's first 5 rows, its row further down, the corner's 5 rows, the bottom shadow's
+    // first 5 columns (a row each), its rows further right (first column).
+    xp("xp/menu-cascade-shadow", include_bytes!("../assets/xp/menu-cascade-shadow.rgba")),
     // The window frame (Luna), every Bevel95 window under the XP style (XP folder windows; `core::luna`):
     // luna.msstyles' bitmaps as stored, brought in by `private/probes/xp-folders/to-art.ps1`.
     // 66x58: FrameCaption, active then inactive (29 rows each; margins 28, 35, 9, 17; magenta: the

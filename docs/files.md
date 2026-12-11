@@ -89,6 +89,8 @@ it says so and opens the folder for you to delete it.
   stay in Windows' own Quick Launch folder), and the band's width once you have dragged it.
 - `minefield.txt`, `solitaire.txt`, `hearts.txt`, `calculator.txt`: the games' and the Calculator's options
   and scores.
+- `progman.txt`: Program Manager's window, its three options and where its groups are (the Windows
+  3.1 look), written when it closes while Options > Save Settings on Exit is ticked.
 - `paint.txt`: where Paint's window was, how big, and whether maximized; the size of the last
   picture (a new picture takes it); which of the tool box, color box and status bar show; the
   four recent pictures (their full paths) and the folder the last one was opened from or saved in.

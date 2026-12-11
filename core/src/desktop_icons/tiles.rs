@@ -97,8 +97,9 @@ pub(super) type TileLayout = (Vec<(i32, i32)>, Vec<(i32, Group)>);
 fn wrap_within(font: &Font, text: &str, width: i32) -> Vec<String> {
     let mut lines = Vec::new();
     let mut line = String::new();
-    for word in text.split(' ') {
-        let candidate = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+    // Chinese and Japanese names break between characters (`text::pieces`).
+    for (first, word) in text.split(' ').flat_map(|w| crate::text::pieces(w).into_iter().enumerate().map(|(k, p)| (k == 0, p))) {
+        let candidate = if line.is_empty() { word.to_string() } else if first { format!("{line} {word}") } else { format!("{line}{word}") };
         if font.measure(&candidate) <= width {
             line = candidate;
             continue;

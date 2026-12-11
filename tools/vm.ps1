@@ -1,4 +1,4 @@
-# vm.ps1: the reference PCs. Real Windows 95, 98, 2000 and Vista, installed from your own discs,
+# vm.ps1: the reference PCs. Real Windows 3.1, 95, 98, 2000 and Vista, installed from your own discs,
 # run in QEMU without a window; everything goes through QEMU's control port (QMP).
 # All of it lives in private\reference\ (never in git).
 #
@@ -54,11 +54,27 @@ foreach ($needed in @($Qemu, (Join-Path $VmRoot 'vm'), (Join-Path $VmRoot 'iso')
 # release finds no output on it and shows the speaker crossed out). Start it with a fixed -Clock
 # so the 30-day activation grace never runs out. Do not add -Sound: the audio device is already
 # in its flags.
+# Windows 3.1 came on six 3.5-inch disks and needs DOS underneath. Its disks hold no DOS, so its
+# hard disk was made bootable from the Windows 98 disc's own startup disk (DOS 7.1: booted from
+# the disc, FDISK, then FORMAT C: /S with FORMAT taken from the startup disk's EBD.CAB and shown
+# as floppy B:; the disk kept under 512 MB so it is FAT16); that is the disc its Iso names.
+# MSDOS.SYS names C:\DOS as DOS 7.1's own Windows folder (no logo, no GUI start), so it leaves
+# 3.1's C:\WINDOWS alone. DOS 7.1's IO.SYS halts any Windows older than 4.0 that starts in 386
+# enhanced mode ("You started your computer with a version of MS-DOS incompatible with this
+# version of Windows"), so the PC's IO.SYS has that one check turned off (two bytes; the
+# original is kept as C:\DOS\IO.ORG). Standard mode (WIN /S) runs without that change.
+# Its floppy drive takes a disk image (Start-Vm -Floppy, Set-Floppy to swap disks during setup).
+# An ordinary PC with a Pentium and 16 MB (with QEMU's 486 the startup disk hung at its first
+# step), the standard VGA (3.1's own VGA driver: 640x480, 16 colors), a PS/2 mouse (relative
+# moves; 3.1 doubles a move above 2 counts, so use -Step 2). AUTOEXEC.BAT starts Windows; the
+# frozen state is the disk's internal snapshot "installed". Boots to Program Manager in about
+# 50 seconds; start it with a fixed -Clock (the captures used 1993-06-15T10:00:00).
 $VistaFlags = @('-smp', '2', '-accel', 'tcg,thread=multi', '-audiodev', 'none,id=snd0', '-device', 'intel-hda', '-device', 'hda-duplex,audiodev=snd0')
 $VmConfig = @{
     win95   = @{ Port = 4495; Mem = 64;  Cpu = 'pentium';  Disk = '512M'; Iso = 'win95_osr2*';  Tablet = $false; Bus = 'ide'; Machine = 'pc'; Vga = 'std'; Flags = @('-accel', 'tcg,one-insn-per-tb=on') }
     win98   = @{ Port = 4498; Mem = 128; Cpu = 'pentium2,-apic'; Disk = '1G'; Iso = 'win98_first*'; Tablet = $false; Bus = 'ide'; Machine = 'pc'; Vga = 'std'; Flags = @() }
     win2000 = @{ Port = 4420; Mem = 256; Cpu = 'pentium3,-apic'; Disk = '3G'; Iso = 'win2000*';   Tablet = $false; Bus = 'ide'; Machine = 'isapc'; Vga = 'std'; Flags = @('-win2k-hack') }
+    win31   = @{ Port = 4431; Mem = 16;  Cpu = 'pentium';  Disk = '256M'; Iso = 'win98_first*'; Tablet = $false; Bus = 'ide'; Machine = 'pc'; Vga = 'std'; Flags = @() }
     vista   = @{ Port = 4406; Mem = 1536; Cpu = 'core2duo'; Disk = '25G'; Iso = '*vista*';     Tablet = $true;  Bus = 'ide'; Machine = 'pc';    Vga = 'std'; Flags = $VistaFlags }
 }
 
@@ -71,6 +87,7 @@ function Start-Vm {
         [Parameter(Mandatory)][string]$Name,
         [string]$Cd,             # disc image in the CD drive (default: none)
         [string]$FloppyDir,      # a folder shown to the PC as floppy A: (read-only)
+        [string]$Floppy,         # or a disk image file in floppy drive A: (read-only)
         [switch]$BootCd,         # boot from the CD once, then from the hard disk
         [switch]$Keep,           # keep changes to the hard disk
         [switch]$Nic,            # a network card (Realtek 8139) that reaches nothing outside
@@ -99,6 +116,7 @@ function Start-Vm {
         if ($BootCd) { $a += '-boot', 'once=d' }
     }
     if ($FloppyDir) { $a += '-drive', "if=floppy,index=0,format=raw,readonly=on,file=fat:floppy:12:$FloppyDir" }
+    elseif ($Floppy) { $a += '-drive', "if=floppy,index=0,format=raw,readonly=on,file=$Floppy" }
     if ($c.Tablet) { $a += '-usb', '-device', 'usb-tablet' }
     if ($Sound) { $a += '-audiodev', 'none,id=snd0', '-device', 'sb16,audiodev=snd0' }
     if (-not $Keep) { $a += '-snapshot' }
@@ -232,6 +250,11 @@ function Set-Cd([string]$Name, [string]$Iso) {
     # QEMU's monitor reads backslashes as escapes, so the path goes with forward slashes
     $drive = if ($VmConfig[$Name].Bus -eq 'scsi') { 'cd0' } else { 'ide1-cd0' }
     if ($Iso) { Invoke-Hmp $Name "change $drive $($Iso -replace '\\', '/') raw read-only" } else { Invoke-Hmp $Name "eject -f $drive" }
+}
+
+# Puts another disk image into floppy drive A: (the PC must have been started with -Floppy).
+function Set-Floppy([string]$Name, [string]$Image) {
+    if ($Image) { Invoke-Hmp $Name "change floppy0 $($Image -replace '\\', '/') raw read-only" } else { Invoke-Hmp $Name 'eject -f floppy0' }
 }
 
 function Stop-Vm([string]$Name) {

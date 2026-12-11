@@ -94,6 +94,38 @@ pub fn bar_wallpaper() -> bool {
     }
 }
 
+/// Whether `window` is the bar of this program's own copy (its class and its program file's folder):
+/// what a program checks before it takes data the bar sends it (Program Manager's Notification Area
+/// list, 2026-12-10).
+pub fn is_own_bar(window: HWND) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW;
+    if window.is_null() {
+        return false;
+    }
+    let mut buf = [0u16; 64];
+    // SAFETY: a plain query into a buffer whose length is passed.
+    let n = unsafe { GetClassNameW(window, buf.as_mut_ptr(), buf.len() as i32) } as usize;
+    String::from_utf16_lossy(&buf[..n.min(buf.len())]) == BAR_CLASS && same_copy(window)
+}
+
+/// Posts the registered message `msg` to the bar of this program's own copy, letting it come to the
+/// front (it may bring a window forward or pass the right on to another program). False when no bar
+/// of this copy runs.
+pub fn post_to_own_bar(msg: u32, wparam: usize, lparam: isize) -> bool {
+    let bar_class = wide(BAR_CLASS);
+    // SAFETY: a plain query with a null-terminated class name; the post carries no pointer.
+    unsafe {
+        let bar = FindWindowW(bar_class.as_ptr(), std::ptr::null());
+        if bar.is_null() || !same_copy(bar) {
+            return false;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(bar, &mut pid);
+        windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid);
+        PostMessageW(bar, msg, wparam, lparam) != 0
+    }
+}
+
 /// The bar found last time and proven to be this program's own copy's (0: none yet).
 static OUR_BAR: AtomicUsize = AtomicUsize::new(0);
 

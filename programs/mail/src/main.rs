@@ -666,6 +666,7 @@ fn main() {
     bevel_winkit::shell::start_in_profile();
     bevel_winkit::log::started();
     bevel_winkit::panic::install(bevel_winkit::panic::close_windows_after);
+    bevel_winkit::font::extra::install();
     look::dpi_aware();
     // One Outlook Express of this copy at a time: a second start brings the first one's window
     // forward (two processes could take the same new message number, or act on a list out of

@@ -28,6 +28,9 @@ pub fn style_now(style: BarStyle) {
         BarStyle::Xp => 1,
         BarStyle::Seven => 2,
         BarStyle::Vista => 3,
+        // Windows 3.1 (2026-12-10): a failure under it starts the next run with the classic bar,
+        // so nobody is left without a taskbar.
+        BarStyle::Win31 => 4,
     };
     STYLE_NOW.store(n, Ordering::SeqCst);
 }
@@ -38,6 +41,7 @@ pub fn bar_failed() {
         1 => BarStyle::Xp.setting(),
         2 => BarStyle::Seven.setting(),
         3 => BarStyle::Vista.setting(),
+        4 => BarStyle::Win31.setting(),
         _ => return,
     };
     let _ = bevel_winkit::state_file::write_whole(&path(), format!("{word}\n").as_bytes());
@@ -59,7 +63,28 @@ pub fn clear() {
 /// (the mark's word; Windows XP if it cannot be read).
 pub fn message() -> String {
     let word = bevel_winkit::state_file::read(&path()).text().unwrap_or_default();
-    let style = BarStyle::from_setting(word.trim()).filter(|s| s.is_later()).unwrap_or(BarStyle::Xp);
+    let style = BarStyle::from_setting(word.trim()).filter(|s| *s != BarStyle::Classic).unwrap_or(BarStyle::Xp);
+    message_for(style, bevel_core::theme::WIN31_OFFERED)
+}
+
+/// The message for a failed `style`. Windows 3.1, while it is not offered under Theme (`offered`), is
+/// not sent there (the live try of 2026-12-10: the message named a menu entry that does not exist).
+fn message_for(style: BarStyle, offered: bool) -> String {
     let name = look_title(Era::Win2000, style);
+    if style == BarStyle::Win31 && !offered {
+        return format!("The {name} style stopped with an error last time. The classic look is shown until a look is chosen in Bevel95 Settings.");
+    }
     format!("The {name} style stopped with an error last time. The classic look is shown. Choose {name} again under Theme to try again.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_3_1_is_not_sent_to_a_theme_entry_that_is_not_there() {
+        assert!(!message_for(BarStyle::Win31, false).contains("Theme"));
+        assert!(message_for(BarStyle::Win31, true).contains("under Theme"));
+        assert!(message_for(BarStyle::Xp, false).contains("Choose Windows XP again under Theme"));
+    }
 }

@@ -2315,6 +2315,55 @@ Placed in the notification area as every icon is (XP: 16 at the icons' places; 7
 `Dpi::tray_icon`). Bevel95's thresholds: 7's speaker at 0, 1/3, 2/3; 7's battery warning at 10% and cross
 at 5% (Windows 7's default levels), levels rounded to the nearest frame.
 
+## XP's Start menu fold-outs (measured 2026-12-09 on the XP Reference PC, `winxp-truecolor-allprograms*` and `winxp-truecolor-foldout-*`; `core::xp_cascade`, `core/tests/xp_foldouts_pc.rs`)
+
+XP Professional SP3, Luna blue, 800x600, the Start menu's top at row 92. All Programs, every folder under
+it and My Recent Documents are one kind of menu, drawn from luna.msstyles' StartMenu::Toolbar parts
+(normalblue):
+
+- **Background**: `[StartMenu::Toolbar]` StartGroupBackground.bmp, 184x22, `SizingMargins = 6, 5, 3, 4`,
+  stretched over the whole menu: white, a 1-pixel frame (top and bottom rows 55A1FF, the left column a
+  3882E3..4088E4 gradient, the right column 3471D8..4086E4), a blue band in the next 5 columns (83B0EC,
+  2C7AE0, 2D7CE2, 307FE5, 3382E8). The middle columns are sampled at `(d·sn + sn/2) / dn` (equal to the
+  bar's rule when the middle grows; when it shrinks, as in My Recent Documents 82 wide, it differs from
+  the bar's `min(sn, dn)/2` in 3 columns of the top and bottom rows). There is no padding: the first row
+  starts on the menu's top row and the last ends on its bottom row, over the frame.
+- **Rows**: 23 high; the picture 16x16 at 12, 5; the label Tahoma 8, 000000, from x 36, its capitals 9
+  rows down; a folder's arrow the 4x7 triangle at the row's right edge less 9, 9 rows down. Under the
+  pointer `[StartMenu::Toolbar.Button]` StartGroupToolbarButton.bmp state 2 of 3 (8x6, 2 rows each,
+  `SizingMargins = 6, 1, 0, 0`, red see-through): 1665CB from the row's 7th column to its last (over the
+  frame's right column), the label and arrow FFFFFF; the band stays. Folders show shell32's icon 20.
+- **Separator**: `[StartMenu::MenuBand.Seperator]` StartGroupSeperator.bmp, 185x9 with alpha,
+  `SizingMargins = 6, 1, 3, 0`, laid over 8 rows: a fading D3D3C8 line on its 5th row, FEFEFE under it
+  (x 151..339 in a menu at 145..361).
+- **Width**: the longest label plus 58 for All Programs and its folders (with or without arrows: All
+  Programs 217, Games 163, Accessories 198, System Tools 222, an empty folder's "(Empty)" 96, "Entry NN"
+  99), plus 48 for My Recent Documents (82 for Budget, Letter, Recipe).
+- **Columns**: a menu taller than the screen less 24 rows (25 rows of 23 at 600) goes on in another
+  column: the second at the first's width plus 2, a 1-pixel ACA899 line in the first of the two columns
+  between, from the menu's 3rd row to its 3rd last; the menu is the columns' widths together (2 x 99 =
+  198: the second column's last 2 columns fall outside, the hot fill ends at the menu's edge). 40 rows: 25
+  and 15.
+- **Placement**: All Programs right of its arrow (x 145) with its bottom on the arrow's bottom row (523);
+  a folder's menu right of its row, its top on the row's top (Accessories 362, 248; its System Tools 560,
+  317); My Recent Documents right of the entry's fill (372) with its top on the fill's top (195); a menu
+  that would pass row 598 moves up to end there (Accessories 254..598, the two-column menu 24..598).
+- **All Programs in the Start menu**: chosen by a key (P), XP fills x 8..181 over the arrow's 24 rows
+  316AC5 and its label is white; with its menu open the same, the menu lying over x 145 onward, the arrow
+  its hot picture. Opened by the pointer that has not yet left it, XP leaves it unfilled
+  (`allprograms-first`); Bevel95 fills it at once.
+- **Empty**: an empty folder and an empty My Recent Documents show one row "(Empty)" in black, which the
+  pointer highlights (`foldout-recent-empty-hot`).
+- **Drop shadow**: 5 pixels right of and below the menu, starting 5 rows below its top and 5 columns
+  right of its left; each pixel darkens what is under it by a share that is a product of a row and a column
+  ramp: the edge 113, 84, 43, 14, 3 (of 255) going outward; the first 5 rows/columns 13, 38, 75, 100, 111
+  of that.
+- **Keys**: P chooses All Programs without opening it; Right or Enter opens it with its first row
+  chosen; a folder's letter (G) opens it with its first row chosen. MenuShowDelay is 400 ms.
+- Exact against the PC (`xp_foldouts_match_the_reference_pc`): in 18 captures every fold-out, its shadow
+  and All Programs' fill, 0 pixels differing outside the labels; the labels differ only where the stored
+  Tahoma draws a letter otherwise (the tail of "y": 2 pixels each; All Programs' bold label).
+
 ## XP taskbar pointer states (2026-12-06, GitHub issue 25)
 
 The Windows host passes the tracked pointer and left-button state to the XP painter as well
@@ -2595,3 +2644,36 @@ I-beam and cross too; 7's others have alpha. The pictures side by side: `core/te
 | Search box | SearchBox part 1 state 4 (9x23, margins 3, 5, 5, 5) at x 7, 6 below the band's top, 254 x 24; magnifier 17x17 at the box's x + 233, y + 3; hint "Start Search" Segoe UI italic in 575757 at x + 9, y + 8 (its ink box) |
 | Buttons | explorer.exe 7051/7052/7053 (53x24 a button: normal, pressed, under the pointer; straight alpha): power at x 266, lock at x 319, 6 below the band's top; the arrow button part 19 (23x30, 3 states, margins 3) at x 372, 23 x 24, its glyph part 19's 7x9 centred |
 | User tile | its frame and picture 62x62 at x 303, row 5 || Orb above the bar | StartBottom::Button 872 (60x46 a state) laid at x 0, 8 rows above the bar's top: its 8 rows above the bar shown over what is behind with their own alpha (a window of its own, as Vista's), above the Start menu's foot |
+
+## Windows 3.1 (measured 2026-12-10 on the 3.1 Reference PC, VGA 640x480, 16 colors; `core::win31`, `core/tests/win31_pc.rs`)
+
+Windows' logical 16 colors throughout (the captures' emulated VGA palette is translated back: navy
+0000A8 -> 000080, gray C0C7C8 -> C0C0C0, dark gray 87888F -> 808080, as for the 95 look's 16-color
+captures). The Windows Default scheme: desktop C0C0C0, application workspace, window and menu FFFFFF,
+active caption 000080 with white text, inactive caption FFFFFF with black text, borders C0C0C0, frame
+000000, button face C0C0C0, shadow 808080, highlight 000080 with white text, gray text 808080.
+
+| Part | Value |
+|---|---|
+| Sizable frame | 1 black, 2 border color, 1 black; black ticks across the border 22 px from each corner |
+| Caption | 18 rows + 1 black row; title in the System font (VGASYS.FON, 16 px), centred between the system box's line and the buttons, its cell 1 below the caption's top |
+| System box | 18 x 18 (VGA.DRV OBM_CLOSE: top-level bar 13 x 3, MDI child's 7 x 3), a black column right of it |
+| Minimize / maximize | 19 x 18 each including a black column at the left (VGA.DRV OBM_REDUCE/ZOOM/RESTORE) |
+| Menu bar | 18 rows + 1 black row; a title is its letters + 8 on each side, rounded to whole steps of 8 (Program Manager: File 40, Options 64, Window 72, Help 48 for letters 24, 50, 52, 30), the letters 8 in, their cell at the bar's top; chosen: navy, white letters; access key underlined one row under the baseline, as wide as the letter's advance and the bold's overhang |
+| Dialog frame | 1 black, the caption color 4 wide (3 at the top), a 1 px white line; caption at +6, +5 |
+| Drop-down menu | white, 1 px black border, 1 px C0C0C0 shadow right and below (from 1 in); items 18 rows, the label's pen 16 from the border, shortcuts 8 after the widest label, the border 15 after the widest line; separator 7 rows, black line on the 4th across the whole menu; grayed items gray and selectable |
+| Push button | 1 black outline, corners cut; default: a second full outline inside; 2 white rows/columns at the top and left, 2 gray at the bottom and right; label x = (w - text - 3) / 2; focus dots from 3 left / 1 above the label's cell to 3 right / 1 below it |
+| Dialog letters | a template's named font: MS Sans Serif 8 BOLD (Exit Windows, the Task List); a message box: the System font |
+| Exit Windows | 290 x 110; icon (VGA.DRV's information icon) at client +8,+8; text at client +52, its cell 8 below the icon's top; OK and Cancel 70 x 23, 35 apart, centred, 49 below the client's top |
+| Task List | 290 x 203; list box 9,28 272 x 93 (rows 13, 7 shown; dotted focus by palette inversion); Switch To 7,138 / End Task 96,138 (79 x 23) / Cancel 185,138 (96 x 23); a 2-row black line at 165; Cascade, Tile, Arrange Icons at y 170 |
+| Desktop icons | cells 75 x 72 from the bottom-left; picture at x = 75 i + 23, the bottom row's picture 70 above the screen's bottom; label MS Sans Serif 8, its first cell 2 below the picture; wrap at 72 px; the selected label's navy box the widest line + 4, the letters 1 in from its left |
+| Wrapped labels | a line broken at a space counts that space: the widest line with its space sets the width, each line is centred in it with its space ("Clipboard " 47 wide, "Viewer" 7 in) |
+| Scroll bar | 17 wide, both black edges counted; arrows VGA.DRV's 17 x 17; in a window its black edges lie over the lines round the inside (a group's vertical bar over the frame's inner line and the caption's line; the horizontal one over the frame's inner line; the corner between them silver in a black line): each bar takes 16 from the view |
+| Program Manager | first start 68,48 512 x 336 on 640 x 480; the MDI client 4,42 (in the window) 504 x 290, white; menu titles File / Options / Window / Help |
+| Group window | the sizable frame with the child's system box; first start Main at 0,0 416 x 202 in the client; Cascade: each 22 right of and below the one behind, the client less 22 per window (four: 416 x 202); Tile: columns as Windows' MDI tiling (four: 2 x 2 of 252 x 145, the first column the one in front) |
+| Group items | cells 75 x 72; picture 23 from the cell's left, 2 from its top; label MS Sans Serif 8, its first cell 33 below the picture's top, centred on the picture's middle by the wrapped-label rule; chosen (in the active group only): navy box from 2 left of the letters to 2 right of the widest line, from the first cell's top to 2 rows under the last |
+| Group icons | the desktop icons' grid inside the client, from its bottom-left (Accessories' picture 23,220 in the client) |
+| Group maximized | caption "Program Manager - [Main]"; the group's system box (child bar) 18 wide at the menu bar's left, a black column after it, the titles from 19; the group's restore button (19 x 18) at the menu bar's right; the group's inside the whole client |
+| Run (3.1) | 378 x 161; "Command Line:" (MS Sans Serif 8 bold) at 10,44; field 10,61 235 x 20, black 1 px border, text 3 in, its cell 3 down; Run Minimized's box 10,95, its letters 18 right of the box, a row under its top; OK 294,34, Cancel 294,61, Browse... 294,89, Help 294,123, each 70 x 23; OK shown as the default only once something is typed (captures 11, 30b); at 36,51 from Program Manager's corner |
+| Menu check | VGA.DRV's check 1 in from the menu's border, 2 below the item's top |
+| Quick Search (3.1 dress, Bevel95's own) | Run's dialog 378 x 211: "Search for:" at 10,44, Run's field, a list box 10,89 235 x 106 (rows 13, 8 shown, MS Sans Serif 8 bold, no pictures), Run (default) and Cancel where Run has OK and Cancel; centred on the screen |

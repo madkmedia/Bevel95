@@ -21,6 +21,7 @@ fn name(set: Set) -> &'static str {
         Set::Win2000 => "win2000",
         Set::WinXp => "winxp",
         Set::Win7 => "win7",
+        Set::Win31 => "win31",
     }
 }
 

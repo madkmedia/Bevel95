@@ -339,6 +339,14 @@ pub fn place_cascade(
         let y = (entry.y - b).min(screen.bottom() - h).max(screen.y);
         return (layout, x, y);
     }
+    // XP's Start menu fold-outs (2026-12-09): beside the entry's box, their top on its top
+    // (`xp_cascade::place`; All Programs, which goes up, is placed by the bar itself).
+    if style == MenuStyle::XpCascade {
+        let layout = paint::layout_menu(theme, fonts, menu, style, scale.old_fit(screen.h));
+        let (w, h) = crate::xp_cascade::menu_size(&layout);
+        let (x, y) = crate::xp_cascade::place(scale.len(w), scale.len(h), entry, false, screen, scale.len(1));
+        return (layout, x, y);
+    }
     let (rule, frame) = match style {
         MenuStyle::Popup => (theme.popup.submenu, theme.popup.frame),
         _ => (theme.start_menu.submenu, theme.start_menu.frame),
@@ -394,7 +402,7 @@ pub fn layout_root(
     if style == MenuStyle::SevenList {
         return crate::seven::popup::list_layout(menu, menu.seven_dpi.unwrap_or_default());
     }
-    if style == MenuStyle::Popup {
+    if matches!(style, MenuStyle::Popup | MenuStyle::XpCascade) {
         return paint::layout_menu(theme, fonts, menu, style, screen_h);
     }
     let layout = paint::layout_long_menu(theme, fonts, menu, style, screen_h, long, offset);

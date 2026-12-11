@@ -61,6 +61,27 @@ pub fn strip(monitor: Edges, height: i32) -> Edges {
     Edges { left: monitor.left, top: monitor.bottom - height, right: monitor.right, bottom: monitor.bottom }
 }
 
+/// How the bar's window stands under a style and its options (2026-12-10, Windows 3.1): shown and
+/// reserving its strip; shown and reserving nothing (Bevel95's own Auto hide); or not shown and
+/// reserving nothing (3.1 has no taskbar: the whole screen is the work area).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stand {
+    Reserves,
+    Slides,
+    Hidden,
+}
+
+/// The bar's stand under `style` with its own Auto hide `auto_hide` (`bar::reposition`).
+pub fn stand(style: crate::theme::BarStyle, auto_hide: bool) -> Stand {
+    if style.is_bar_less() {
+        Stand::Hidden
+    } else if auto_hide {
+        Stand::Slides
+    } else {
+        Stand::Reserves
+    }
+}
+
 /// What is known at one look (all in the screen's own pixels).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Facts {
@@ -89,6 +110,11 @@ pub struct Facts {
     /// Windows' taskbar's auto-hide setting as Explorer itself gave it (ABM_GETSTATE), when it
     /// could be asked safely (`needs_state`); None: the rectangle decides.
     pub windows_autohide: Option<bool>,
+    /// The Windows 3.1 style with Bevel95 in charge: the bar reserves nothing (`reserving` is
+    /// false) and the work area must be the whole screen; a work area left short by Windows' own
+    /// taskbar still reserving its strip gets the run's one Rehide (the review of the 3.1 commits,
+    /// finding 11).
+    pub whole_screen: bool,
 }
 
 /// What a look found.
@@ -109,6 +135,10 @@ pub enum Seen {
 
 /// Compares the work area's bottom with the bar's top.
 pub fn seen(f: &Facts) -> Seen {
+    if f.whole_screen && !f.reserving && !f.fullscreen {
+        // 3.1: the work area's bottom against the screen's.
+        return if f.work.bottom < f.monitor.bottom { Seen::Gap(f.monitor.bottom - f.work.bottom) } else { Seen::Agree };
+    }
     if !f.reserving || f.fullscreen {
         return Seen::NotNow;
     }
@@ -187,7 +217,42 @@ pub fn decide(f: &Facts, tries: u32, total: u32) -> Action {
         _ if tries >= TRIES || total >= MOST => Action::GiveUp,
         _ if f.answers == Some(false) => Action::Wait,
         Seen::Gap(_) if windows_reserves(f) => Action::Rehide,
+        // Under 3.1 the bar has no strip to reserve again: only Windows' own taskbar is corrected.
+        _ if f.whole_screen => Action::Nothing,
         Seen::Gap(_) | Seen::Overlap(_) => Action::Reassert,
+    }
+}
+
+#[cfg(test)]
+mod whole_screen_tests {
+    use super::*;
+    use crate::start_failure::Edges;
+
+    fn f(work_bottom: i32, taskbar_top: i32) -> Facts {
+        Facts {
+            whole_screen: true,
+            monitor: Edges { left: 0, top: 0, right: 1920, bottom: 1080 },
+            work: Edges { left: 0, top: 0, right: 1920, bottom: work_bottom },
+            windows_taskbar: Some(Edges { left: 0, top: taskbar_top, right: 1920, bottom: 1080 }),
+            explorer: true,
+            dpi: 96,
+            ..Facts::default()
+        }
+    }
+
+    /// Under 3.1 a work area left short by Windows' own taskbar gets the run's one Rehide; a whole
+    /// screen agrees; a short work area nobody of Windows' reserves is left; the bar itself
+    /// reserves nothing, so without `whole_screen` nothing is compared (finding 11).
+    #[test]
+    fn under_3_1_a_short_work_area_is_corrected_once() {
+        assert_eq!(decide(&f(1032, 1032), 0, 0), Action::Rehide);
+        assert_eq!(decide(&f(1080, 1078), 0, 0), Action::Agree);
+        assert_eq!(decide(&f(1032, 1078), 0, 0), Action::Nothing, "Windows' taskbar auto-hidden: someone else's strip");
+        assert_eq!(decide(&Facts { whole_screen: false, ..f(1032, 1032) }, 0, 0), Action::Nothing);
+        assert_eq!(decide(&Facts { fullscreen: true, ..f(1032, 1032) }, 0, 0), Action::Nothing);
+        let mut w = Watch::default();
+        assert_eq!(w.step(&f(1032, 1032)).action, Action::Rehide);
+        assert_ne!(w.step(&f(1032, 1032)).action, Action::Rehide, "one Rehide a run");
     }
 }
 
@@ -416,6 +481,7 @@ mod tests {
             dpi: 144,
             answers: None,
             windows_autohide: None,
+            whole_screen: false,
         }
     }
 
@@ -426,6 +492,26 @@ mod tests {
 
     fn reserves(monitor: Edges, taskbar: Option<Edges>, dpi: u32) -> bool {
         windows_reserves(&Facts { monitor, windows_taskbar: taskbar, dpi, ..Facts::default() })
+    }
+
+    /// Windows 3.1 (2026-12-10): no bar is shown and no strip reserved, whatever Auto hide says; every
+    /// other style reserves unless it hides itself. And a bar that reserves nothing is never
+    /// "corrected" into reserving: a whole-screen work area with the bar hidden, and a stale strip
+    /// left by a classic bar before the switch, both leave the look alone (the strip itself is given
+    /// back by `reposition`'s ABM_REMOVE).
+    #[test]
+    fn windows_3_1_reserves_nothing() {
+        for auto_hide in [false, true] {
+            assert_eq!(stand(BarStyle::Win31, auto_hide), Stand::Hidden);
+        }
+        for style in [BarStyle::Classic, BarStyle::Xp, BarStyle::Seven, BarStyle::Vista] {
+            assert_eq!(stand(style, false), Stand::Reserves, "{style:?}");
+            assert_eq!(stand(style, true), Stand::Slides, "{style:?}");
+        }
+        for work_bottom in [1440, 1384] {
+            let f = Facts { reserving: false, ..facts(56, work_bottom) };
+            assert_eq!(decide(&f, 0, 0), Action::Nothing, "{work_bottom}");
+        }
     }
 
     #[test]

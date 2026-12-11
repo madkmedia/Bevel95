@@ -6,6 +6,7 @@
 use bevel_core::text::Font;
 use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_UNAWARE, SetThreadDpiAwarenessContext};
 
+pub mod extra;
 #[cfg(test)]
 mod gdi;
 

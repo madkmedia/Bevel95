@@ -64,12 +64,15 @@ pub enum BarCommand {
     /// Bevel95's Add/Remove Programs window in the look (`appwiz`; Quick Search, the folder
     /// windows' links that led to Windows' Programs and Features).
     AddRemovePrograms,
+    /// Windows 3.1's Task List (Program Manager's system menu's Switch To...; under the 3.1 style
+    /// only: nothing under the others).
+    TaskList,
 }
 
 impl BarCommand {
     /// In the order of their codes: new commands join the end, so the codes that scripts and
     /// tests send to the bar stay what they were.
-    const ALL: [BarCommand; 23] = [
+    const ALL: [BarCommand; 24] = [
         BarCommand::SwitchToWindowsTaskbar,
         BarCommand::Properties,
         BarCommand::Restart,
@@ -93,6 +96,7 @@ impl BarCommand {
         BarCommand::Support,
         BarCommand::MyDocuments,
         BarCommand::AddRemovePrograms,
+        BarCommand::TaskList,
     ];
 
     /// A number standing for the command in a window message (`from_code` reads it back).
@@ -355,8 +359,11 @@ fn choices(labels: impl Iterator<Item = (String, bool)>) -> Menu {
 
 /// The Theme submenu: "Windows 95", "Windows 98", "Windows 2000", then "Windows XP" and
 /// "Windows 7" (briefs 112, 114: their taskbar and Start menu over the 2000 look; hidden in 0.1.7,
-/// always offered since 0.1.8), a bullet on the look in use. Entry `i` is `LOOKS[i]`.
+/// always offered since 0.1.8), a bullet on the look in use. Windows 3.1 first (offered since
+/// 2026-12-10). Entry `i` is `LOOKS[i]`. The look in use is compared as the bar runs it
+/// (`theme::era_under`: a later style over 2000, 3.1 over 95).
 pub fn theme_menu(current: Era, style: crate::theme::BarStyle) -> Menu {
+    let current = crate::theme::era_under(current, style);
     choices(crate::theme::LOOKS.iter().map(|&(era, s)| (crate::theme::look_title(era, s).to_string(), (era, s) == (current, style))))
 }
 
@@ -787,36 +794,47 @@ mod tests {
         use crate::theme::BarStyle;
         let labels = |m: &Menu| m.entries.iter().map(|e| e.label.clone()).collect::<Vec<_>>();
         // Since 0.1.8 all the looks are always offered (hidden in 0.1.7 behind `later_looks`);
-        // Vista since 2026-12-09 (`theme::VISTA_OFFERED`), between XP and 7.
-        const { assert!(crate::theme::VISTA_OFFERED, "without Vista this menu has five entries: update this test and its golden pictures") };
-        assert_eq!(labels(&theme_menu(Era::Win2000, BarStyle::Xp)).len(), 6);
-        assert_eq!(labels(&theme_menu(Era::Win2000, BarStyle::Seven)).len(), 6);
+        // Vista since 2026-12-09 (`theme::VISTA_OFFERED`), between XP and 7; Windows 3.1 since
+        // 2026-12-10 (`theme::WIN31_OFFERED`), first, before 95.
+        const { assert!(crate::theme::VISTA_OFFERED, "without Vista this menu has fewer entries: update this test and its golden pictures") };
+        const { assert!(crate::theme::WIN31_OFFERED, "without Windows 3.1 this menu has six entries: update this test and its golden pictures") };
+        assert_eq!(labels(&theme_menu(Era::Win2000, BarStyle::Xp)).len(), 7);
+        assert_eq!(labels(&theme_menu(Era::Win2000, BarStyle::Seven)).len(), 7);
         let m = theme_menu(Era::Win98, BarStyle::Classic);
-        assert_eq!(labels(&m), ["Windows 95", "Windows 98", "Windows 2000", "Windows XP", "Windows Vista", "Windows 7"]);
+        assert_eq!(labels(&m), ["Windows 3.1", "Windows 95", "Windows 98", "Windows 2000", "Windows XP", "Windows Vista", "Windows 7"]);
         let marked: Vec<bool> = m.entries.iter().map(|e| e.mark.is_some()).collect();
-        assert_eq!(marked, [false, true, false, false, false, false]);
-        assert_eq!(theme_at(0), Some((Era::Win95, BarStyle::Classic)));
-        assert_eq!(theme_at(2), Some((Era::Win2000, BarStyle::Classic)));
+        assert_eq!(marked, [false, false, true, false, false, false, false]);
+        assert_eq!(theme_at(0), Some((Era::Win95, BarStyle::Win31)));
+        assert_eq!(theme_at(1), Some((Era::Win95, BarStyle::Classic)));
+        assert_eq!(theme_at(3), Some((Era::Win2000, BarStyle::Classic)));
         // Brief 112: Windows XP is the 2000 look with XP's bar; marked only under the XP style.
-        assert_eq!(theme_at(3), Some((Era::Win2000, BarStyle::Xp)));
+        assert_eq!(theme_at(4), Some((Era::Win2000, BarStyle::Xp)));
         // Vista between XP and 7, as they came.
-        assert_eq!(theme_at(4), Some((Era::Win2000, BarStyle::Vista)));
+        assert_eq!(theme_at(5), Some((Era::Win2000, BarStyle::Vista)));
         // Brief 114: Windows 7 after it.
-        assert_eq!(theme_at(5), Some((Era::Win2000, BarStyle::Seven)));
-        assert_eq!(theme_at(6), None);
+        assert_eq!(theme_at(6), Some((Era::Win2000, BarStyle::Seven)));
+        assert_eq!(theme_at(7), None);
         let xp = theme_menu(Era::Win2000, BarStyle::Xp);
-        assert_eq!(xp.entries.iter().map(|e| e.mark.is_some()).collect::<Vec<_>>(), [false, false, false, true, false, false]);
+        assert_eq!(xp.entries.iter().map(|e| e.mark.is_some()).collect::<Vec<_>>(), [false, false, false, false, true, false, false]);
         let vista = theme_menu(Era::Win2000, BarStyle::Vista);
-        assert_eq!(vista.entries.iter().map(|e| e.mark.is_some()).collect::<Vec<_>>(), [false, false, false, false, true, false]);
+        assert_eq!(vista.entries.iter().map(|e| e.mark.is_some()).collect::<Vec<_>>(), [false, false, false, false, false, true, false]);
         let seven = theme_menu(Era::Win2000, BarStyle::Seven);
-        assert_eq!(seven.entries.iter().map(|e| e.mark.is_some()).collect::<Vec<_>>(), [false, false, false, false, false, true]);
+        assert_eq!(seven.entries.iter().map(|e| e.mark.is_some()).collect::<Vec<_>>(), [false, false, false, false, false, false, true]);
+        // Under 3.1 its entry is marked, whatever era settings.txt has beside it (the style runs over 95).
+        for era in Era::ALL {
+            let w31 = theme_menu(era, BarStyle::Win31);
+            assert_eq!(w31.entries.iter().map(|e| e.mark.is_some()).collect::<Vec<_>>(), [true, false, false, false, false, false, false], "{era:?}");
+        }
         // Every look has a code a message names it by, the five old places kept, Vista after them.
         for (code, look) in [(0, (Era::Win95, BarStyle::Classic)), (3, (Era::Win2000, BarStyle::Xp)), (4, (Era::Win2000, BarStyle::Seven)), (5, (Era::Win2000, BarStyle::Vista))] {
             assert_eq!(crate::theme::look_code(look.0, look.1), code);
             assert_eq!(crate::theme::look_of_code(code), Some(look));
         }
         assert_eq!(crate::theme::look_code(Era::Win95, BarStyle::Vista), 5, "a later style counts over 2000");
-        assert_eq!(crate::theme::look_of_code(6), None);
+        // Windows 3.1 (2026-12-10) after Vista, over 95 whatever the era says.
+        assert_eq!(crate::theme::look_of_code(6), Some((Era::Win95, BarStyle::Win31)));
+        assert_eq!(crate::theme::look_code(Era::Win2000, BarStyle::Win31), 6);
+        assert_eq!(crate::theme::look_of_code(7), None);
     }
 
     /// The review of brief 114, finding 5: every route to the classic desktop and to Quick

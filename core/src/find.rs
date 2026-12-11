@@ -323,6 +323,20 @@ const ICON_X: i32 = 2;
 const NAME_X: i32 = 22;
 const CELL_PAD: i32 = 6;
 
+// Under the Windows 3.1 style (2026-12-10; Bevel95's own window in 3.1's dress, as near 3.1's Run
+// and Task List as it goes: decisions.md, "Windows 3.1 look"): Run's dialog, 378 wide, "Search for:"
+// over Run's field, a list box of the names found under it (MS Sans Serif 8 bold, rows 13 high, as
+// the Task List's), Run (the default) and Cancel where Run has OK and Cancel.
+const SIZE_31: (i32, i32) = (378, 211);
+const LABEL_31: &str = "&Search for:";
+const LABEL_AT_31: (i32, i32) = (10, 44);
+const FIELD_31: Rect = Rect::new(10, 61, 235, 20);
+const LIST_31: Rect = Rect::new(10, 89, 235, 106);
+const ROW_H_31: i32 = 13;
+const PAGE_31: usize = 8;
+const RUN_31: Rect = Rect::new(294, 34, 70, 23);
+const CANCEL_31: Rect = Rect::new(294, 61, 70, 23);
+
 /// The parts of the window that the mouse and the keyboard act on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
@@ -399,9 +413,28 @@ pub struct FindWindow {
     copied: Option<String>,
     /// Shift was held at the last press of the left button.
     shift: bool,
+    /// Drawn in Windows 3.1's dress (the 3.1 style): `set_win31`.
+    pub win31: bool,
 }
 
 impl FindWindow {
+    /// Under the Windows 3.1 style: the same window in 3.1's dress (same table, keys and rows).
+    pub fn set_win31(&mut self, on: bool) {
+        self.win31 = on;
+        self.show_keys = self.show_keys || on;
+        self.show_selected();
+    }
+
+    /// Rows the list shows (the scroll bar's page).
+    fn page(&self) -> usize {
+        if self.win31 { PAGE_31 } else { PAGE }
+    }
+
+    /// The text field.
+    fn field(&self) -> Rect {
+        if self.win31 { FIELD_31 } else { FIELD }
+    }
+
     /// The window as it opens: the field empty, every program listed, the first selected. The
     /// commands (`with_commands`) join the programs, their pictures already known.
     pub fn new(era: Era, programs: Vec<Program>, loaded: bool) -> FindWindow {
@@ -432,6 +465,7 @@ impl FindWindow {
             anchor: 0,
             copied: None,
             shift: false,
+            win31: false,
         };
         w.refind();
         w
@@ -511,6 +545,10 @@ impl FindWindow {
     /// The programs (indices into `programs`) of the rows that show and whose pictures have
     /// not been fetched yet.
     pub fn wanted_icons(&self) -> Vec<usize> {
+        if self.win31 {
+            // No pictures in 3.1's list box.
+            return Vec::new();
+        }
         self.found.iter().skip(self.top).take(PAGE).copied().filter(|&i| self.icons[i].is_none()).collect()
     }
 
@@ -549,14 +587,14 @@ impl FindWindow {
     fn show_selected(&mut self) {
         if self.sel < self.top {
             self.top = self.sel;
-        } else if self.sel >= self.top + PAGE {
-            self.top = self.sel + 1 - PAGE;
+        } else if self.sel >= self.top + self.page() {
+            self.top = self.sel + 1 - self.page();
         }
         self.lay_out();
     }
 
     fn scroll_by(&mut self, delta: i32) {
-        let max = self.found.len().saturating_sub(PAGE) as i32;
+        let max = self.found.len().saturating_sub(self.page()) as i32;
         self.top = (self.top as i32 + delta).clamp(0, max) as usize;
         self.lay_out();
     }
@@ -606,7 +644,35 @@ impl FindWindow {
         Some(self.clamp_name(widest + NAME_X + CELL_PAD))
     }
 
+    /// Under the 3.1 style: the list box's rows, its scroll bar's parts (17 wide at its right, as
+    /// `win31::controls::list_box` draws it), Run and Cancel.
+    fn lay_out_31(&mut self) {
+        let inside = LIST_31.inset(1, 1, 1, 1);
+        let bar = self.found.len() > PAGE_31;
+        let w = if bar { inside.w - crate::win31::controls::SCROLL_W + 1 } else { inside.w };
+        let mut parts = Vec::new();
+        for at in self.top..self.found.len().min(self.top + PAGE_31) {
+            parts.push((Part::Row(at), Rect::new(inside.x, inside.y + (at - self.top) as i32 * ROW_H_31, w, ROW_H_31)));
+        }
+        if bar {
+            let s = crate::win31::controls::SCROLL_W;
+            let x = LIST_31.right() - s;
+            parts.extend([
+                (Part::ScrollUp, Rect::new(x, LIST_31.y, s, s)),
+                (Part::ScrollDown, Rect::new(x, LIST_31.bottom() - s, s, s)),
+                (Part::ScrollPageUp, Rect::new(x, LIST_31.y + s, s, LIST_31.h / 2 - s)),
+                (Part::ScrollPageDown, Rect::new(x, LIST_31.y + LIST_31.h / 2, s, LIST_31.h / 2 - s)),
+            ]);
+        }
+        parts.extend([(Part::List, LIST_31), (Part::Field, FIELD_31), (Part::Open, RUN_31), (Part::TitleClose, CANCEL_31)]);
+        self.parts = parts;
+    }
+
     fn lay_out(&mut self) {
+        if self.win31 {
+            self.lay_out_31();
+            return;
+        }
         let (inside, w) = (Self::inside(), self.rows_width());
         // The line between the columns takes the mouse 8 left to 7 right of In Folder's first
         // pixel, as a Details header's divider does (`desktop_icons::header_hit`); first, so
@@ -638,9 +704,41 @@ impl FindWindow {
         self.parts.iter().find(|(p, _)| *p == part).map(|&(_, r)| r)
     }
 
-    /// The text field's inside and where its text starts (Run's field: 1 in, 4 in Windows 2000).
+    /// The text field's inside and where its text starts (Run's field: 1 in, 4 in Windows 2000;
+    /// 3.1's Run: 3 in).
     fn text_x(&self) -> i32 {
+        if self.win31 {
+            return FIELD_31.x + 3;
+        }
         FIELD.x + 2 + if self.era == Era::Win2000 { 4 } else { 1 }
+    }
+
+    /// Paints the window in Windows 3.1's dress (`set_win31`).
+    fn paint_31(&self, fb: &mut Framebuffer, theme: &Theme) {
+        use crate::win31::controls::{ButtonState, list_box, push_button};
+        use crate::win31::frame::{self, Frame, Kind};
+        let s = &crate::win31::DEFAULT;
+        let font = crate::text::ms_sans_serif_bold();
+        let r = Rect::new(0, 0, SIZE_31.0, SIZE_31.1);
+        frame::paint(fb, r, &Frame { kind: Kind::Dialog, title: title(self.era), active: self.active, buttons: Default::default(), menu: false }, s, crate::win31::system());
+        crate::win31::draw_label(fb, font, LABEL_AT_31.0, LABEL_AT_31.1, LABEL_31, s.window_text, true);
+        fb.fill(FIELD_31, s.window);
+        fb.frame(FIELD_31, crate::win31::BLACK, crate::win31::BLACK);
+        let mut edit = crate::edit::Edit::new(&self.text);
+        edit.caret = self.caret.min(edit.len());
+        edit.anchor = self.anchor.min(edit.len());
+        edit.scroll.set(self.edit.scroll.get());
+        crate::edit::paint_line(fb, font, &edit, FIELD_31.x + 3, FIELD_31.y + 3, FIELD_31.w - 5, true, self.caret_on, &theme.colors);
+        self.edit.scroll.set(edit.scroll.get());
+        let names: Vec<String> = self.found.iter().map(|&i| self.programs[i].name.clone()).collect();
+        let selected = (!self.selection_lost && !names.is_empty()).then_some(self.sel);
+        list_box(fb, LIST_31, &names, self.top, selected, false, ROW_H_31, s, font);
+        if !self.loaded && self.no_programs() {
+            font.draw(fb, LIST_31.x + 3, LIST_31.y + 2, WAIT, s.gray_text);
+        }
+        let held = |p: Part| self.pressed == Some(p);
+        push_button(fb, RUN_31, "&Run", ButtonState { default: true, pressed: held(Part::Open), focused: false, disabled: self.selected().is_none() }, s, font);
+        push_button(fb, CANCEL_31, "Cancel", ButtonState { default: false, pressed: held(Part::TitleClose), focused: false, disabled: false }, s, font);
     }
 }
 
@@ -652,18 +750,23 @@ impl kit::Form for FindWindow {
         title(self.era)
     }
     fn size(&self) -> (i32, i32) {
-        SIZE
+        if self.win31 { SIZE_31 } else { SIZE }
     }
     fn layout(&mut self, fonts: &Fonts) {
-        if self.font.as_ref() != Some(fonts.regular) {
-            self.font = Some(fonts.regular.clone());
+        let font = if self.win31 { crate::text::ms_sans_serif_bold() } else { fonts.regular };
+        if self.font.as_ref() != Some(font) {
+            self.font = Some(font.clone());
         }
         self.field_x = self.text_x();
-        self.advances = self.text.chars().map(|c| fonts.regular.glyph(c).advance).collect();
+        self.advances = font.advances(&self.text);
         self.lay_out();
     }
 
     fn paint(&self, fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts) {
+        if self.win31 {
+            self.paint_31(fb, theme);
+            return;
+        }
         let (c, font) = (&theme.colors, fonts.regular);
         let held = |part: Part| self.pressed == Some(part);
         let picture = crate::icons::start_icon_small(self.era, StartEntry::Find);
@@ -784,7 +887,7 @@ impl kit::Form for FindWindow {
         match key {
             Key::Up | Key::Down => self.move_by(if key == Key::Down { 1 } else { -1 }),
             Key::PageUp | Key::PageDown => {
-                let page = PAGE as i32 - 1;
+                let page = self.page() as i32 - 1;
                 self.move_by(if key == Key::PageDown { page } else { -page });
             }
             // One control: Tab stays in the field.
@@ -838,7 +941,8 @@ impl kit::Form for FindWindow {
                 return Press::Hold(part);
             }
             Some(part @ (Part::ScrollPageUp | Part::ScrollPageDown)) => {
-                self.scroll_by(if part == Part::ScrollPageUp { -(PAGE as i32) } else { PAGE as i32 });
+                let page = self.page() as i32;
+                self.scroll_by(if part == Part::ScrollPageUp { -page } else { page });
             }
             Some(Part::ScrollThumb) => return Press::Grab(Part::ScrollThumb, self.top as i32),
             Some(Part::Divider) => {
@@ -846,6 +950,8 @@ impl kit::Form for FindWindow {
                 return Press::Grab(Part::Divider, 0);
             }
             Some(Part::TitleClose) => return Press::Hold(Part::TitleClose),
+            // 3.1's dress: Run is a button.
+            Some(Part::Open) if self.win31 => return Press::Hold(Part::Open),
             Some(_) => {}
             None => return Press::Nothing,
         }
@@ -897,7 +1003,7 @@ impl kit::Form for FindWindow {
         Some(edit.menu(clipboard_has_text))
     }
     fn field_menu_at(&self) -> Option<(i32, i32)> {
-        crate::edit::middle(FIELD)
+        crate::edit::middle(self.field())
     }
     fn field_menu_chosen(&mut self, index: usize) -> Vec<Effect<Part>> {
         self.pull();
@@ -908,6 +1014,7 @@ impl kit::Form for FindWindow {
     fn release(&mut self, part: Part) -> Vec<Effect<Part>> {
         match part {
             Part::TitleClose => vec![Effect::Activate(part)],
+            Part::Open if self.win31 && self.selected().is_some() => vec![Effect::Activate(part)],
             _ => Vec::new(),
         }
     }
@@ -1002,6 +1109,23 @@ mod tests {
     use super::*;
 
     /// "outlook", "mail" and "email" find Outlook Express; its other words find nothing else.
+    /// Under the 3.1 style the same window in 3.1's dress: Run's size, the list box's rows, Run and
+    /// Cancel as buttons, the same keys.
+    #[test]
+    fn the_3_1_dress_keeps_the_keys() {
+        use crate::kit::Form;
+        let mut w = typed(Era::Win95, "");
+        w.set_win31(true);
+        assert_eq!(w.size(), (378, 211));
+        assert_eq!(w.enter(), Part::Open);
+        assert_eq!(w.escape(), Part::TitleClose);
+        assert_eq!(w.hit(300, 40), Some(Part::Open), "Run");
+        assert_eq!(w.hit(300, 70), Some(Part::TitleClose), "Cancel");
+        assert_eq!(w.hit(20, 92), Some(Part::Row(0)), "the list box's first row");
+        assert_eq!(w.press(Some(Part::Open), 300, 40), Press::Hold(Part::Open));
+        assert!(w.wanted_icons().is_empty(), "no pictures in 3.1's list");
+    }
+
     #[test]
     fn mail_words_find_outlook_express() {
         let program = |name: &str| Program { name: name.into(), folder: ROOT.into(), target: "t".into(), own: true, command: None, words: other_words(name), kind: Target::Unknown };
@@ -1166,10 +1290,14 @@ mod tests {
         // 7 among them (the owner's "I don't see the new themes in quick search", 2026-11-25;
         // hidden in 0.1.7, always offered since 0.1.8).
         let names = |w: &FindWindow| rows(w).into_iter().map(|(n, _)| n).collect::<Vec<_>>();
-        let five = ["Windows 2000 look", "Windows 7 look", "Windows 95 look", "Windows 98 look", "Windows Vista look", "Windows XP look"];
+        let five = ["Windows 2000 look", "Windows 3.1 look", "Windows 7 look", "Windows 95 look", "Windows 98 look", "Windows Vista look", "Windows XP look"];
         assert_eq!(names(&typed(Era::Win98, "theme")), five);
         assert_eq!(names(&typed(Era::Win98, "look")), five);
         assert_eq!(names(&typed(Era::Win98, "seven")), ["Windows 7 look"]);
+        // Windows 3.1 (offered since 2026-12-10) by its number, its setting's word and its name.
+        for word in ["3.1", "win31", "windows 3.1"] {
+            assert_eq!(names(&typed(Era::Win98, word)).first().map(String::as_str), Some("Windows 3.1 look"), "{word}");
+        }
         assert!(names(&typed(Era::Win98, "xp")).iter().any(|n| n == "Windows XP look"));
         // "size" and "scale": each size the Size menu offers; names beginning with it come first.
         // In their own order, the quarter steps between the whole sizes.
@@ -1188,7 +1316,7 @@ mod tests {
         assert!(rows(&w).iter().all(|(_, f)| f == "Bevel95"));
         assert_eq!(rows(&w)[0].0, "Bevel95 Settings", "its name begins with it");
         assert_eq!(w.selected().unwrap().command, Some(Action::Bar(crate::bar_menu::BarCommand::Settings)));
-        assert_eq!(status(w.found.len()), "41 item(s) found", "with Check for updates (brief 100), Monitor Lines (brief 102), XP, Vista and 7, My Documents");
+        assert_eq!(status(w.found.len()), "42 item(s) found", "with Check for updates (brief 100), Monitor Lines (brief 102), 3.1, XP, Vista and 7, My Documents");
         // Monitor Lines by its other words (brief 102), its four by their names' order.
         let lines = ["Monitor Lines Light", "Monitor Lines Medium", "Monitor Lines Off", "Monitor Lines Strong"];
         for word in ["crt", "scanlines", "lines", "monitor lines"] {
