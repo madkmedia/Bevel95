@@ -12,7 +12,9 @@
 //!
 //! One layered window, made at the first use and kept, hidden while nothing shows; its timers
 //! run everything. The glass behind every place the frame can take is read when they show (the
-//! bar's glass leaves the window out, `glass::leave_out`).
+//! bar's glass leaves the window out, `glass::leave_out`), on the glass's thread: the bar's thread
+//! never waits for it, and until it is read the last glass read there (else the opaque colour)
+//! stands in. They show under Aero only: Windows 7 Basic keeps its tooltips and its list.
 //! shortcut: no tooltip of a title cut short; upgrade from captures of the VM.
 //! shortcut: a minimized window is shown whole (its title bar too) at its restored size, since it
 //! has no client area to measure; upgrade by asking DWM for its client part.
@@ -34,7 +36,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, HWND_TOPMOST, IsIconic, KillTimer, MA_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetTimer, SetWindowPos, ShowWindow, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_APP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::bar::with_app;
@@ -104,6 +106,34 @@ struct State {
 
 thread_local! {
     static STATE: RefCell<State> = const { RefCell::new(State { hwnd: null_mut(), pending: None, open: None }) };
+    /// The glass last laid behind the previews, and the strip it covers.
+    static LAST_GLASS: std::cell::Cell<Option<(Rect, Framebuffer)>> = const { std::cell::Cell::new(None) };
+}
+
+/// The glass's thread's word: the glass behind the previews was read (`glass_arrived`).
+const WM_GLASS: u32 = WM_APP + 1;
+
+/// `g`, the glass behind the strip `at` on `monitor`, with DWM's reflection laid over it.
+fn reflected(mut g: Framebuffer, at: Rect, monitor: &RECT) -> Framebuffer {
+    let (x, y, w, h) = (monitor.left, monitor.top, monitor.right - monitor.left, monitor.bottom - monitor.top);
+    bevel_core::seven::glass::reflect(&mut g, at.x - x, at.y - y, w, h);
+    g
+}
+
+/// The glass behind the previews was read: laid behind them, if they still show over that strip.
+fn glass_arrived(hwnd: HWND) {
+    let Some(at) = STATE.with(|s| s.borrow().open.as_ref().map(|o| o.glass_at)) else { return };
+    let Some((monitor, color, clear)) = with_app(|app| (app.monitor, app.seven_color, app.seven_transparency)) else { return };
+    let bar = crate::bar::BAR_HWND.load(std::sync::atomic::Ordering::SeqCst) as HWND;
+    let Some((glass, true)) = crate::glass::glass_over(bar, hwnd, WM_GLASS, at, &monitor, color, clear) else { return };
+    let glass = reflected(glass, at, &monitor);
+    LAST_GLASS.set(Some((at, glass.clone())));
+    STATE.with(|s| {
+        if let Some(o) = s.borrow_mut().open.as_mut() {
+            o.glass = glass;
+        }
+    });
+    paint(hwnd);
 }
 
 /// Our window, made at the first use (null if Windows refused).
@@ -343,10 +373,17 @@ fn prepare(hwnd: HWND, task: usize, windows: Vec<HWND>) -> Option<Open> {
     let g = layout.geo;
     let tallest = g.above + g.max_h + g.below;
     let glass_at = Rect::new(screen.x, bar_top - preview::GAP - tallest, screen.w, tallest + preview::sunk(g.dpi, 0));
-    let Some(glass) = crate::glass::glass_at(bar, glass_at, &monitor, color, clear) else {
+    // Never waited for: until the glass's thread has read it (`WM_GLASS`), the last glass read
+    // for the same strip, else the opaque colour.
+    let Some((glass, ready)) = crate::glass::glass_over(bar, hwnd, WM_GLASS, glass_at, &monitor, color, clear) else {
         unregister(&thumbs);
         return None;
     };
+    let glass = match LAST_GLASS.take() {
+        Some((at, last)) if !ready && at == glass_at => last,
+        _ => reflected(glass, glass_at, &monitor),
+    };
+    LAST_GLASS.set(Some((glass_at, glass.clone())));
     let side = layout.geo.icon;
     let icons = windows
         .iter()
@@ -607,6 +644,7 @@ fn button(hwnd: HWND, down: bool) {
 /// The bar's windows changed: if a window of the shown button closed or opened, the previews take
 /// its windows, closing up or opening out (`preview::regroup`); the last gone, they go at once.
 pub fn windows_changed() {
+    crate::peek::check();
     let Some(shown) = STATE.with(|s| s.borrow().open.as_ref().map(|o| o.windows.clone())) else { return };
     let task = with_app(|app| app.groups.iter().position(|g| g.windows.iter().any(|&id| shown.contains(&(id as HWND))))).flatten();
     let Some(task) = task else { return close() };
@@ -653,6 +691,10 @@ pub fn windows_changed() {
 pub unsafe extern "system" fn preview_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
+        WM_GLASS => {
+            glass_arrived(hwnd);
+            return 0;
+        }
         WM_TIMER if wparam == SHOW => {
             // SAFETY: our own window's timer.
             unsafe { KillTimer(hwnd, SHOW) };

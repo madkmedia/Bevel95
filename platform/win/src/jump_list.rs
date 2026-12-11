@@ -1,12 +1,15 @@
 //! Windows 7's Jump List on a slot of the bar (2026-12-09), which a right-click on a program's slot
-//! opens under the 7 style (with Shift held, the window menu still opens, as in Windows 7): the
-//! program's name starts it again, "Pin this program to taskbar" makes its shortcut in Quick
-//! Launch's folder (the 7 style's pinned programs), "Unpin this program from taskbar" sends that
-//! shortcut to the Recycle Bin, "Close window" / "Close all windows" closes its windows as their
-//! own Close would. Laid out and painted by the core (`bevel_core::seven::jump`), in a layered
+//! opens under the 7 style's Aero look (with Shift held, the window menu still opens, as in Windows
+//! 7; Windows 7 Basic keeps the window menu): the program's name starts it again, "Pin this program
+//! to taskbar" makes its shortcut in Quick Launch's folder (the 7 style's pinned programs), "Unpin
+//! this program from taskbar" asks, as Quick Launch's Delete does, then sends that shortcut to the
+//! Recycle Bin, "Close window" / "Close all windows" closes its windows as their own Close would.
+//! Every file it reads (the program's own, its lists) is read, and every item it starts is started,
+//! on a thread of its own: the bar's thread never waits on a file (a network path). Laid out and painted by the core (`bevel_core::seven::jump`), in a layered
 //! window that fades in as it rises and fades out as it sinks, as Windows 7's. Like the box of
 //! hidden icons it takes the keyboard focus: Esc closes it, and so does a press anywhere else.
-//! Under Aero it wears DWM's frame and shadow over the glass behind it, read when it opens.
+//! It wears DWM's frame and shadow over the glass behind it, read when it opens on the glass's
+//! thread (the opaque colour stands in until then).
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -131,6 +134,25 @@ struct Place {
     icon: Option<Icon>,
 }
 
+/// What the reading thread found of program files (`described`): whether the path is a file, and
+/// its description.
+static FILES: Mutex<Vec<(String, bool, Option<String>)>> = Mutex::new(Vec::new());
+
+/// `p` as the reading thread found its program file: not a file (nothing to pin), or named by its
+/// description (`window_list::file_description`) when it is not pinned.
+fn described(mut p: Program) -> Program {
+    let Some(file) = p.file.clone() else { return p };
+    let files = FILES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, is_file, description)) = files.iter().find(|f| f.0 == file) {
+        if !is_file {
+            p.file = None;
+        } else if let (None, Some(d)) = (&p.pinned, description) {
+            p.name = d.clone();
+        }
+    }
+    p
+}
+
 /// The program whose items were last read (`list_key`) and its items, and whether a read runs.
 static PLACES: Mutex<(Option<Keyed>, bool)> = Mutex::new((None, false));
 type Keyed = (String, Vec<Place>);
@@ -138,6 +160,8 @@ type Keyed = (String, Vec<Place>);
 static LIST: AtomicUsize = AtomicUsize::new(0);
 /// The reading thread's word to the list: other places were read.
 const WM_PLACES: u32 = WM_APP + 1;
+/// The glass's thread's word: the glass behind the list was read (`glass_arrived`).
+const WM_GLASS: u32 = WM_APP + 2;
 /// Quick access, in the shell's namespace.
 const QUICK_ACCESS: &str = "shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}";
 /// Windows 7's Jump Lists showed 10 recent or frequent items (its Start menu setting's default).
@@ -151,7 +175,15 @@ fn places_now(program: &Program) -> Vec<Place> {
     let key = list_key(program);
     if !std::mem::replace(&mut places.1, true) {
         let (program, key) = (program.clone(), key.clone());
-        let reader = std::thread::Builder::new().name("jump list places".into()).spawn(move || {
+        let reader = bevel_winkit::worker::spawn("jump list places", move || {
+            // The program file, read here (never on the bar's thread): a file, its description.
+            let mut named = false;
+            if let Some(file) = program.file.clone().filter(|f| !FILES.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|k| k.0 == *f)) {
+                let is_file = std::path::Path::new(&file).is_file();
+                let description = is_file.then(|| window_list::file_description(&file)).flatten();
+                FILES.lock().unwrap_or_else(|e| e.into_inner()).push((file, is_file, description));
+                named = true;
+            }
             // SAFETY: paired on this thread; a single-threaded apartment for the shell's items.
             let read = unsafe {
                 let ok = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) >= 0;
@@ -168,7 +200,7 @@ fn places_now(program: &Program) -> Vec<Place> {
                 changed
             });
             let list = LIST.load(Ordering::SeqCst) as HWND;
-            if changed && !list.is_null() {
+            if (changed || named) && !list.is_null() {
                 // SAFETY: posting to the list's window from any thread; it may be gone (then it fails).
                 unsafe { PostMessageW(list, WM_PLACES, 0, 0) };
             }
@@ -332,10 +364,27 @@ pub fn shell_name(path: &str) -> Option<String> {
     }
 }
 
+/// Runs `job` on a thread of its own in a single-threaded apartment (the shell's), so the bar's
+/// thread never waits on a program's start or a file (a network path).
+fn off_bar(name: &'static str, job: impl FnOnce() + Send + 'static) {
+    let run = bevel_winkit::worker::spawn(name, move || {
+        // SAFETY: paired on this thread.
+        let ok = unsafe { CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) } >= 0;
+        job();
+        if ok {
+            // SAFETY: paired with the call above.
+            unsafe { CoUninitialize() };
+        }
+    });
+    if run.is_err() {
+        crate::log::log(&format!("jump list: the thread {name} could not be started"));
+    }
+}
+
 /// Starts a shortcut of a program's own list as the shell does (its target, arguments, folder and
 /// window): saved for a moment as a file Windows opens, on a thread of its own.
 fn launch_link(bytes: Vec<u8>) {
-    let job = std::thread::Builder::new().name("jump list task".into()).spawn(move || {
+    off_bar("jump list task", move || {
         use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
         use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
         let file = std::env::temp_dir().join(format!("bevel95-jump-{}-{:?}.lnk", std::process::id(), std::thread::current().id()).replace(['(', ')'], ""));
@@ -345,23 +394,13 @@ fn launch_link(bytes: Vec<u8>) {
         }
         let (verb, path) = (wide("open"), wide(&file.to_string_lossy()));
         let mut info = SHELLEXECUTEINFOW { cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_NOASYNC, lpVerb: verb.as_ptr(), lpFile: path.as_ptr(), nShow: SW_SHOWNORMAL, ..Default::default() };
-        // SAFETY: paired on this thread; a correctly sized structure whose strings live through the call.
-        let done = unsafe {
-            let ok = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) >= 0;
-            let done = ShellExecuteExW(&mut info) != 0;
-            if ok {
-                CoUninitialize();
-            }
-            done
-        };
+        // SAFETY: a correctly sized structure whose strings live through the call.
+        let done = unsafe { ShellExecuteExW(&mut info) != 0 };
         let _ = std::fs::remove_file(&file);
         if !done {
             crate::log::log("jump list: Windows did not start a task");
         }
     });
-    if job.is_err() {
-        crate::log::log("jump list: the thread to start a task could not be started");
-    }
 }
 
 type BindToHandler = unsafe extern "system" fn(*mut c_void, *mut c_void, *const GUID, *const GUID, *mut *mut c_void) -> HRESULT;
@@ -457,19 +496,12 @@ fn read_places() -> Vec<Place> {
 /// Pins a place to Quick access, or unpins it: Windows' "pintohome" does either, whichever it is not
 /// (measured on Windows 11, 2026-12-09). On a thread of its own, the places read again after.
 fn toggle_pin(parsing: String, program: Program) {
-    let job = std::thread::Builder::new().name("jump list pin".into()).spawn(move || {
+    off_bar("jump list pin", move || {
         use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
         let (verb, file) = (wide("pintohome"), wide(&parsing));
         let mut info = SHELLEXECUTEINFOW { cbSize: size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_NOASYNC, lpVerb: verb.as_ptr(), lpFile: file.as_ptr(), ..Default::default() };
-        // SAFETY: paired on this thread; a correctly sized structure whose strings live through the call.
-        let done = unsafe {
-            let ok = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32) >= 0;
-            let done = ShellExecuteExW(&mut info) != 0;
-            if ok {
-                CoUninitialize();
-            }
-            done
-        };
+        // SAFETY: a correctly sized structure whose strings live through the call.
+        let done = unsafe { ShellExecuteExW(&mut info) != 0 };
         if !done {
             crate::log::log("jump list: Windows did not pin or unpin a place");
         }
@@ -479,9 +511,6 @@ fn toggle_pin(parsing: String, program: Program) {
         }
         places_now(&program);
     });
-    if job.is_err() {
-        crate::log::log("jump list: the thread to pin a place could not be started");
-    }
 }
 
 /// The program is Windows' File Explorer (its places are listed above its tasks).
@@ -542,6 +571,7 @@ fn rebuild(hwnd: HWND) {
 /// given (`None`: at rest).
 fn build(owner: HWND, program: Program, places: Vec<Place>, previous: HWND, motion: Option<(bool, Instant)>) {
     destroy();
+    let program = described(program);
     let Some((dpi, factor, aero, bar_top, monitor, color, clear)) = crate::bar::with_app(|app| {
         Some((app.seven_menu_dpi()?, app.seven_factor(), app.aero_glass(), app.bar_top_on_screen(), app.monitor, app.seven_color, app.seven_transparency))
     })
@@ -562,12 +592,11 @@ fn build(owner: HWND, program: Program, places: Vec<Place>, previous: HWND, moti
     let texts: Vec<&str> = words.iter().map(String::as_str).collect();
     let listed: Vec<jump::Listed> = places.iter().map(|p| (p.title.as_str(), p.name.as_str(), p.pin)).collect();
     let centre = program.slot.x + program.slot.w / 2;
-    let glass_at = |rect: Rect| crate::glass::bare_glass_at(BAR_HWND.load(Ordering::SeqCst) as HWND, rect, &monitor, color, clear);
-    let aero_layout = aero.then(|| jump::layout_with(dpi, &listed, &texts, flyout::border(dpi)));
-    let aero_place = aero_layout.as_ref().and_then(|l| {
+    // The glass is asked once the window is made (`WM_GLASS` brings it); the opaque colour first.
+    let aero_place = aero.then(|| jump::layout_with(dpi, &listed, &texts, flyout::border(dpi))).map(|l| {
         let (x, y) = overflow::place(centre, bar_top - overflow::aero_gap(dpi), l.width, l.height, screen);
         let rect = Rect::new(x, y, l.width, l.height);
-        glass_at(rect).map(|(g, _)| (l.clone(), rect, g))
+        (l, rect, Framebuffer::new(rect.w, rect.h, color.opaque()))
     });
     let (layout, rect, aero, factor) = match aero_place {
         Some((l, rect, glass)) => (l, rect, Some((glass, screen)), Scale::ONE),
@@ -604,6 +633,10 @@ fn build(owner: HWND, program: Program, places: Vec<Place>, previous: HWND, moti
     }
     crate::glass::leave_out(hwnd);
     LIST.store(hwnd as usize, Ordering::SeqCst);
+    let aero = aero.map(|(opaque, screen)| {
+        let asked = crate::glass::glass_over(BAR_HWND.load(Ordering::SeqCst) as HWND, hwnd, WM_GLASS, rect, &monitor, color, clear);
+        (asked.map_or(opaque, |(g, _)| g), screen)
+    });
     let shown = motion.map_or(1.0, |(opening, at)| jump::shown(opening, at.elapsed().as_secs_f32() * 1000.0));
     let sunk = factor.len(jump::sunk(dpi, shown));
     OPEN.with(|cell| {
@@ -676,6 +709,24 @@ pub fn close() {
     .flatten();
     if let Some(hwnd) = started {
         crate::frame::start(hwnd, MOTION);
+    }
+}
+
+/// The glass behind the list was read: laid behind it, painted again (at rest; moving, the next
+/// step shows it).
+fn glass_arrived() {
+    let Some((monitor, color, clear)) = crate::bar::with_app(|app| (app.monitor, app.seven_color, app.seven_transparency)) else { return };
+    let resting = with_open(|o| {
+        let (_, screen) = o.aero.as_ref()?;
+        let screen = *screen;
+        let (g, true) = crate::glass::glass_over(BAR_HWND.load(Ordering::SeqCst) as HWND, o.hwnd, WM_GLASS, o.rect, &monitor, color, clear)? else { return None };
+        o.aero = Some((g, screen));
+        o.picture = None;
+        Some(o.motion.is_none())
+    })
+    .flatten();
+    if resting == Some(true) {
+        present(255);
     }
 }
 
@@ -811,13 +862,19 @@ fn choose(i: usize) {
             // shortcut: a recorded item opens in the program itself, given as its argument (Windows
             // asks the program's registered verb); upgrade if a program takes its files otherwise.
             (None, false, Some(file)) => {
-                let (verb, file, args) = (wide("open"), wide(file), wide(&format!("\"{}\"", places[k].parsing)));
-                // SAFETY: valid null-terminated strings. The item's path is never logged.
-                if unsafe { windows_sys::Win32::UI::Shell::ShellExecuteW(null_mut(), verb.as_ptr(), file.as_ptr(), args.as_ptr(), null(), 1) } as usize <= 32 {
-                    crate::log::log("jump list: Windows did not open a recorded item");
-                }
+                let (file, item) = (file.clone(), places[k].parsing.clone());
+                off_bar("jump list item", move || {
+                    let (verb, file, args) = (wide("open"), wide(&file), wide(&format!("\"{item}\"")));
+                    // SAFETY: valid null-terminated strings. The item's path is never logged.
+                    if unsafe { windows_sys::Win32::UI::Shell::ShellExecuteW(null_mut(), verb.as_ptr(), file.as_ptr(), args.as_ptr(), null(), 1) } as usize <= 32 {
+                        crate::log::log("jump list: Windows did not open a recorded item");
+                    }
+                });
             }
-            _ => window_list::launch(&places[k].parsing),
+            _ => {
+                let place = places[k].parsing.clone();
+                off_bar("jump list place", move || window_list::launch(&place));
+            }
         },
         Entry::Start => window_list::launch(&program.start),
         Entry::Pin => {
@@ -827,10 +884,10 @@ fn choose(i: usize) {
                 crate::file_ops::create_named_shortcut(dir, program.name, file, move |link| crate::seven_store::pinned_now(link, to.clone()));
             }
         }
+        // Asked first, as Quick Launch's Delete asks: the shortcut goes to the Recycle Bin.
         Entry::Unpin => {
             if let Some(link) = program.pinned {
-                let target = crate::file_ops::Target { id: link, name: program.name, kind: bevel_core::desktop::ItemKind::File };
-                crate::file_ops::delete(vec![target]);
+                crate::quick_launch::delete_shortcut(std::path::Path::new(&link), false);
             }
         }
         Entry::Close => match program.windows.as_slice() {
@@ -858,6 +915,10 @@ pub unsafe extern "system" fn jump_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
         }
         WM_PLACES => {
             rebuild(hwnd);
+            return 0;
+        }
+        WM_GLASS => {
+            glass_arrived();
             return 0;
         }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN => {

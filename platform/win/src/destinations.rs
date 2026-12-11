@@ -48,10 +48,12 @@ fn recent_folder() -> Option<PathBuf> {
 /// `None` when none has (the program shows only its own three tasks).
 pub fn read(ids: &[String]) -> Option<Vec<Item>> {
     let folder = recent_folder()?;
+    // A file larger than any list is not read (`MOST_BYTES`).
+    let small = |path: PathBuf| std::fs::metadata(&path).ok().filter(|m| m.len() <= MOST_BYTES as u64).and_then(|_| std::fs::read(path).ok());
     let files = |id: &str| {
         let hash = app_id_hash(id);
-        let custom = std::fs::read(folder.join("CustomDestinations").join(format!("{hash}.customDestinations-ms"))).ok();
-        let auto = std::fs::read(folder.join("AutomaticDestinations").join(format!("{hash}.automaticDestinations-ms"))).ok();
+        let custom = small(folder.join("CustomDestinations").join(format!("{hash}.customDestinations-ms")));
+        let auto = small(folder.join("AutomaticDestinations").join(format!("{hash}.automaticDestinations-ms")));
         (custom.is_some() || auto.is_some()).then_some((custom, auto))
     };
     let (custom, auto) = ids.iter().find_map(|id| files(id))?;
@@ -300,47 +302,74 @@ fn properties(b: &[u8], link: &mut Link) {
     }
 }
 
-/// The streams of a compound file (MS-CFB) by name.
+/// The most a compound file may hold, and its streams together: Windows' lists are a few hundred
+/// kilobytes; a damaged or hostile file must not take the memory.
+const MOST_BYTES: usize = 16 << 20;
+
+/// The streams of a compound file (MS-CFB) by name. None for a file that is not one, or damaged:
+/// sectors of 512 or 4096 bytes only, no more DIFAT sectors or chained sectors than the file has
+/// (a chain that loops ends the reading), at most `MOST_BYTES` in all.
 pub fn streams(b: &[u8]) -> Option<HashMap<String, Vec<u8>>> {
-    if b.get(..8)? != [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1] {
+    if b.len() > MOST_BYTES || b.get(..8)? != [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1] {
         return None;
     }
     let shift = u16_at(b, 0x1E)?;
+    if shift != 9 && shift != 12 {
+        return None;
+    }
     let size = 1usize << shift;
+    // No table or chain can name more sectors than the file holds.
+    let sectors = b.len() / size;
     let sector = |n: u32| b.get((n as usize + 1) * size..(n as usize + 2) * size);
     // The FAT: the sectors the header's 109 entries and the DIFAT sectors name.
     let mut fat_sectors: Vec<u32> = (0..109).filter_map(|i| u32_at(b, 0x4C + 4 * i)).filter(|&s| s < 0xFFFF_FFFA).collect();
     let mut difat = u32_at(b, 0x44)?;
-    for _ in 0..u32_at(b, 0x48)? {
+    let difat_count = u32_at(b, 0x48)? as usize;
+    if difat_count > sectors {
+        return None;
+    }
+    for _ in 0..difat_count {
         let s = sector(difat)?;
         fat_sectors.extend((0..size / 4 - 1).filter_map(|i| u32_at(s, 4 * i)).filter(|&s| s < 0xFFFF_FFFA));
         difat = u32_at(s, size - 4)?;
     }
+    if fat_sectors.len() > sectors {
+        return None;
+    }
     let fat: Vec<u32> = fat_sectors.iter().filter_map(|&n| sector(n)).flat_map(|s| s.as_chunks::<4>().0.iter().map(|&c| u32::from_le_bytes(c))).collect();
-    let chain = |start: u32, table: &[u32]| {
+    // A chain of at most `most` sectors: a longer one loops, and the file is damaged.
+    let chain = |start: u32, table: &[u32], most: usize| {
         let mut v = Vec::new();
         let mut n = start;
-        while n < 0xFFFF_FFFA && v.len() <= table.len() {
+        while n < 0xFFFF_FFFA {
+            if v.len() >= most {
+                return None;
+            }
             v.push(n);
             n = *table.get(n as usize)?;
         }
         Some(v)
     };
-    let read = |start: u32| -> Option<Vec<u8>> { chain(start, &fat)?.into_iter().map(sector).collect::<Option<Vec<_>>>().map(|v| v.concat()) };
+    let read = |start: u32| -> Option<Vec<u8>> { chain(start, &fat, sectors)?.into_iter().map(sector).collect::<Option<Vec<_>>>().map(|v| v.concat()) };
     let dir = read(u32_at(b, 0x30)?)?;
     let mini_fat: Vec<u32> = if u32_at(b, 0x40)? > 0 { read(u32_at(b, 0x3C)?)?.as_chunks::<4>().0.iter().map(|&c| u32::from_le_bytes(c)).collect() } else { Vec::new() };
     let cutoff = u64::from(u32_at(b, 0x38)?);
     let root_start = u32_at(&dir, 116)?;
     let mini = if root_start < 0xFFFF_FFFA { read(root_start)? } else { Vec::new() };
     let mut out = HashMap::new();
+    let mut total = 0usize;
     for e in dir.as_chunks::<128>().0 {
         if e[66] != 2 {
             continue;
         }
         let name_len = usize::from(u16_at(e, 64)?).saturating_sub(2).min(62);
         let (start, len) = (u32_at(e, 116)?, u64_at(e, 120)? & 0xFFFF_FFFF);
+        total += len as usize;
+        if total > MOST_BYTES {
+            return None;
+        }
         let data = if len < cutoff {
-            chain(start, &mini_fat)?.into_iter().map(|n| mini.get(n as usize * 64..n as usize * 64 + 64)).collect::<Option<Vec<_>>>()?.concat()
+            chain(start, &mini_fat, mini.len() / 64)?.into_iter().map(|n| mini.get(n as usize * 64..n as usize * 64 + 64)).collect::<Option<Vec<_>>>()?.concat()
         } else {
             read(start)?
         };
@@ -422,6 +451,76 @@ mod tests {
         let tasks = vec![sep(None), sep(Some("A")), sep(None), sep(None), sep(Some("B")), sep(None)];
         let names: Vec<String> = items(Some(vec![Category::Tasks(tasks)]), Vec::new()).into_iter().map(|i| i.name).collect();
         assert_eq!(names, ["A", "", "B"]);
+    }
+
+    /// A compound file of 512-byte sectors: the header, the FAT (sector 0), the directory (1: the
+    /// root and the stream "S", 600 bytes from sector 2, in the FAT: no mini stream), and `fat`
+    /// from entry 2 on.
+    fn compound(fat_from_2: &[u32]) -> Vec<u8> {
+        let mut b = vec![0u8; 512 * 5];
+        b[..8].copy_from_slice(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+        let put = |b: &mut Vec<u8>, at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        b[0x1E] = 9;
+        put(&mut b, 0x30, 1); // the directory's first sector
+        put(&mut b, 0x38, 0); // no stream in the mini stream
+        put(&mut b, 0x44, 0xFFFF_FFFE);
+        put(&mut b, 0x4C, 0); // the FAT in sector 0
+        for i in 1..109 {
+            put(&mut b, 0x4C + 4 * i, 0xFFFF_FFFF);
+        }
+        let fat = 512;
+        for (i, v) in [0xFFFF_FFFD, 0xFFFF_FFFE].iter().chain(fat_from_2).enumerate() {
+            put(&mut b, fat + 4 * i, *v);
+        }
+        for i in 2 + fat_from_2.len()..128 {
+            put(&mut b, fat + 4 * i, 0xFFFF_FFFF);
+        }
+        let dir = 1024;
+        b[dir..dir + 10].copy_from_slice(&[b'R', 0, b'o', 0, b'o', 0, b't', 0, 0, 0]);
+        b[dir + 64] = 10;
+        b[dir + 66] = 5;
+        put(&mut b, dir + 116, 0xFFFF_FFFE);
+        let e = dir + 128;
+        b[e..e + 4].copy_from_slice(&[b'S', 0, 0, 0]);
+        b[e + 64] = 4;
+        b[e + 66] = 2;
+        put(&mut b, e + 116, 2);
+        put(&mut b, e + 120, 600);
+        b
+    }
+
+    #[test]
+    fn a_compound_file_is_read() {
+        let s = streams(&compound(&[3, 0xFFFF_FFFE])).expect("read");
+        assert_eq!(s.get("S").map(Vec::len), Some(600));
+    }
+
+    /// Damaged files end the reading at once, without a loop or a large allocation.
+    #[test]
+    fn damaged_compound_files_are_refused() {
+        // A chain that loops (sector 3 leads back to 2).
+        assert_eq!(streams(&compound(&[3, 2])), None);
+        // A sector shift other than 9 or 12 (64 would overflow the shift).
+        for shift in [0, 7, 13, 64, 0xFFFF] {
+            let mut b = compound(&[3, 0xFFFF_FFFE]);
+            b[0x1E..0x20].copy_from_slice(&u16::to_le_bytes(shift));
+            assert_eq!(streams(&b), None, "shift {shift}");
+        }
+        // More DIFAT sectors than the file holds.
+        let mut b = compound(&[3, 0xFFFF_FFFE]);
+        b[0x48..0x4C].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(streams(&b), None);
+        // A stream longer than the limit.
+        let mut b = compound(&[3, 0xFFFF_FFFE]);
+        b[1024 + 128 + 120..1024 + 128 + 124].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(streams(&b), None);
+        // A file larger than the limit, cut short, and nothing at all.
+        let mut big = compound(&[3, 0xFFFF_FFFE]);
+        big.resize(MOST_BYTES + 1, 0);
+        assert_eq!(streams(&big), None);
+        assert_eq!(streams(&compound(&[3, 0xFFFF_FFFE])[..700]), None);
+        assert_eq!(streams(&[]), None);
+        assert_eq!(dest_list(&compound(&[3, 2])), None);
     }
 
     /// The lists of the programs on this PC (run by hand: `cargo test -p bevel95 destinations -- --ignored --nocapture`).

@@ -1,6 +1,5 @@
-//! Windows 7's Jump List, which a right-click on a slot of the bar opens under the 7 style (the
-//! owner, 2026-12-09: "jump lists avec fondu, le bon click droit de la barre de taches pour les
-//! applications"): the entries Windows 7 gives every program, at the list's bottom: the program's
+//! Windows 7's Jump List, which a right-click on a slot of the bar opens under the 7 style's Aero
+//! look, fading as Windows 7's: the entries Windows 7 gives every program, at the list's bottom: the program's
 //! name (it starts again), "Pin this program to taskbar" or "Unpin this program from taskbar", and
 //! with windows open "Close window" or "Close all windows".
 //!

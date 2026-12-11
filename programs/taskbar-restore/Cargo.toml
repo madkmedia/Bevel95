@@ -32,8 +32,6 @@ windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation",
     # CreateMutexW's and CreateProcessW's SECURITY_ATTRIBUTES.
     "Win32_Security",
-    # DWM's call that ends an Aero Peek the bar left (watch.rs).
-    "Win32_System_LibraryLoader",
     # GetSystemDirectoryW: Windows' own explorer.exe.
     "Win32_System_SystemInformation",
     # GlobalFindAtomW / GlobalDeleteAtom: the session's mark that Bevel95's mouse pointers may be on

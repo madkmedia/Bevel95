@@ -2700,8 +2700,9 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
   other button the previews take its windows and slide there over 365 ms, quick then slow (within 3% of 1 - (1 -
   t)^2 from 304 ms; 1 - cos at 298 and 350 ms fits as well); the window's place and size go between the two, its
   bottom kept; the new titles and small pictures show at once, the pictures fade from the old windows' into the
-  new as the frame moves. Bevel95 reads the glass once for the screen-wide strip the tallest frame stands in, so
-  the slide starts about 330 ms after the pointer came (the owner's PC, 2560x1440).
+  new as the frame moves. Bevel95 reads the glass once for the screen-wide strip the tallest frame stands in, on
+  the glass's thread: the previews show and slide at once, over the last glass read for that strip (else the
+  opaque colour) until the new one is read.
 - Aero Peek (100%, films of about 23 ms frames): 300 ms after the pointer came onto a preview, that window alone
   shows over the desktop, the others leaving glass sheets where they were;
   moving to another preview peeks at it at once; the peek ends as the pointer leaves the previews. The Show desktop
@@ -2722,8 +2723,10 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
   reflection after other windows were activated (taken as its 3D driver). Since Windows 8 DWM hides windows at
   once, and on Windows 11 hides Bevel95's own windows too, so Bevel95 does not call it: one opaque window holds
   the desktop read through the magnifier without the hidden windows, the sheets over it, under the window
-  peeked at (or over every window for the desktop), and a frozen picture of the screen fades away over each
-  change; only on the bar's monitor.
+  peeked at (or over every window for the desktop); at a peek a picture of the screen as it was fades away over
+  it, and at its end the cover fades away over the windows; only on the bar's monitor. Both pictures are read on
+  the glass's thread once the pointer has rested (none while it only passes over the previews), so a peek shows
+  the time of a read (tens of ms) after its wait; a peek at a window ends when that window closes.
 
 ## Windows 7's flyouts' Aero frame and the Aero box of hidden icons (measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/seven/flyout.rs`, `overflow.rs`)
 
@@ -2794,7 +2797,7 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
 - Opening: the window fades in as it rises from 5 q rows below its place, 150 ms, 1 - (1 - t)^2 of the way;
   closing: it fades out as it sinks, 1 - t^2. Each filmed frame is the window at one opacity a, 5 q (1 - a) rows
   low, rounded (14 frames at 96 DPI; 40 (1 - a) at 192). Shift with the right-click opens the window menu instead.
-- PROVISIONAL: the Basic list (the box of hidden icons' 646464 frame, not captured).
+- Under Aero only: Windows 7 Basic keeps the window menu on a right-click, as before.
 - Windows Explorer's places (measured at 96 to 168 DPI on Windows Explorer's list; 192 follows the same rules,
   not captured). Above the tasks, "Pinned" then "Frequent" (Bevel95: Windows 11's Quick access, read on a worker
   thread; pinned first, at most 10 frequent; clicking a place opens it, its pin toggles "pintohome"):

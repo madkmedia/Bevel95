@@ -2259,10 +2259,11 @@ fn jump_program(x: i32, y: i32) -> Option<crate::jump_list::Program> {
         })
         .flatten()?;
         let pinned = links.into_iter().find(|l| crate::seven_store::program_of(l).is_some_and(|p| p.eq_ignore_ascii_case(&key)));
-        let file = std::path::Path::new(&key).is_file().then(|| key.clone());
+        // Read off the bar's thread: whether it is a file, its description (`jump_list::described`).
+        let file = std::path::Path::new(&key).is_absolute().then(|| key.clone());
         let name = match &pinned {
             Some(link) => link_name(link),
-            None => file.as_deref().and_then(window_list::file_description).unwrap_or(label),
+            None => label,
         };
         let start = pinned.clone().or_else(|| file.clone()).unwrap_or_default();
         return Some(crate::jump_list::Program { name, icon, start, file, pinned, windows, slot });
@@ -5841,6 +5842,10 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             crate::peek::fade_step();
             return 0;
         }
+        crate::peek::WM_PEEK_READ => {
+            crate::peek::arrived();
+            return 0;
+        }
         WM_TIMER if wparam == MOTION => {
             motion_step(bar);
             return 0;
@@ -6403,8 +6408,9 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                 popup::open_seven_menu(bar, false, at.x, at.y);
                 return 0;
             }
-            // Windows 7's Jump List on a program's slot; with Shift its window menu, as Windows 7.
-            if seven && !shift_held()
+            // Aero's Jump List on a program's slot; with Shift its window menu, as Windows 7 (Basic
+            // keeps the window menu).
+            if seven && with_app(|app| app.aero_glass()).unwrap_or(false) && !shift_held()
                 && let Some(program) = jump_program(x, y)
             {
                 crate::jump_list::open(bar, program);

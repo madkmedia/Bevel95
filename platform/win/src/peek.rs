@@ -2,13 +2,19 @@
 //! window alone over the desktop; resting on the bar's Show desktop button shows the desktop; the
 //! others leave glass sheets (`bevel_core::seven::peek`), and each change fades in 200 ms.
 //!
-//! DWM's own peek (dwmapi's ordinal 113, Explorer's) is not used: on Windows 11 it hides every
-//! window at once, ours with them whatever DWMWA_EXCLUDED_FROM_PEEK says (2026-12-10, the owner's
-//! log: our windows were there and never seen). So the peek is ours: one opaque window covering the
-//! windows it hides, holding the desktop read without them through the magnifier and the sheets
-//! drawn over it, under the window peeked at (left itself) or over every window for the desktop;
-//! and for each change the screen read as it was into a picture window over everything but the
-//! bar and the previews, then faded away.
+//! DWM's own peek (Explorer's, through an undocumented call) is not used: on Windows 11 it hides
+//! every window at once, ours with them whatever DWMWA_EXCLUDED_FROM_PEEK says (2026-12-10, on the
+//! contributor's PC: our windows were there and never seen). So the peek is ours: one opaque window
+//! covering the windows it hides, holding the desktop read without them through the magnifier and
+//! the sheets drawn over it, under the window peeked at (left itself) or over every window for the
+//! desktop; at the peek the screen as it was, read with it, shows over everything but the bar and
+//! the previews and fades away; at its end the cover fades away over the windows.
+//!
+//! The bar's thread never waits on a read: once the pointer has rested (`WINDOW_AFTER_MS`,
+//! `DESKTOP_AFTER_MS`), the glass's thread reads both pictures and posts `WM_PEEK_READ`; a read
+//! asked again before it began is skipped. Nothing is read while the pointer only passes. A
+//! fallback timer ends every fade, should the frame clock not run, and the peek at a window ends
+//! when that window closes (`check`).
 //! shortcut: the peek covers the bar's monitor; windows on another monitor stay. Upgrade with a
 //! picture and a sheets window per monitor.
 //! shortcut: other programs' topmost windows stay over a window's peek (our cover lies under the
@@ -18,6 +24,8 @@
 
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
 use bevel_core::fb::{Framebuffer, Rect};
@@ -32,7 +40,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, EnumWindows, GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GetTopWindow, GetWindow, GetWindowLongPtrW,
     HWND_TOPMOST, GetWindowRect, IsIconic, IsWindow, IsZoomed, IsWindowVisible, KillTimer, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SetTimer, SetWindowPos, ShowWindow, WS_DLGFRAME, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_THICKFRAME,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_THICKFRAME, PostMessageW, WM_APP,
 };
 
 use crate::log::{log, log_win32};
@@ -54,50 +62,59 @@ const WINDOW_AFTER_MS: u32 = 300;
 const DESKTOP_AFTER_MS: u32 = 580;
 
 struct State {
-    /// The target waiting for its timer, the one shown.
+    /// The target waiting for its timer, the one asked of the glass's thread (its read's number),
+    /// the one shown.
     pending: Option<Target>,
+    asked: Option<(u32, Target)>,
     shown: Option<Target>,
     timer: usize,
-    /// Our windows every peek leaves in sight.
-    kept: Vec<HWND>,
-    /// The screen as it was, fading; the sheets. Made at the first peek, kept.
+    /// The screen as it was, fading; the cover (the desktop and the sheets). Made at the first
+    /// peek, kept.
     picture: HWND,
     sheets: HWND,
-    /// Where both stand (the bar's monitor), when the fade began.
+    /// Where both stand (the bar's monitor); the window fading (the picture at a peek, the cover
+    /// at its end), since when, and the fallback timer that ends its fade.
     area: Rect,
+    fading: HWND,
     began: Option<Instant>,
-    /// What the peek waited for will show, made during the wait.
-    ready: Option<Ready>,
+    fallback: usize,
 }
 
-/// A peek at `t` made ahead: the screen before, the cover (the desktop and the sheets), its
-/// sheets' count, and the windows it covers with their frames and the active one (made again at
-/// the peek if they changed).
-struct Ready {
-    t: Target,
+/// A peek read on the glass's thread: the screen before, the cover (the desktop and the sheets).
+struct Read {
     area: Rect,
-    key: Key,
     before: Framebuffer,
     cover: Framebuffer,
-    sheets: usize,
 }
 
-type Key = (Vec<(HWND, Option<Rect>)>, HWND);
+/// The glass's thread's word to the bar: a peek's read is done (`arrived`). It only shows what the
+/// bar asked for, so it keeps a number (`bar::WM_PICTURES_ARRIVED`'s kind).
+pub const WM_PEEK_READ: u32 = WM_APP + 63;
+/// The number of the last read asked, and the read done with its number (None: it failed).
+static ASKS: AtomicU32 = AtomicU32::new(0);
+static DONE: Mutex<Option<(u32, Option<Read>)>> = Mutex::new(None);
+/// Our windows every peek leaves in sight (from any thread: the classic desktop's has its own).
+static KEPT: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 
 thread_local! {
     static STATE: RefCell<State> = const {
         RefCell::new(State {
             pending: None,
+            asked: None,
             shown: None,
             timer: 0,
-            kept: Vec::new(),
             picture: null_mut(),
             sheets: null_mut(),
             area: Rect::new(0, 0, 0, 0),
+            fading: null_mut(),
             began: None,
-            ready: None,
+            fallback: 0,
         })
     };
+}
+
+fn kept() -> Vec<HWND> {
+    KEPT.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|&w| w as HWND).collect()
 }
 
 /// Keeps `hwnd` (one of ours) in sight through every peek.
@@ -105,31 +122,27 @@ pub fn keep(hwnd: HWND) {
     let yes: i32 = 1;
     // SAFETY: our own window and a sized value.
     unsafe { DwmSetWindowAttribute(hwnd, DWMWA_EXCLUDED_FROM_PEEK as u32, (&yes as *const i32).cast(), 4) };
-    STATE.with_borrow_mut(|s| {
-        // SAFETY: a plain query on any handle.
-        s.kept.retain(|&w| unsafe { IsWindow(w) } != 0 && w != hwnd);
-        s.kept.push(hwnd);
-    });
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: a plain query on any handle.
+    kept.retain(|&w| unsafe { IsWindow(w as HWND) } != 0 && w != hwnd as usize);
+    kept.push(hwnd as usize);
 }
 
 /// The pointer rests on `t` from now: its peek after the wait, at once while another shows.
 pub fn rest(t: Target) {
     let peeking = STATE.with_borrow_mut(|s| {
-        if s.pending == Some(t) || s.shown == Some(t) {
+        if s.pending == Some(t) || s.asked.is_some_and(|a| a.1 == t) || s.shown == Some(t) {
             return None;
         }
         stop(s);
         Some(s.shown.is_some())
     });
     match peeking {
-        Some(true) => show(t),
+        Some(true) => ask(t),
         Some(false) => {
             // Our windows made and shown (see-through) during the wait, not at the peek's instant.
             window(true);
             window(false);
-            // The peek made ahead after the bar's repaint (a timer comes after WM_PAINT).
-            // SAFETY: a timer of this thread, which pumps messages; `prepare` is its procedure.
-            unsafe { SetTimer(null_mut(), 0, 1, Some(prepare)) };
             let ms = if t == Target::Desktop { DESKTOP_AFTER_MS } else { WINDOW_AFTER_MS };
             // SAFETY: a timer of this thread, which pumps messages; `fire` is its procedure.
             let timer = unsafe { SetTimer(null_mut(), 0, ms, Some(fire)) };
@@ -146,30 +159,35 @@ pub fn rest(t: Target) {
 /// no longer waited for.
 pub fn leave(desktop: bool) {
     let ours = |t: Option<Target>| t.is_some_and(|t| (t == Target::Desktop) == desktop);
-    if STATE.with_borrow(|s| ours(s.pending) || ours(s.shown)) {
+    if STATE.with_borrow(|s| ours(s.pending) || ours(s.asked.map(|a| a.1)) || ours(s.shown)) {
         end();
     }
 }
 
-/// Every peek ends (a press, the previews gone): the windows fade back.
+/// The bar's windows changed: a peek at a window that closed (or hid) ends.
+pub fn check() {
+    let gone = |t: Option<Target>| match t {
+        // SAFETY: plain queries that accept any handle.
+        Some(Target::Window(w)) => unsafe { IsWindow(w) == 0 || IsWindowVisible(w) == 0 || IsIconic(w) != 0 },
+        _ => false,
+    };
+    if STATE.with_borrow(|s| gone(s.pending) || gone(s.asked.map(|a| a.1)) || gone(s.shown)) {
+        end();
+    }
+}
+
+/// Every peek ends (a press, the previews gone, the window peeked at closed): the cover fades away
+/// over the windows. Nothing is read.
 pub fn end() {
-    let (shown, area, sheets) = STATE.with_borrow_mut(|s| {
+    let (shown, picture, cover) = STATE.with_borrow_mut(|s| {
         stop(s);
-        s.ready = None;
-        (s.shown.take(), s.area, s.sheets)
+        (s.shown.take(), s.picture, s.sheets)
     });
     if shown.is_none() {
         return;
     }
-    let frozen = freeze(area);
-    log(&format!("Aero Peek: ends, screen read {frozen}"));
-    if frozen {
-        raise(STATE.with_borrow(|s| s.picture));
-    }
-    clear(sheets);
-    if frozen {
-        fade();
-    }
+    clear(picture);
+    fade(cover);
 }
 
 /// Every peek ends at once (the bar's exit).
@@ -187,8 +205,10 @@ pub fn end_now() {
     }
 }
 
+/// No peek waited for any more: its timer goes, a read asked is no longer wanted.
 fn stop(s: &mut State) {
     s.pending = None;
+    s.asked = None;
     if s.timer != 0 {
         // SAFETY: a timer of this thread's.
         unsafe { KillTimer(null_mut(), s.timer) };
@@ -203,55 +223,82 @@ unsafe extern "system" fn fire(_: HWND, _: u32, _: usize, _: u32) {
         t
     });
     if let Some(t) = t {
-        show(t);
+        ask(t);
     }
 }
 
-unsafe extern "system" fn prepare(_: HWND, _: u32, id: usize, _: u32) {
-    // SAFETY: this one-shot timer of this thread's.
-    unsafe { KillTimer(null_mut(), id) };
-    let Some(t) = STATE.with_borrow(|s| s.pending) else { return };
-    let ready = make(t);
-    STATE.with_borrow_mut(|s| s.ready = ready);
+/// Has the glass's thread read a peek at `t` on the bar's monitor: the screen as it shows now, and
+/// the desktop without every window the peek hides, the sheets laid over it (`arrived` shows them).
+/// The windows and their sheets are found here; the thread only reads and paints.
+fn ask(t: Target) {
+    let area = monitor_of(bar());
+    let (picture, cover) = (window(true), window(false));
+    if picture.is_null() || cover.is_null() || area.w <= 0 || area.h <= 0 {
+        return;
+    }
+    let (hidden, active) = key_of(t);
+    let shown = match t {
+        Target::Window(w) => Some(w),
+        Target::Desktop => None,
+    };
+    let out: Vec<usize> = hidden.iter().map(|k| k.0).chain(shown).chain([picture, cover]).map(|w| w as usize).collect();
+    let sheets: Vec<Sheet> =
+        hidden.iter().filter(|k| framed(k.0)).filter_map(|&(w, rect)| rect.map(|rect| Sheet { rect, active: w == active, maximized: is_zoomed(w) })).collect();
+    let n = ASKS.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+    STATE.with_borrow_mut(|s| s.asked = Some((n, t)));
+    let (bar, began, what) = (bar() as usize, Instant::now(), if shown.is_none() { "the desktop" } else { "a window" });
+    crate::glass::later(move || {
+        // Asked again since: this read is not wanted.
+        if ASKS.load(Ordering::SeqCst) != n {
+            return;
+        }
+        let read = crate::glass::screen(area, &[]).zip(crate::glass::screen(area, &out)).map(|(before, mut cover)| {
+            let (over_black, coverage) = look::paint(area, area, &sheets);
+            for ((d, &p), &a) in cover.pixels.iter_mut().zip(&over_black.pixels).zip(&coverage) {
+                let ch = |k: u32| (p >> k & 255) + ((*d >> k & 255) * (255 - u32::from(a)) + 127) / 255;
+                *d = 0xFF00_0000 | ch(16).min(255) << 16 | ch(8).min(255) << 8 | ch(0).min(255);
+            }
+            Read { area, before, cover }
+        });
+        // The peek's one line (no window's name or class).
+        let how = if read.is_some() { format!("{} sheet(s)", sheets.len()) } else { "the screen could not be read".into() };
+        log(&format!("Aero Peek: {what}: {how}, read in {} ms", began.elapsed().as_millis()));
+        *DONE.lock().unwrap_or_else(|e| e.into_inner()) = Some((n, read));
+        // SAFETY: posting to the bar's window from any thread.
+        unsafe { PostMessageW(bar as HWND, WM_PEEK_READ, 0, 0) };
+    });
 }
 
-/// The peek shows `t`, coming or moving from another target: the screen fades from how it was.
-fn show(t: Target) {
-    let began = Instant::now();
-    let area = monitor_of(bar());
-    let ahead = STATE.with_borrow_mut(|s| s.ready.take()).filter(|r| r.t == t && r.area == area && r.key == key_of(t));
-    let made_ahead = ahead.is_some();
-    let ready = ahead.or_else(|| make(t));
-    let (picture, cover) = (window(true), window(false));
-    let shown = match ready {
-        Some(r) if crate::layered::present(picture, area, &r.before, &vec![255; r.before.pixels.len()])
-            && crate::layered::present(cover, area, &r.cover, &vec![255; r.cover.pixels.len()]) =>
-        {
-            match t {
-                Target::Desktop => raise(cover),
-                // SAFETY: our own window, put under another program's.
-                Target::Window(w) => unsafe {
-                    SetWindowPos(cover, w, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                    ShowWindow(cover, SW_SHOWNOACTIVATE);
-                },
-            }
-            raise(picture);
-            Some(r.sheets)
-        }
-        _ => None,
+/// The glass's thread read a peek (`WM_PEEK_READ`): shown if it is still the one wanted, the
+/// screen fading from how it was.
+pub fn arrived() {
+    let Some((n, read)) = DONE.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+    let Some(t) = STATE.with_borrow_mut(|s| s.asked.filter(|a| a.0 == n).map(|a| {
+        s.asked = None;
+        a.1
+    })) else {
+        return;
     };
-    log(&format!(
-        "Aero Peek: {} on {area:?}: {}, made ahead {made_ahead}, {} ms",
-        if t == Target::Desktop { "the desktop" } else { "a window" },
-        shown.map_or("the screen could not be read".to_string(), |n| format!("{n} sheet(s)")),
-        began.elapsed().as_millis()
-    ));
-    let Some(_) = shown else { return };
+    let (picture, cover) = (window(true), window(false));
+    let shown = read.filter(|r| r.area == monitor_of(bar())).filter(|r| {
+        crate::layered::present(picture, r.area, &r.before, &vec![255; r.before.pixels.len()])
+            && crate::layered::present(cover, r.area, &r.cover, &vec![255; r.cover.pixels.len()])
+    });
+    let Some(r) = shown else { return };
+    match t {
+        Target::Desktop => raise(cover),
+        // SAFETY: our own window, put under another program's.
+        Target::Window(w) => unsafe {
+            SetWindowPos(cover, w, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            ShowWindow(cover, SW_SHOWNOACTIVATE);
+        },
+    }
+    raise(picture);
     STATE.with_borrow_mut(|s| {
         s.shown = Some(t);
-        s.area = area;
+        s.area = r.area;
     });
-    fade();
+    fade(picture);
 }
 
 fn bar() -> HWND {
@@ -307,21 +354,10 @@ fn window(picture: bool) -> HWND {
     hwnd
 }
 
-/// The screen's `area` as it shows now (a fade still going included) into the picture window,
-/// opaque, not yet shown. False if it could not be read: the change then shows at once.
-fn freeze(area: Rect) -> bool {
-    if area.w <= 0 || area.h <= 0 {
-        return false;
-    }
-    let Some(now) = crate::glass::screen(area) else { return false };
-    let picture = window(true);
-    !picture.is_null() && crate::layered::present(picture, area, &now, &vec![255; (area.w * area.h) as usize])
-}
-
 /// Puts our window `hwnd` just under our lowest window kept in sight in front of every other (the
 /// bar, the previews) and shows it.
 fn raise(hwnd: HWND) {
-    let (kept, picture, sheets) = STATE.with_borrow(|s| (s.kept.clone(), s.picture, s.sheets));
+    let (kept, picture, sheets) = (kept(), STATE.with_borrow(|s| s.picture), STATE.with_borrow(|s| s.sheets));
     let mut under = null_mut();
     // SAFETY: plain walks of Windows' order.
     unsafe {
@@ -351,58 +387,12 @@ fn raise(hwnd: HWND) {
 }
 
 /// The windows a peek at `t` covers with their frames, and the active window.
-fn key_of(t: Target) -> Key {
+fn key_of(t: Target) -> (Vec<(HWND, Option<Rect>)>, HWND) {
     let shown = match t {
         Target::Window(w) => w,
         Target::Desktop => null_mut(),
     };
-    let kept = STATE.with_borrow(|s| s.kept.clone());
-    (hidden_windows(shown, &kept).into_iter().map(|w| (w, frame_of(w))).collect(), window_list::foreground())
-}
-
-/// A peek at `t` on the bar's monitor made in memory: the screen as it shows now, and the cover of
-/// every window the peek hides, the desktop read without them with their sheets over it (shown
-/// over every window for the desktop, just under the window peeked at, which stays itself). None
-/// if the screen could not be read.
-fn make(t: Target) -> Option<Ready> {
-    let area = monitor_of(bar());
-    let (picture, cover) = (window(true), window(false));
-    if picture.is_null() || cover.is_null() || area.w <= 0 || area.h <= 0 {
-        return None;
-    }
-    let key = key_of(t);
-    let before = crate::glass::screen(area)?;
-    let shown = match t {
-        Target::Window(w) => Some(w),
-        Target::Desktop => None,
-    };
-    let out: Vec<HWND> = key.0.iter().map(|k| k.0).chain(shown).chain([picture, cover]).collect();
-    let Some(mut desktop) = crate::glass::screen_without(area, &out) else {
-        log(&format!("Aero Peek: the desktop could not be read ({} window(s) left out)", out.len()));
-        return None;
-    };
-    // A check: inside a covered window the desktop read must differ from the screen.
-    let same = key.0.iter().filter_map(|k| k.1).find(|r| r.w > 8 && r.h > 8).map(|r| {
-        (1..8).all(|k| {
-            let (x, y) = (r.x + r.w * k / 8 - area.x, r.y + r.h * k / 8 - area.y);
-            !(0..area.w).contains(&x) || !(0..area.h).contains(&y) || desktop.get(x, y) == before.get(x, y)
-        })
-    });
-    log(&format!(
-        "Aero Peek: desktop read with {} window(s) left out{}",
-        out.len(),
-        if same == Some(true) { ": it still shows the windows" } else { "" }
-    ));
-    let sheets: Vec<Sheet> =
-        key.0.iter().filter(|k| framed(k.0)).filter_map(|&(w, rect)| rect.map(|rect| Sheet { rect, active: w == key.1, maximized: is_zoomed(w) })).collect();
-    let names: Vec<String> = key.0.iter().filter(|k| framed(k.0)).map(|k| window_list::class_name(k.0)).collect();
-    log(&format!("Aero Peek: sheets {:?} of {names:?}", sheets.iter().map(|s| (s.rect, s.active)).collect::<Vec<_>>()));
-    let (over_black, coverage) = look::paint(area, area, &sheets);
-    for ((d, &p), &a) in desktop.pixels.iter_mut().zip(&over_black.pixels).zip(&coverage) {
-        let ch = |k: u32| (p >> k & 255) + ((*d >> k & 255) * (255 - u32::from(a)) + 127) / 255;
-        *d = 0xFF00_0000 | ch(16).min(255) << 16 | ch(8).min(255) << 8 | ch(0).min(255);
-    }
-    Some(Ready { t, area, key, before, cover: desktop, sheets: sheets.len() })
+    (hidden_windows(shown, &kept()).into_iter().map(|w| (w, frame_of(w))).collect(), window_list::foreground())
 }
 
 fn is_zoomed(w: HWND) -> bool {
@@ -459,27 +449,50 @@ fn framed(w: HWND) -> bool {
     style & (WS_DLGFRAME | WS_THICKFRAME) != 0 && ex & WS_EX_TOOLWINDOW == 0
 }
 
-/// The picture fades away from now (`look::fading`), a fade still going started again.
-fn fade() {
+/// Our window `hwnd` (the picture, or the cover at the end) fades away from now
+/// (`look::fading`), in place of a fade still going (the window it faded was just given its new
+/// picture, or cleared); a fallback timer ends it should the frame clock not run.
+fn fade(hwnd: HWND) {
     STATE.with_borrow_mut(|s| {
+        stop_fade(s);
+        s.fading = hwnd;
         s.began = Some(Instant::now());
-        crate::frame::start(crate::bar::BAR_HWND.load(std::sync::atomic::Ordering::SeqCst) as HWND, crate::bar::PEEK_FADE);
+        // SAFETY: a timer of this thread, which pumps messages; `fade_over` is its procedure.
+        s.fallback = unsafe { SetTimer(null_mut(), 0, look::FADE_MS + 300, Some(fade_over)) };
     });
+    crate::frame::start(bar(), crate::bar::PEEK_FADE);
 }
 
 fn stop_fade(s: &mut State) {
     s.began = None;
-    crate::frame::stop(crate::bar::BAR_HWND.load(std::sync::atomic::Ordering::SeqCst) as HWND, crate::bar::PEEK_FADE);
+    if s.fallback != 0 {
+        // SAFETY: a timer of this thread's.
+        unsafe { KillTimer(null_mut(), s.fallback) };
+        s.fallback = 0;
+    }
+    crate::frame::stop(bar(), crate::bar::PEEK_FADE);
+}
+
+/// The fallback: a fade not over by now ends (the frame clock did not run its steps).
+unsafe extern "system" fn fade_over(_: HWND, _: u32, _: usize, _: u32) {
+    let fading = STATE.with_borrow_mut(|s| {
+        let fading = s.began.map(|_| s.fading);
+        stop_fade(s);
+        fading
+    });
+    if let Some(w) = fading {
+        clear(w);
+    }
 }
 
 /// One frame of the fade (the frame clock's step on the bar: `bar::PEEK_FADE`).
 pub fn fade_step() {
-    let (picture, ms) = STATE.with_borrow(|s| (s.picture, s.began.map(|b| b.elapsed().as_millis().min(10_000) as u32)));
+    let (fading, ms) = STATE.with_borrow(|s| (s.fading, s.began.map(|b| b.elapsed().as_millis().min(10_000) as u32)));
     let alpha = ms.map_or(0, look::fading);
-    crate::layered::fade(picture, alpha);
+    crate::layered::fade(fading, alpha);
     if alpha == 0 {
         STATE.with_borrow_mut(stop_fade);
-        clear(picture);
+        clear(fading);
     }
 }
 
