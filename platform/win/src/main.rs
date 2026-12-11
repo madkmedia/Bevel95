@@ -44,6 +44,7 @@ mod frame;
 mod glass;
 mod install;
 mod installed;
+mod key_dialog;
 mod keys;
 mod kit;
 mod layered;
