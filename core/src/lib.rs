@@ -9,6 +9,8 @@ mod art;
 pub mod art_file;
 pub mod banner;
 pub mod calculator;
+pub mod aero_controls;
+pub mod aero_motion;
 pub mod cleartype;
 pub mod bar_menu;
 pub mod bar_place;

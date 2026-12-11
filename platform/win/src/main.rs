@@ -47,6 +47,7 @@ mod installed;
 mod keys;
 mod kit;
 mod layered;
+mod window_anim;
 mod monitor_lines;
 mod notify_group;
 mod notify_window;
