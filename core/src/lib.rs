@@ -74,6 +74,7 @@ pub mod rename_warning;
 pub mod reread;
 pub mod scale;
 mod scroll;
+pub mod secret;
 pub mod setup;
 pub mod setup_close;
 pub mod seven;
