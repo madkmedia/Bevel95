@@ -2737,7 +2737,8 @@ fn speaker_click(bar: HWND, button: tray::Button) {
 }
 
 /// Bevel95's own network or battery icon, clicked. Network: a click opens Windows 11's own list
-/// of Wi-Fi networks (the one its taskbar opens: where a phone's hotspot shows up), a
+/// of Wi-Fi networks (the one its taskbar opens: where a phone's hotspot shows up; under the 7
+/// style Windows 7's flyout instead, and Windows' list on Shift+click), a
 /// double-click its network status (Status, as in 95 to 2000). Battery: a double-click opens
 /// Windows' battery settings (the Power Meter's place). A right-click gives each its menu.
 fn status_click(bar: HWND, key: tray::Key, button: tray::Button) {
@@ -2755,9 +2756,11 @@ fn status_click(bar: HWND, key: tray::Key, button: tray::Button) {
             })
             .unwrap_or(false);
             match (key == NETWORK_KEY, double) {
-                // Under the 7 style, Windows 7's network flyout.
+                // Under the 7 style, Windows 7's network flyout; Shift+click always Windows' own list.
                 (true, false) => {
-                    if !crate::seven_network::open(bar) {
+                    // SAFETY: a plain query of the keyboard's state.
+                    let shift = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState(i32::from(windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT)) } < 0;
+                    if shift || !crate::seven_network::open(bar) {
                         window_list::launch(status::WIFI_LIST);
                     }
                 }

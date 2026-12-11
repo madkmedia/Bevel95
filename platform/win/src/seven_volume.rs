@@ -8,8 +8,8 @@
 //! behind it, as the box of hidden icons (tray_box.rs), whose machinery it follows.
 //!
 //! Not shown (shortcut: Windows 7's tooltips over the picture and the mute button, the focus
-//! rectangle after Tab, the sound Windows 7 played when the volume was let go; upgrade when the
-//! owner asks for them).
+//! rectangle after Tab, the sound Windows 7 played when the volume was let go; upgrade if they are
+//! wanted).
 
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
@@ -440,11 +440,7 @@ fn glow_step(hwnd: HWND, started: bool) {
         bevel_core::seven_bar::step_glow(&mut o.glow, pointer, ms)
     })
     .unwrap_or(false);
-    if moving {
-        crate::frame::start(hwnd, GLOW);
-    } else {
-        crate::frame::stop(hwnd, GLOW);
-    }
+    crate::frame::run(hwnd, GLOW, with_open(|o| o.aero.is_some()).unwrap_or(false), moving);
     repaint(hwnd);
 }
 

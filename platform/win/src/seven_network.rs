@@ -4,14 +4,19 @@
 //! flyout does (seven_volume.rs, whose window machinery it follows): it takes the keyboard focus,
 //! closes when anything else is pressed or on Esc, and wears DWM's frame over the glass under Aero.
 //!
-//! Under them, the Wi-Fi networks in range (`wifi::available`, read on a thread of its own when the
+//! Under them, the Wi-Fi networks in range (`wifi::available`, read on a worker thread when the
 //! flyout opens, and after a scan when the refresh button is pressed; the last list read shows
 //! meanwhile): a click selects one, Connect connects with its saved profile (Disconnect for the
-//! connected one); a network without a profile gets one: an open one at once, a secured one through
-//! Windows 7's "Connect to a Network" (`key_dialog`), which asks for its key; "Connect
-//! automatically" becomes the new profile's connection mode. An 802.1X network opens Windows 11's
-//! own list. A click on the adapter's entry folds its networks away (until the flyout closes);
-//! with the radio off, "Turn on wireless capability" turns it on (`wifi::radio`) and scans.
+//! connected one); an open network without a profile gets one at once, "Connect automatically"
+//! its connection mode; a secured one without a profile, or an 802.1X one, opens Windows' own
+//! list. A click on the adapter's entry folds its networks away (until the flyout closes); with
+//! the radio off, "Turn on wireless capability" turns it on (`wifi::radio`) and scans. When
+//! Windows refuses the list (location access off: Windows 11 counts it as location use), the
+//! flyout says so and links to Windows' own list. Shift+click on the icon opens Windows' own list
+//! instead of the flyout (bar.rs), so it is always within reach.
+//!
+//! Each opening has its own number: a worker's answer carries the number of the flyout it was
+//! started for, and a flyout closed and opened again meanwhile drops it.
 //!
 //! shortcut: Connect and Disconnect close the flyout (Windows 7 keeps it open, "Connecting..."), and
 //! "Connect automatically" is not written to a profile that exists; upgrade when the profile's XML
@@ -20,7 +25,7 @@
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use bevel_core::fb::{Framebuffer, Rect};
@@ -57,9 +62,13 @@ const WM_RADIO_ON: u32 = WM_APP + 2;
 
 /// The Wi-Fi networks last read (shown at once when the flyout opens), and a read under way.
 static LAST: Mutex<Vec<crate::wifi::Available>> = Mutex::new(Vec::new());
-static READING: AtomicBool = AtomicBool::new(false);
-/// Every Wi-Fi adapter's radio was off at the last read.
+/// Every Wi-Fi adapter's radio was off at the last read; the list was refused (location access).
 static RADIO_OFF: AtomicBool = AtomicBool::new(false);
+static DENIED: AtomicBool = AtomicBool::new(false);
+/// The open flyout's number (`open` counts them), and the number a read under way was started for
+/// (0: none).
+static OPENING: AtomicUsize = AtomicUsize::new(0);
+static READING_FOR: AtomicUsize = AtomicUsize::new(0);
 
 struct Open {
     hwnd: HWND,
@@ -80,9 +89,12 @@ struct Open {
     shown: Vec<InRange>,
     selected: Option<usize>,
     auto: bool,
-    /// The adapter's entry folded, the radio off (as last read).
+    /// The adapter's entry folded, the radio off, the list refused (as last read).
     folded: bool,
     radio_off: bool,
+    denied: bool,
+    /// This opening's number (`OPENING`): workers' answers carry it.
+    opening: usize,
 }
 
 /// The Aero flyout's glass behind its window (without the reflection), whether that glass was read
@@ -110,9 +122,9 @@ pub fn open(owner: HWND) -> bool {
     let networks = status::connected_networks();
     let found = LAST.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let shown = in_range(&found);
-    let radio_off = RADIO_OFF.load(Ordering::SeqCst);
+    let (radio_off, denied) = (RADIO_OFF.load(Ordering::SeqCst), DENIED.load(Ordering::SeqCst));
     let aero = with_app(|app| app.aero_glass()).unwrap_or(false);
-    let list = WifiList { networks: &shown, radio_off, ..WifiList::default() };
+    let list = WifiList { networks: &shown, radio_off, denied, ..WifiList::default() };
     let (layout, rect, aero) = laid_out(dpi, networks.len(), list, factor, centre, bar_top, screen, aero);
     let at = if aero.is_some() { shadowed(rect) } else { rect };
     let class = wide(SEVEN_NETWORK_CLASS);
@@ -143,6 +155,7 @@ pub fn open(owner: HWND) -> bool {
     if aero.is_some() {
         crate::glass::leave_out(hwnd);
     }
+    let opening = OPENING.fetch_add(1, Ordering::SeqCst) + 1;
     OPEN.with(|cell| {
         *cell.borrow_mut() = Some(Open {
             hwnd,
@@ -163,6 +176,8 @@ pub fn open(owner: HWND) -> bool {
             auto: false,
             folded: false,
             radio_off,
+            denied,
+            opening,
         })
     });
     read_wifi(hwnd, false);
@@ -181,25 +196,45 @@ fn in_range(found: &[crate::wifi::Available]) -> Vec<InRange> {
     found.iter().map(|n| InRange { name: n.ssid.clone(), bars: network::bars(n.signal), secured: n.secured, connected: n.connected }).collect()
 }
 
-/// Reads the Wi-Fi networks in range on a thread of its own (after a scan with `scan`), then posts
-/// `WM_WIFI_READ` to the flyout; nothing if a read is under way.
+/// Has `work` run on a worker thread (logged if one cannot start), then posts `msg` (if any) to the
+/// flyout with this opening's number (a flyout opened since drops it: `answered`).
+fn on_worker(hwnd: HWND, what: &str, msg: Option<u32>, work: impl FnOnce() + Send + 'static) {
+    let (hwnd, opening) = (hwnd as usize, with_open(|o| o.opening).unwrap_or(0));
+    let started = bevel_winkit::worker::spawn(what, move || {
+        work();
+        if let Some(msg) = msg {
+            // SAFETY: a plain post; a flyout closed meanwhile drops it.
+            unsafe { PostMessageW(hwnd as HWND, msg, opening, 0) };
+        }
+    });
+    if let Err(e) = started {
+        crate::log::log(&format!("{what}: the thread could not start ({e})"));
+    }
+}
+
+/// An answer from a worker is for this flyout, not one closed since (its opening's number).
+fn answered(wparam: WPARAM) -> bool {
+    with_open(|o| o.opening == wparam).unwrap_or(false)
+}
+
+/// Reads the Wi-Fi networks in range on a worker thread (after a scan with `scan`), then posts
+/// `WM_WIFI_READ` to the flyout; nothing if a read for this opening is under way.
 fn read_wifi(hwnd: HWND, scan: bool) {
-    if READING.swap(true, Ordering::SeqCst) {
+    let Some(opening) = with_open(|o| o.opening) else { return };
+    if READING_FOR.swap(opening, Ordering::SeqCst) == opening {
         return;
     }
-    let hwnd = hwnd as usize;
-    std::thread::spawn(move || {
+    on_worker(hwnd, "wi-fi list", Some(WM_WIFI_READ), move || {
         if scan {
             crate::wifi::scan();
             // Windows answers a scan within about 4 s; what it found by then is listed.
             std::thread::sleep(Duration::from_secs(3));
         }
-        let found = crate::wifi::available();
+        let (found, denied) = crate::wifi::available();
         RADIO_OFF.store(found.is_empty() && crate::wifi::radio_off(), Ordering::SeqCst);
+        DENIED.store(denied, Ordering::SeqCst);
         *LAST.lock().unwrap_or_else(|e| e.into_inner()) = found;
-        READING.store(false, Ordering::SeqCst);
-        // SAFETY: a plain post; a flyout closed meanwhile drops it.
-        unsafe { PostMessageW(hwnd as HWND, WM_WIFI_READ, 0, 0) };
+        let _ = READING_FOR.compare_exchange(opening, 0, Ordering::SeqCst, Ordering::SeqCst);
     });
 }
 
@@ -207,12 +242,12 @@ fn read_wifi(hwnd: HWND, scan: bool) {
 fn wifi_read(hwnd: HWND) {
     let found = LAST.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let shown = in_range(&found);
-    let radio_off = RADIO_OFF.load(Ordering::SeqCst);
+    let (radio_off, denied) = (RADIO_OFF.load(Ordering::SeqCst), DENIED.load(Ordering::SeqCst));
     let changed = with_open(|o| {
-        if o.shown == shown && o.radio_off == radio_off {
+        if o.shown == shown && o.radio_off == radio_off && o.denied == denied {
             return false;
         }
-        o.radio_off = radio_off;
+        (o.radio_off, o.denied) = (radio_off, denied);
         let name = o.selected.and_then(|k| o.shown.get(k)).map(|n| n.name.clone());
         o.selected = name.and_then(|name| shown.iter().position(|n| n.name == name));
         (o.found, o.shown) = (found, shown);
@@ -228,12 +263,12 @@ fn relayout(hwnd: HWND) {
     let Some((dpi, factor, centre, bar_top, screen)) = crate::bar::seven_flyout_anchor(false) else {
         return;
     };
-    let Some((n, shown, selected, folded, radio_off, was_aero)) =
-        with_open(|o| (o.networks.len(), o.shown.clone(), o.selected, o.folded, o.radio_off, o.aero.is_some()))
+    let Some((n, shown, selected, folded, radio_off, denied, was_aero)) =
+        with_open(|o| (o.networks.len(), o.shown.clone(), o.selected, o.folded, o.radio_off, o.denied, o.aero.is_some()))
     else {
         return;
     };
-    let list = WifiList { networks: &shown, selected, folded, radio_off };
+    let list = WifiList { networks: &shown, selected, folded, radio_off, denied };
     let (layout, rect, aero) = laid_out(dpi, n, list, factor, centre, bar_top, screen, was_aero);
     if aero.is_some() != was_aero {
         // The glass could not be read: the Basic flyout is another kind of window.
@@ -352,37 +387,36 @@ fn refresh_list(hwnd: HWND) {
     read_wifi(hwnd, true);
 }
 
-/// Connect (with the network's saved profile; a new one for an open network, or after its key is
-/// asked, `key_dialog`; Windows 11's own list for an 802.1X one) or Disconnect, on a thread of
-/// their own; the flyout closes.
-fn connect_selected() {
+/// Connect (with the network's saved profile; a new one for an open network; Windows' own list for
+/// a secured network without a profile, which asks for its key there, or an 802.1X one) or
+/// Disconnect (on the adapter it is connected through), on a worker thread; the flyout closes.
+fn connect_selected(hwnd: HWND) {
     let Some((n, auto)) = with_open(|o| o.selected.and_then(|k| o.found.get(k).cloned()).map(|n| (n, o.auto))).flatten() else {
         return;
     };
-    close(false);
-    if n.connected {
-        std::thread::spawn(move || crate::wifi::disconnect(&n.interface));
-    } else if n.has_profile {
-        std::thread::spawn(move || crate::wifi::connect(&n));
-    } else {
-        match crate::wifi::security(n.auth, n.cipher) {
-            Some((_, _, None)) => drop(std::thread::spawn(move || crate::wifi::connect_new(&n, "", auto))),
-            Some(_) | None => window_list::launch(status::WIFI_LIST),
-        }
+    match crate::wifi::security(n.auth, n.cipher) {
+        _ if n.connected => on_worker(hwnd, "wi-fi disconnect", None, move || {
+            let _ = crate::wifi::disconnect(&n.interface);
+        }),
+        _ if n.has_profile => on_worker(hwnd, "wi-fi connect", None, move || {
+            let _ = crate::wifi::connect(&n);
+        }),
+        Some((_, _, None)) => on_worker(hwnd, "wi-fi connect", None, move || {
+            let _ = crate::wifi::connect_new(&n, "", auto);
+        }),
+        Some(_) | None => window_list::launch(status::WIFI_LIST),
     }
+    close(false);
 }
 
 /// "Turn on wireless capability": the radio turned on (Windows' radio API), then a scan.
 fn turn_radio_on(hwnd: HWND) {
-    let hwnd = hwnd as usize;
-    std::thread::spawn(move || {
+    on_worker(hwnd, "wi-fi radio", Some(WM_RADIO_ON), || {
         if crate::wifi::radio::turn_wifi_on() {
             // The adapter is ready a moment after its radio comes on.
             std::thread::sleep(Duration::from_secs(2));
             crate::wifi::scan();
         }
-        // SAFETY: a plain post; a flyout closed meanwhile drops it.
-        unsafe { PostMessageW(hwnd as HWND, WM_RADIO_ON, 0, 0) };
     });
 }
 
@@ -438,10 +472,15 @@ fn mouse_up(hwnd: HWND, x: i32, y: i32) {
             with_open(|o| o.auto = !o.auto);
             repaint(hwnd);
         }
-        Some(Part::Connect) if over == Some(Part::Connect) => connect_selected(),
+        Some(Part::Connect) if over == Some(Part::Connect) => connect_selected(hwnd),
         Some(Part::Adapter) if over == Some(Part::Adapter) => {
             with_open(|o| o.folded = !o.folded);
             relayout(hwnd);
+        }
+        // Location access denied: the link opens Windows' own list.
+        Some(Part::TurnOn) if over == Some(Part::TurnOn) && with_open(|o| o.layout.wifi.is_some_and(|w| w.denied)) == Some(true) => {
+            close(false);
+            window_list::launch(status::WIFI_LIST);
         }
         Some(Part::TurnOn) if over == Some(Part::TurnOn) => {
             turn_radio_on(hwnd);
@@ -464,11 +503,7 @@ fn glow_step(hwnd: HWND, started: bool) {
         bevel_core::seven_bar::step_glow(&mut o.glow, pointer, ms)
     })
     .unwrap_or(false);
-    if moving {
-        crate::frame::start(hwnd, GLOW);
-    } else {
-        crate::frame::stop(hwnd, GLOW);
-    }
+    crate::frame::run(hwnd, GLOW, with_open(|o| o.aero.is_some()).unwrap_or(false), moving);
     repaint(hwnd);
 }
 
@@ -595,11 +630,11 @@ pub unsafe extern "system" fn seven_network_proc(hwnd: HWND, msg: u32, wparam: W
             with_open(|o| o.pressed = None);
             return 0;
         }
-        WM_WIFI_READ => {
+        WM_WIFI_READ if answered(wparam) => {
             wifi_read(hwnd);
             return 0;
         }
-        WM_RADIO_ON => {
+        WM_RADIO_ON if answered(wparam) => {
             read_wifi(hwnd, false);
             return 0;
         }
