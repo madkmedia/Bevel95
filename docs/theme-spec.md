@@ -2590,10 +2590,12 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
 
 - The 7 style's letters (Segoe UI with ClearType: the bar, the Start menu, the menus, the flyouts, the Jump List)
   are laid over their background as a stock Windows 7 lays them: ClearType contrast 1200, Windows' default
-  (white on black 0, 58, 102, 144, 182, 219, 255 for the levels 0 to 6). Until 2026-12-09 they followed the owner's
-  Windows 7 Reference PC, tuned to 2200 (114, 155, 186, 212, 234), whose partly covered pixels came out lighter:
-  black on the menus' F0F0F0 gave 221, 200, 175, 145, 106 for the levels 1 to 5, a stock Windows 7 206, 171, 135,
-  96, 54.
+  (white on black 0, 58, 102, 144, 182, 219, 255 for the levels 0 to 6), measured on the contributor's Windows 7
+  VM. Until 2026-12-09 they followed the maintainers' Windows 7 Reference PC, which has the stock values but whose
+  emulator draws them differently (114, 155, 186, 212, 234): black on the menus' F0F0F0 gave 221, 200, 175, 145,
+  106 for the levels 1 to 5, a stock Windows 7 206, 171, 135, 96, 54.
+- The Vista look uses the same table (its Segoe UI letters and the Start menu's bold words), so its letters
+  changed with it. Vista has no golden pictures; only its private comparison sees the change.
 - The table (`art/assets/fonts/cleartype-blend.bin`): for each of the twelve inks the style draws with (00, FF, 6D,
   57, 28, 45, 4B, 02, 15, 71, 70, C0, each as a grey), every background grey 0..=255 and every level, the value
   GDI itself gave in the VM, drawing Segoe UI 12 px "WMag" into a 32-bit DIB (the levels from the same words white

@@ -3876,24 +3876,10 @@ fn tick(bar: HWND) {
     crate::monitor_lines::keep_on_top();
 }
 
-/// One look at the main screen's work area against the bar's window (2026-12-08: maximized
-/// windows ended above the bar, a few pixels after changes of look on one PC, about a whole bar on
-/// another). The rule, its pace and its bounds are `bevel_core::bar_place`'s; here only the facts
-/// are read and its answer carried out: the bar's strip given back and reserved afresh, after
-/// asking Windows' own taskbar to hide itself again when it still reserves its strip
-/// (`explorer::hide`, whose record rules decide whether auto-hide may be switched on; at most once
-/// a run). Called by the tick, which runs only while the bar is Bevel95's and the session is not
-/// ending.
-///
-/// The look itself sends nothing to any window. Only before a correction is Explorer's taskbar
-/// asked whether it answers (IsHungAppWindow, then WM_NULL with a 200 ms limit: `explorer::answers`)
-/// and, for a gap with its window along the bottom, for its auto-hide setting (ABM_GETSTATE through
-/// the stand-in's 2 s limit: `explorer::autohide_now`). A taskbar that does not answer gets no
-/// correction this round and uses no try (the review of 2026-12-08, finding 4).
-/// Maximized windows left at an older work area take the one in force
-/// (`bevel_core::bar_place::stale_maximized`), each once for a work area: a program that keeps
-/// its own size is not fought.
-fn fit_maximized(work: RECT) {
+/// Maximized windows left above an older work area's bottom grow to the one in force
+/// (`bevel_core::bar_place::stale_maximized`: never shrunk, never while something is fullscreen),
+/// each once for a work area: a program that keeps its own size is not fought.
+fn fit_maximized(work: RECT, fullscreen: bool) {
     static FITTED: std::sync::Mutex<Vec<(usize, i32)>> = std::sync::Mutex::new(Vec::new());
     use windows_sys::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsZoomed, SWP_ASYNCWINDOWPOS, SWP_NOOWNERZORDER, SWP_NOZORDER};
@@ -3907,7 +3893,7 @@ fn fit_maximized(work: RECT) {
                 && GetWindowRect(h, &mut rect) != 0
                 && DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS as u32, (&mut frame as *mut RECT).cast(), size_of::<RECT>() as u32) == 0
         };
-        let Some(rows) = read.then(|| bevel_core::bar_place::stale_maximized(edges(frame), edges(work))).flatten() else {
+        let Some(rows) = read.then(|| bevel_core::bar_place::stale_maximized(edges(frame), edges(work), fullscreen)).flatten() else {
             continue;
         };
         {
@@ -3929,6 +3915,20 @@ fn fit_maximized(work: RECT) {
     }
 }
 
+/// One look at the main screen's work area against the bar's window (2026-12-08: maximized
+/// windows ended above the bar, a few pixels after changes of look on one PC, about a whole bar on
+/// another). The rule, its pace and its bounds are `bevel_core::bar_place`'s; here only the facts
+/// are read and its answer carried out: the bar's strip given back and reserved afresh, after
+/// asking Windows' own taskbar to hide itself again when it still reserves its strip
+/// (`explorer::hide`, whose record rules decide whether auto-hide may be switched on; at most once
+/// a run). Called by the tick, which runs only while the bar is Bevel95's and the session is not
+/// ending.
+///
+/// The look itself sends nothing to any window. Only before a correction is Explorer's taskbar
+/// asked whether it answers (IsHungAppWindow, then WM_NULL with a 200 ms limit: `explorer::answers`)
+/// and, for a gap with its window along the bottom, for its auto-hide setting (ABM_GETSTATE through
+/// the stand-in's 2 s limit: `explorer::autohide_now`). A taskbar that does not answer gets no
+/// correction this round and uses no try (the review of 2026-12-08, finding 4).
 fn check_place(bar: HWND, fullscreen: bool, options: TaskbarOptions) {
     use bevel_core::bar_place::{Action, needs_state};
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible};
@@ -3975,7 +3975,7 @@ fn check_place(bar: HWND, fullscreen: bool, options: TaskbarOptions) {
     // The work area agrees with the reserving bar: maximized windows still at an older one fit it
     // again. Not with auto-hide, where programs leave rows free for the hidden bar on purpose.
     if visible && !options.auto_hide && info.rcWork.bottom == window.top {
-        fit_maximized(info.rcWork);
+        fit_maximized(info.rcWork, fullscreen);
     }
     let Some(step) = with_app(|app| app.place_watch.step(&facts)) else {
         return;

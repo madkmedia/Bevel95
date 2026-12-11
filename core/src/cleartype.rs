@@ -5,9 +5,14 @@
 //! F0F0F0: the same coverage, two different steps).
 //!
 //! The blend is a stock Windows 7's (ClearType contrast 1200, Windows' default; white on black 0,
-//! 58, 102, 144, 182, 219, 255), measured on the Windows 7 VM on 2026-12-09: the letters' levels
-//! were first measured on the owner's Windows 7 Reference PC, tuned to contrast 2200 (114, 155,
-//! 186, 212, 234), whose partly covered pixels came out lighter than a stock Windows 7's.
+//! 58, 102, 144, 182, 219, 255), measured on the contributor's Windows 7 VM on 2026-12-09. The
+//! levels were first read on the maintainers' Windows 7 Reference PC, which has the stock values
+//! but whose emulator draws them differently (114, 155, 186, 212, 234): partly covered pixels came
+//! out lighter than a stock Windows 7's.
+//!
+//! The Vista look uses this same table (its Segoe UI letters through `text::segoe`, and the Start
+//! menu's bold words, `vista_start::word`), so its letters changed with it on 2026-12-09. It has
+//! no golden pictures; its private comparison (`core/tests/vista_pc.rs`) sees the darker steps.
 //!
 //! The blend of a channel is Windows' own where it was measured: for the inks the Windows 7 style
 //! draws with, channel by channel (black, white, the search hint's 6D6D6D, the program names'
