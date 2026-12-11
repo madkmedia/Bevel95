@@ -2786,15 +2786,16 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
   for the tile, the tile goes (Bevel95's rule).
 - The right column's names and Shut down's in white on the glass as Windows draws letters there (grayscale, one
   share a pixel: `Font::draw_composited`); the left pane's as Basic's.
-- Not matched yet: the glass is read once as the menu opens (Windows' follows what changes behind it).
+- Not matched yet: the glass is read once as the menu opens (Windows' follows what changes behind it), on the glass's
+  thread: the plain colour stands until it is in.
 - All Programs (films on the VM at 96 DPI, 2026-12-09, `seven_start.rs`): the pointer resting on it opens it after
-  1.40 to 1.45 s (two films; the cascades' 400 ms is not it). Resting on Back does nothing (1.7 s filmed): only its
-  click goes back. Both ways the whole menu cross-fades, uniformly, from the old picture to the new, about 270 ms,
+  1.40 to 1.45 s (two films; the cascades' 400 ms is not it; under Aero only: Basic keeps the menus' usual delay).
+  Resting on Back does nothing (1.7 s filmed): only its click goes back. Both ways the whole menu cross-fades, uniformly, from the old picture to the new, about 270 ms,
   a quadratic ease-out (0.47, 0.73, 0.91, 0.99 of the way 50, 105, 160, 220 ms in); after a click on Back the fade
   starts 0.2 to 0.3 s later. A tip fades in below the pointer about 0.6 s after it rests on All Programs and goes
   as the switch starts (not drawn yet). PROVISIONAL at other sizes (not filmed).
 - The user tile: no look under the pointer and no tip; a click closes the menu and opens User Accounts in the
-  Control Panel (`control /name Microsoft.UserAccounts`). XP's user picture: Settings' Your info.
+  Control Panel (`control /name Microsoft.UserAccounts`). XP's and Vista's user pictures keep no click.
 
 ## Windows 7's Jump List (measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/seven/jump.rs`)
 
@@ -2882,13 +2883,16 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
 - Rows are dealt one per group in turn while the content ends 4 above "See more results" (21, 246, 4, 9 found:
   3, 3, 3, 2; one group alone shows up to 16). Words are found from their start ("p": PowerShell, Command Prompt).
 - Keys: Down goes header 1, its rows, header 2, ..., "See more results", the box, round again; the first row is
-  chosen when results come; Enter opens the chosen one; the pointer on the list takes the choice.
+  chosen when results come, and stays chosen (by what it is, not its row) when the files come in after; Enter opens
+  the chosen one as a menu entry opens (Ctrl+Shift: as administrator); the pointer on the list takes the choice.
+- Bevel95's own Quick Search commands are found among the programs, by their words too, and carried out as Quick
+  Search does. Vista's Start menu keeps Quick Search on a click in its box, as before.
 - The box: text at x + 6, a 1 px caret from 3 to 17 into the box, the X (7 x 7, blue-grey, cut 4) where the magnifier
-  stood (a click empties the box).
+  stood (a click empties the box). A text wider than the box shows its end; at most 259 characters.
 - PROVISIONAL: the header letters (Segoe UI's 16 px is not among the stored sizes: 15 px stands in); other DPIs (the
   places scale by the menu's quarters); Control Panel's tasks (only a table of its items) and their icons; the order
   within a group (programs started most often first); files come from Windows Search a moment after the last key
-  (100 ms) and are not held back until the fade ends.
+  (100 ms), grouped and pictured on one thread of their own, and are not held back until the fade ends.
 
 ## Windows 7's language button (measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/seven/mod.rs`, `platform/win/src/language.rs`)
 

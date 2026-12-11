@@ -307,12 +307,6 @@ pub fn item_at(menu: &Menu, index: usize) -> Option<Item> {
     tail(shape(menu).1).get(k).copied().flatten()
 }
 
-/// Whether a point of the menu (1x) is on the user picture's frame (`paint`), whose click opens
-/// User Accounts' page for the account's picture on XP.
-pub fn on_picture(x: i32, y: i32) -> bool {
-    Rect::new(1, 1, 62, 62).contains(x, y)
-}
-
 /// Where each entry goes (`MenuLayout`, one rectangle per entry: the part filled under the pointer;
 /// a separator's is its line's place, empty when its list is).
 pub fn layout(menu: &Menu) -> MenuLayout {
@@ -570,13 +564,6 @@ pub fn often_top(text: &str, n: usize) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The user picture's frame is clicked; the name beside it and the band's corner are not.
-    #[test]
-    fn the_user_picture_is_found_by_the_pointer() {
-        assert!(on_picture(1, 1) && on_picture(32, 32) && on_picture(62, 62));
-        assert!(!on_picture(0, 0) && !on_picture(63, 30) && !on_picture(100, 30));
-    }
 
     /// The often-used list: counted, the most first, at most the six asked for; a broken line is
     /// left out; a program counted again keeps one line.

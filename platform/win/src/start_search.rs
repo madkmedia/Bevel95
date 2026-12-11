@@ -1,16 +1,17 @@
 //! Windows 7's Start menu search (`bevel_core::seven::search`): what it finds. Programs (the Start
 //! menu's own Programs tree, as Quick Search lists it, `find`) and Control Panel's items are found
 //! at once on the menu's thread; files through Windows Search (the shell's search folder,
-//! `search-ms:`, over the indexed locations), on a thread of their own a moment after the last
-//! key, the menu told when they are in (`WM_SEARCH_FILES`).
+//! `search-ms:`, over the indexed locations), on one thread of their own a moment after the last
+//! key, with their groups and pictures, the menu told when they are in (`WM_SEARCH_FILES`).
 
 use std::ffi::c_void;
 use std::ptr::null_mut;
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use bevel_core::seven::search::{self, Group, Hit, Kind};
+use bevel_core::theme::Era;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
@@ -41,14 +42,28 @@ pub struct Found {
 }
 
 static ASKED: AtomicU64 = AtomicU64::new(0);
-static FOUND: Mutex<Option<(u64, String, Vec<Found>)>> = Mutex::new(None);
+static FOUND: Mutex<Option<(u64, String, Vec<Group>)>> = Mutex::new(None);
 
-/// The programs of `programs` (the Programs tree's, `find::programs`) that `text` finds as
-/// Windows 7 does (a word of the name begins with it), those started most often (`often`, their
+/// The newest search the files' thread is to do (its number, text, the menu's window, the look
+/// for the pictures); keys typed while it works only replace it.
+struct Wanted {
+    asked: u64,
+    text: String,
+    hwnd: usize,
+    era: Era,
+}
+
+/// The files' thread: `None` until it is started, then whether it is running.
+static WANTED: Mutex<(bool, Option<Wanted>)> = Mutex::new((false, None));
+static WAKE: Condvar = Condvar::new();
+
+/// The programs of `programs` (the Programs tree's, `find::programs`, with Bevel95's commands:
+/// `find::with_commands`) that `text` finds as Windows 7 does (a word of the name begins with it;
+/// a command as Quick Search finds it, by its words too), those started most often (`often`, their
 /// targets) first, then Quick Search's order; each with its picture from `picture`.
 pub fn programs(programs: &[bevel_core::find::Program], text: &str, often: &[String], picture: &mut impl FnMut(&str) -> Option<bevel_core::fb::Icon>) -> Group {
     let mut found: Vec<&bevel_core::find::Program> =
-        bevel_core::find::find(programs, text).into_iter().map(|i| &programs[i]).filter(|p| search::begins_word(&p.name, text)).collect();
+        bevel_core::find::find(programs, text).into_iter().map(|i| &programs[i]).filter(|p| p.command.is_some() || search::begins_word(&p.name, text)).collect();
     found.sort_by_key(|p| often.iter().position(|t| t.eq_ignore_ascii_case(&p.target)).unwrap_or(usize::MAX));
     let total = found.len();
     let hits = found.iter().take(search::MAX_HITS).map(|p| Hit { name: p.name.clone(), icon: picture(&p.target), target: p.target.clone() }).collect();
@@ -62,30 +77,49 @@ pub fn control_panel(text: &str, icon: Option<bevel_core::fb::Icon>) -> Group {
     Group { kind: Kind::ControlPanel, total: found.len(), hits }
 }
 
-/// Looks for the files `text` finds, a moment from now on a thread of its own (a newer search
-/// makes it give up); `hwnd` hears when they are in.
-pub fn files(hwnd: HWND, text: &str) {
+/// Looks for the files `text` finds, a moment from now on the files' thread (one for every
+/// search, started the first time; a newer search makes it give up); `hwnd` hears when they are in.
+pub fn files(hwnd: HWND, text: &str, era: Era) {
     let asked = ASKED.fetch_add(1, Ordering::SeqCst) + 1;
-    let text = text.to_string();
-    let hwnd = hwnd as usize;
-    let spawned = bevel_winkit::worker::spawn("start menu search", move || {
+    let Ok(mut wanted) = WANTED.lock() else { return };
+    wanted.1 = Some(Wanted { asked, text: text.to_string(), hwnd: hwnd as usize, era });
+    if !wanted.0 {
+        match bevel_winkit::worker::spawn("start menu search", look) {
+            Ok(_) => wanted.0 = true,
+            Err(e) => log(&format!("start menu search: could not start looking for files: {e}")),
+        }
+    }
+    WAKE.notify_one();
+}
+
+/// The files' thread: each newest search in turn, after `DEBOUNCE`, found, grouped and pictured.
+fn look() {
+    bevel_winkit::com::init();
+    loop {
+        let w = {
+            let Ok(mut wanted) = WANTED.lock() else { return };
+            loop {
+                if let Some(w) = wanted.1.take() {
+                    break w;
+                }
+                let Ok(next) = WAKE.wait(wanted) else { return };
+                wanted = next;
+            }
+        };
         std::thread::sleep(DEBOUNCE);
-        if ASKED.load(Ordering::SeqCst) != asked {
-            return;
+        if ASKED.load(Ordering::SeqCst) != w.asked {
+            continue;
         }
-        bevel_winkit::com::init();
-        let found = query(&text, asked);
-        if ASKED.load(Ordering::SeqCst) != asked {
-            return;
+        let found = query(&w.text, w.asked);
+        if ASKED.load(Ordering::SeqCst) != w.asked {
+            continue;
         }
+        let groups = file_groups(&found, &mut |path| crate::start_menu::file_icon(w.era, path));
         if let Ok(mut slot) = FOUND.lock() {
-            *slot = Some((asked, text, found));
+            *slot = Some((w.asked, w.text, groups));
         }
         // SAFETY: posting to the menu's window (a stale handle just fails).
-        unsafe { PostMessageW(hwnd as HWND, WM_SEARCH_FILES, asked as WPARAM, 0 as LPARAM) };
-    });
-    if let Err(e) = spawned {
-        log(&format!("start menu search: could not start looking for files: {e}"));
+        unsafe { PostMessageW(w.hwnd as HWND, WM_SEARCH_FILES, w.asked as WPARAM, 0 as LPARAM) };
     }
 }
 
@@ -94,8 +128,9 @@ pub fn cancel() {
     ASKED.fetch_add(1, Ordering::SeqCst);
 }
 
-/// The files found for search `asked`, if they are still the newest, with the text they are for.
-pub fn take(asked: u64) -> Option<(String, Vec<Found>)> {
+/// The files' groups found for search `asked`, if they are still the newest, with the text they
+/// are for.
+pub fn take(asked: u64) -> Option<(String, Vec<Group>)> {
     let mut slot = FOUND.lock().ok()?;
     match slot.take() {
         Some((n, text, found)) if n == asked && ASKED.load(Ordering::SeqCst) == asked => Some((text, found)),
@@ -105,7 +140,7 @@ pub fn take(asked: u64) -> Option<(String, Vec<Found>)> {
 
 /// The files' groups (`search::kind_of`, by their names or their library), each file's picture
 /// from `picture`.
-pub fn file_groups(found: &[Found], picture: &mut impl FnMut(&str) -> Option<bevel_core::fb::Icon>) -> Vec<Group> {
+fn file_groups(found: &[Found], picture: &mut impl FnMut(&str) -> Option<bevel_core::fb::Icon>) -> Vec<Group> {
     let libraries: Vec<(Kind, String)> = [(Kind::Documents, &FOLDERID_Documents), (Kind::Music, &FOLDERID_Music), (Kind::Pictures, &FOLDERID_Pictures), (Kind::Videos, &FOLDERID_Videos)]
         .iter()
         .filter_map(|(k, id)| Some((*k, bevel_winkit::shell::known_folder(id)?.display().to_string())))

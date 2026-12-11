@@ -480,11 +480,18 @@ pub fn set_search(menu: &mut Menu, search: Option<search::Search>) {
                 menu.entries.drain(..p);
             }
             s.pointer = false;
+            // The same text dealt again (its files came): the spot chosen stays chosen, by what it
+            // stands for, not by its row.
+            let kept = menu.seven_search.as_deref().filter(|old| old.text == s.text).and_then(|old| {
+                let l = search_layout(menu)?;
+                search::chosen(old, &l, menu.hover?)
+            });
             menu.seven_search = Some(Box::new(s));
             let l = search_layout(menu).unwrap_or_default();
             let rows: Vec<MenuEntry> = l.spots.iter().map(|_| MenuEntry::item("", None)).collect();
             menu.entries.splice(0..0, rows);
-            menu.hover = search::first(&l);
+            let new = menu.seven_search.as_deref();
+            menu.hover = kept.and_then(|c| search::spot_of(new?, &l, &c)).or_else(|| search::first(&l));
         }
         (true, None) => {
             menu.seven_search = None;
@@ -690,6 +697,33 @@ mod tests {
     /// The search (2026-12-10): its spots stand where the programs stood (All Programs closed
     /// first), the first result chosen; each spot is found by the pointer, the clear button is in
     /// the box, the tile is not; All Programs and the right column cannot be pointed at; the empty
+    /// text puts the programs back.
+    #[test]
+    fn the_search_keeps_its_choice_when_the_files_come() {
+        use crate::seven::search::{Group, Hit, Kind, Search};
+        let hit = |n: &str| Hit { name: n.into(), icon: None, target: n.into() };
+        let programs = Group { kind: Kind::Programs, total: 2, hits: vec![hit("Paint"), hit("Pinball")] };
+        let mut m = menu("User", &names(3), 2000, Dpi::P100);
+        set_search(&mut m, Some(Search { text: "p".into(), groups: vec![programs.clone()], pointer: false }));
+        // The keys chose Pinball (header 0, Paint 1, Pinball 2).
+        m.hover = Some(2);
+        // Dealt again with a program more above it: Pinball moves down a row and stays chosen.
+        let programs = Group { kind: Kind::Programs, total: 3, hits: vec![hit("Paint"), hit("Paint 3D"), hit("Pinball")] };
+        let panel = Group { kind: Kind::ControlPanel, total: 1, hits: vec![hit("Power")] };
+        let files = Group { kind: Kind::Files, total: 1, hits: vec![hit("p.txt")] };
+        let mut s = Search { text: "p".into(), groups: Vec::new(), pointer: false };
+        s.put(&[Kind::Programs, Kind::ControlPanel, Kind::Files], vec![programs, panel, files]);
+        set_search(&mut m, Some(s.clone()));
+        let l = search_layout(&m).unwrap();
+        let chosen = crate::seven::search::chosen(m.seven_search.as_ref().unwrap(), &l, m.hover.unwrap());
+        assert_eq!(chosen, Some(crate::seven::search::Chosen::Row(Kind::Programs, "Pinball".into())));
+        assert_eq!(m.hover, Some(3));
+        // Other text: the first result again.
+        s.text = "pa".into();
+        set_search(&mut m, Some(s));
+        assert_eq!(m.hover, crate::seven::search::first(&search_layout(&m).unwrap()));
+    }
+
     /// text puts the programs back.
     #[test]
     fn the_search_stands_in_the_programs_place() {

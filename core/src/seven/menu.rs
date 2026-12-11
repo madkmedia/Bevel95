@@ -259,7 +259,7 @@ pub struct SevenMenu {
     pub hot: Option<Hot>,
     /// The part under the pointer is held down.
     pub pressed: bool,
-    /// The menu's height in rows (the owner's at 100%: [`MEASURED_H`]); under Aero its window is
+    /// The menu's height in rows (the contributor's at 100%: [`MEASURED_H`]); under Aero its window is
     /// `Geo::top` rows taller, the tile standing above it.
     pub height: i32,
     /// The scale it is drawn for.
@@ -842,7 +842,7 @@ pub fn part_at(g: &Geo, x: i32, y: i32, h: i32) -> u32 {
     let sy = row_t(y - y0, ph, pic.h, m.2, m.3, g.thick);
     // Basic: the window's shape is cut by the pictures' alpha: the one pixel of them neither
     // opaque nor see-through (781's (2, 1), alpha 2) shows the desktop unchanged in every capture
-    // of the owner's at 100..200% (brief 125), as a shape cut where a picture is not wholly opaque
+    // of the contributor's at 100..200% (brief 125), as a shape cut where a picture is not wholly opaque
     // would. Aero: the glass shows through them (the shape is where they are wholly see-through).
     let p = pic.px(sx, sy);
     if !a && p >> 24 < 255 { 0 } else { p }

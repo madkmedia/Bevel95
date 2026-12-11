@@ -237,6 +237,32 @@ pub fn first(l: &Layout) -> Option<usize> {
     l.spots.iter().position(|(s, _)| matches!(s, Spot::Row(..)))
 }
 
+/// What a spot stands for, kept when the results are dealt again (the files arriving move the
+/// rows): a header by its group, a row by its group and target, "See more results".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Chosen {
+    Header(Kind),
+    Row(Kind, String),
+    More,
+}
+
+/// What spot `at` of `l` (laid out for `s`) stands for.
+pub fn chosen(s: &Search, l: &Layout, at: usize) -> Option<Chosen> {
+    Some(match l.spots.get(at)?.0 {
+        Spot::Header(g) => Chosen::Header(s.groups.get(g)?.kind),
+        Spot::Row(g, j) => {
+            let group = s.groups.get(g)?;
+            Chosen::Row(group.kind, group.hits.get(j)?.target.clone())
+        }
+        Spot::More => Chosen::More,
+    })
+}
+
+/// The spot of `l` (laid out for `s`) that stands for `c`, if it is still there.
+pub fn spot_of(s: &Search, l: &Layout, c: &Chosen) -> Option<usize> {
+    (0..l.spots.len()).find(|&i| chosen(s, l, i).as_ref() == Some(c))
+}
+
 /// Up or Down from spot `at` (`None`: the box has the keys): every header, row and "See more
 /// results" in turn, then the box, round again (Windows 7 on the VM).
 pub fn step(l: &Layout, at: Option<usize>, down: bool) -> Option<usize> {
@@ -357,10 +383,17 @@ pub fn paint(fb: &mut Framebuffer, g: &Geo, search: &Search, l: &Layout, hot: Op
 
 /// The typed text in the search box `b` (in place of the hint, at the hint's baseline `base_y`),
 /// the caret after it, and the clear button where the magnifier stood.
+/// A text longer than the box shows its end, as an edit box keeps its caret in sight.
 pub fn paint_box(fb: &mut Framebuffer, g: &Geo, b: Rect, base_y: i32, text: &str, l: &Layout) {
     let font = g.dpi.letters(false);
     let x = b.x + 6 * g.dpi.quarters() / 4;
-    let end = x + font.draw(fb, x, base_y, text, BOX_TEXT);
+    let room = l.clear.x - x - 2;
+    let mut shown = text;
+    while font.measure(shown) > room && !shown.is_empty() {
+        let next = shown.chars().next().map_or(0, char::len_utf8);
+        shown = &shown[next..];
+    }
+    let end = x + font.draw(fb, x, base_y, shown, BOX_TEXT);
     fb.vline(end, b.y + 3 * g.dpi.quarters() / 4, b.h - 7 * g.dpi.quarters() / 4, BOX_TEXT);
     let c = l.clear;
     for y in 0..CLEAR.h {
