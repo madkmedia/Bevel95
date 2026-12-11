@@ -1,6 +1,5 @@
 //! Windows 7's network flyout ("View Available Networks", van.dll), which a click on the network
-//! icon opens under the 7 style (the owner, 2026-12-09: "Ajoute le menu pour le réseau de Windows
-//! 7"): "Currently connected to:" and the refresh button, each network this PC is connected to
+//! icon opens under the 7 style: "Currently connected to:" and the refresh button, each network this PC is connected to
 //! (its kind's picture, its name in bold, its access), and "Open Network and Sharing Center" in
 //! the link band.
 //!
@@ -28,7 +27,7 @@
 //!   "Connected" and its signal picture at the right, Explorer's list highlight under the pointer
 //!   and when selected); the selected one opens under it "Connect automatically" and the Connect
 //!   (or Disconnect) button. Its places follow van.dll's markup in rp (`rp`: MulDiv(n, dpi, 96))
-//!   and the sizes of the pictures Windows 7 drew; the pictures were drawn by the VM itself.
+//!   and the sizes of the pictures Windows 7 drew; the pictures were drawn by the contributor's VM itself.
 //! - **Folding**: a click on the adapter's entry (van.dll's VanUiAdapterTileButton, the whole
 //!   line; its expando is not a button of its own) folds its networks away and shows the collapsed
 //!   expando (LISTVIEW 8; expanded, 9), a second unfolds them; under the pointer the line wears the
@@ -42,7 +41,7 @@
 //!   available (van.dll.mui 2005, 2002, 2001).
 //!
 //! PROVISIONAL: the rows' pitch with two networks or more (from van.dll's layout, not seen), the
-//! pictures of the kinds the VM did not show (work, public, domain). The whole Wi-Fi list: the VM
+//! pictures of the kinds the contributor's VM did not show (work, public, domain). The whole Wi-Fi list: the contributor's VM
 //! has no Wi-Fi adapter, so it is van.dll's markup and the theme's pictures put together, never seen
 //! whole; the radio-off lines' places, and the folding's states (the tile's hot and pressed looks
 //! given to the expando too); the not-connected lines' places (the connected ones' are used) and their picture (left out).
@@ -86,6 +85,10 @@ const DISCONNECT: &str = "Disconnect";
 /// The radio off: Network Diagnostics' problem and repair (WLanHC.dll.mui 1009, 1608).
 const TURNED_OFF: &str = "Wireless capability is turned off";
 pub const TURN_ON: &str = "Turn on wireless capability";
+/// Location access denied (Windows 11 counts the list as location use): why the list is empty, and
+/// the link to Windows' own list (Bevel95's words, no Windows 7 counterpart).
+const DENIED: &str = "No list: location access is off";
+pub const OPEN_LIST: &str = "Open Windows' network list";
 /// The adapter's line (gtc(CONTROLPANEL, 17, 0)) and name (gtc(Flyout, 2, 0)) colours.
 const ADAPTER_LINE: u32 = 0xFFCC_CCCC;
 const ADAPTER_INK: u32 = 0xFF57_5757;
@@ -257,18 +260,21 @@ pub enum Part {
     Wifi(usize),
     AutoConnect,
     Connect,
-    /// The adapter's entry (folds and unfolds its networks), the radio-off link.
+    /// The adapter's entry (folds and unfolds its networks), the radio-off link (or, location
+    /// access denied, the link to Windows' list).
     Adapter,
     TurnOn,
 }
 
-/// The Wi-Fi list to lay out: the networks in range, the selected one, folded away, the radio off.
+/// The Wi-Fi list to lay out: the networks in range, the selected one, folded away, the radio off,
+/// location access denied (the list could not be read).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WifiList<'a> {
     pub networks: &'a [InRange],
     pub selected: Option<usize>,
     pub folded: bool,
     pub radio_off: bool,
+    pub denied: bool,
 }
 
 /// The Wi-Fi list's places: its adapter's entry's top, how many of its networks show (as many as
@@ -280,10 +286,12 @@ pub struct WifiLayout {
     pub selected: Option<usize>,
     pub auto: Rect,
     pub button: Rect,
-    /// The adapter's entry (below its line), folded, and the radio-off link's words.
+    /// The adapter's entry (below its line), folded, and the radio-off link's words (location
+    /// access denied: the link to Windows' list).
     pub header: Rect,
     pub folded: bool,
     pub turn_on: Option<Rect>,
+    pub denied: bool,
 }
 
 /// Where everything of the flyout goes, from its window's top-left corner.
@@ -339,7 +347,7 @@ pub fn layout(dpi: Dpi, edge: i32, rows: usize, wifi: Option<WifiList>, room: i3
     // shortcut: networks past the room are left out (Windows 7 scrolls them); upgrade with a scroll bar.
     let (entry, row, opened) = wifi_heights(dpi);
     let off_h = 2 * font.height + 2 * rp(i, 8) + rp(i, 4);
-    let wifi = wifi.filter(|w| !w.networks.is_empty() || w.radio_off).map(|w| {
+    let wifi = wifi.filter(|w| !w.networks.is_empty() || w.radio_off || w.denied).map(|w| {
         let (networks, selected) = (w.networks, w.selected.filter(|_| !w.folded));
         let fixed = LIST_TOP[i] + list + BAND_H[i] + entry;
         let mut shown = if w.folded { 0 } else { networks.len() };
@@ -355,8 +363,10 @@ pub fn layout(dpi: Dpi, edge: i32, rows: usize, wifi: Option<WifiList>, room: i3
         let ch = CHECK[i].max(font.height);
         let auto_x = edge + rp(i, 8) + rp(i, 1);
         let name_x = edge + rp(i, 8) + rp(i, 3);
-        let turn_on = (w.radio_off && !w.folded)
-            .then(|| Rect::new(name_x, top + entry + rp(i, 8) + font.height + rp(i, 4), font.measure(TURN_ON), font.height));
+        let denied = w.denied && !w.radio_off;
+        let words = if denied { OPEN_LIST } else { TURN_ON };
+        let turn_on = ((w.radio_off || denied) && !w.folded)
+            .then(|| Rect::new(name_x, top + entry + rp(i, 8) + font.height + rp(i, 4), font.measure(words), font.height));
         WifiLayout {
             top,
             shown,
@@ -366,6 +376,7 @@ pub fn layout(dpi: Dpi, edge: i32, rows: usize, wifi: Option<WifiList>, room: i3
             header: Rect::new(edge, top + rp(i, 1), FACE_W[i], entry - rp(i, 1)),
             folded: w.folded,
             turn_on,
+            denied,
         }
     });
     let wifi_h = wifi.map_or(0, |w| {
@@ -578,8 +589,9 @@ fn paint_wifi(fb: &mut Framebuffer, l: &NetworkLayout, w: &WifiLayout, wifi: &[I
     let expando = crate::luna::icon_of(EXPANDO_PIC[size(EXPANDO[i])][usize::from(!w.folded)][press].bytes(), EXPANDO[i]);
     fb.draw_icon(&expando, expando_x, tile + rp(i, 8) + (font.height.max(EXPANDO[i]) - EXPANDO[i]) / 2);
     if let Some(r) = w.turn_on {
-        font.draw(fb, r.x, r.y - font.height - rp(i, 4), TURNED_OFF, INK);
-        font.draw(fb, r.x, r.y, TURN_ON, overflow::LINK);
+        let (why, link) = if w.denied { (DENIED, OPEN_LIST) } else { (TURNED_OFF, TURN_ON) };
+        font.draw(fb, r.x, r.y - font.height - rp(i, 4), why, INK);
+        font.draw(fb, r.x, r.y, link, overflow::LINK);
         if s.turn_on_hot {
             fb.fill(Rect::new(r.x, r.y + font.height - 1, r.w, 1), overflow::LINK);
         }
@@ -727,7 +739,7 @@ mod tests {
         let entries = [32, 41, 51, 60, 66];
         for (k, dpi) in DPIS.into_iter().enumerate() {
             let base = layout(dpi, 0, 1, None, i32::MAX).height;
-            let folded = WifiList { networks: &three, selected: Some(1), folded: true, radio_off: false };
+            let folded = WifiList { networks: &three, selected: Some(1), folded: true, radio_off: false, denied: false };
             let l = layout(dpi, 0, 1, Some(folded), i32::MAX);
             let w = l.wifi.unwrap();
             assert_eq!((l.height, w.shown, w.selected, w.folded), (base + entries[k], 0, None, true), "{dpi:?}");
@@ -739,6 +751,10 @@ mod tests {
             assert_eq!(l.height, base + entries[k] + 2 * t + 2 * rp(k, 8) + rp(k, 4), "{dpi:?}: radio off");
             assert_eq!(part_at(&l, r.x + 2, r.y + 2), Some(Part::TurnOn));
             assert_eq!(layout(dpi, 0, 1, Some(WifiList { folded: true, ..off }), i32::MAX).height, base + entries[k]);
+            // Location access denied: the same two lines, the second the link to Windows' list.
+            let denied = layout(dpi, 0, 1, Some(WifiList { denied: true, ..WifiList::default() }), i32::MAX);
+            let w = denied.wifi.unwrap();
+            assert!(w.denied && w.turn_on.is_some() && denied.height == l.height, "{dpi:?}: denied");
         }
     }
 

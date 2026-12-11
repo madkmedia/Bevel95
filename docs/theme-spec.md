@@ -2690,7 +2690,7 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
 
 ## Windows 7's volume flyout (measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/seven/volume.rs`)
 
-- Sources: the Windows 7 VM's captures at 96, 120, 144, 168 and 192 DPI, the flyout in every state (at rest, the
+- Sources: the contributor's Windows 7 VM's captures at 96, 120, 144, 168 and 192 DPI, the flyout in every state (at rest, the
   pointer on the picture, on the mute button, on "Mixer", each pressed, muted, the volume at 0, 40, 60 and 100%),
   films of its opening, closing and hover fades at 96 DPI, and at 96 DPI the meter with 1 kHz tones of known
   loudness playing; mmres.dll 3010 (the device), SndVol.exe 110 and 111 (the speaker, muted), aero.msstyles 917,
@@ -2787,7 +2787,7 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
 
 ## Windows 7's network flyout (measured 2026-12-09 on Windows 7 Ultimate SP1, `core/src/seven/network.rs`)
 
-- Sources: the Windows 7 VM's captures at 96, 120, 144, 168 and 192 DPI (wired, one network: at rest, the pointer
+- Sources: the contributor's Windows 7 VM's captures at 96, 120, 144, 168 and 192 DPI (wired, one network: at rest, the pointer
   on the refresh button, the button pressed, the pointer on the link); VAN.dll's markup (UIFILE 1000: the
   connected network's row, the refresh button, the links pane) and strings (2004 "Currently connected to:", 2100
   "Open Network and Sharing Center", 3011 to 3015 the access lines), VAN.dll's icon group 6 (refresh) and
@@ -2817,7 +2817,7 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
 - No network connected: "Not connected" for the header and, at the access line's place, "Connections are
   available" or "No connections are available" (van.dll.mui 2005, 2002, 2001); Windows 7's picture beside it
   (VAN.dll 3 and 4) and its Troubleshoot link are left out.
-- The Wi-Fi list (PROVISIONAL as a whole: the VM has no Wi-Fi adapter, so it is van.dll's markup (UIFILE 1000:
+- The Wi-Fi list (PROVISIONAL as a whole: the contributor's VM has no Wi-Fi adapter, so it is van.dll's markup (UIFILE 1000:
   AvailableAdapterListEntry, AvailableNetworkListEntry, NetworkExpandoConnect and NetworkExpandoDisconnect) put
   together with the pieces Windows 7 drew itself, never seen whole). Under the connected networks, when an adapter
   sees networks (`wifi::available`, read on a thread of its own, after a scan when refresh is pressed): rp is
@@ -2836,15 +2836,12 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
     20) at 9 rp and "Connect automatically" 3 rp right of it (not for the connected network), and Button 1 (state
     5, default; 2 hot, 3 pressed) 10 rp in from the right, the words' width + 24 rp wide and T + 8 rp high (69x23
     / 84x30 / 101x37 / 119x44 / 137x48 for Connect), its words centred; 6 rp below. Connect connects with the
-    network's saved profile, or opens Windows 11's own list for one without; Disconnect disconnects; both close
-    the flyout (Windows 7 keeps it open), and the box is only ticked (not written to the profile).
-  - As many networks show as fit above the bar (Windows 7 scrolls the rest). Left out: the warning block of an
-    open network (van.dll.mui 2012), the adapter's expando as a button (the list cannot be folded), the
-    connection's own name (Windows 11's "Wi-Fi").
     network's saved profile; without one, an open network gets a profile at once and a secured one opens Windows 11's
     own list (no "Connect to a Network" yet), the box giving the new profile's connectionMode (auto or
     manual); an 802.1X network opens Windows 11's own list. Disconnect disconnects. Both close the flyout
-    (Windows 7 keeps it open); for a profile that exists the box is not written.
+    (Windows 7 keeps it open); for a profile that exists the box is not written. A network two adapters hear is
+    one row: the connected adapter's, else the one with the profile, else the strongest, so Connect and
+    Disconnect go to that adapter.
   - Folding: a click on the adapter's entry (van.dll's VanUiAdapterTileButton, the whole line below its rule;
     the expando inside it is no button) folds its networks away, the entry alone left, and shows LISTVIEW 8 (the
     collapsed expando); a second click unfolds (LISTVIEW 9). Under the pointer the line wears Explorer::LISTVIEW
@@ -2858,9 +2855,14 @@ Dialog templates of each Windows' own SHELL32.DLL: 1041 a file, 1042 several ite
     and, 4 rp under, "Turn on wireless capability" in the link colour, underlined under the pointer; 8 rp below.
     The link turns the radio on with Windows' Radio Management API (Windows.Devices.Radios, RequestAccessAsync
     then SetStateAsync; no administrator needed, unlike WlanSetInterface's radio state), then scans.
+  - Location access denied (Bevel95's own, PROVISIONAL places): Windows 11 counts the network list as location
+    use and refuses it (WlanGetAvailableNetworkList: access denied) while location is off for desktop apps. The
+    adapter's entry then shows, at the radio-off lines' places, "No list: location access is off" in black and
+    "Open Windows' network list" in the link colour, which opens Windows 11's own list.
+  - Shift+click on the network icon opens Windows 11's own list instead of the flyout.
   - As many networks show as fit above the bar (Windows 7 scrolls the rest). Left out: the warning block of an
     open network (van.dll.mui 2012), the connection's own name (Windows 11's "Wi-Fi").
-- PROVISIONAL: the Work, Public and unidentified pictures were not seen on the VM (only Home), and a domain
+- PROVISIONAL: the Work, Public and unidentified pictures were not seen on the contributor's VM (only Home), and a domain
   network wears Work's; the refresh button's hover switches at once (the captures are stills) and does not keep
   its hot look while it holds the focus after a click, as Windows' does; the rows of several networks (the
   markup's, not measured).

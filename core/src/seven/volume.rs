@@ -1,6 +1,5 @@
 //! Windows 7's volume flyout, which a click on the speaker in the notification area opens under the
-//! 7 style (the owner, 2026-12-09: "Ajoute le menu pour le réseau de Windows 7 et pour le son"):
-//! SndVol.exe's small window of the default device, its picture, its slider with the device's
+//! 7 style: SndVol.exe's small window of the default device, its picture, its slider with the device's
 //! meter beside it, its mute button, and "Mixer" under them.
 //!
 //! Measured on Windows 7 Ultimate SP1 in a virtual machine (2026-12-09) at 96, 120, 144, 168 and 192
@@ -430,7 +429,7 @@ mod tests {
         assert_eq!(at(State { muted: true, ..s }, 183), 0xC3C5C5);
     }
 
-    /// Pixels of Windows 7's flyout at 96 DPI (the VM's capture, the volume at 0): the channel's
+    /// Pixels of Windows 7's flyout at 96 DPI (the contributor's VM's capture, the volume at 0): the channel's
     /// side, the wedge, the thumb's rim and face, the band, the device's picture.
     #[test]
     fn the_face_wears_windows_7s_pixels() {

@@ -104,7 +104,7 @@ const STORED_BOLD: [(i32, crate::art::Pic); 5] = [
 ];
 
 /// Windows 7's Segoe UI Bold with ClearType at `px` (as `segoe`: 12..24, the nearest lower size),
-/// printable ASCII only: drawn by the Windows 7 VM itself (GDI, CreateFont weight 700, white on
+/// printable ASCII only: drawn by the contributor's Windows 7 VM itself (GDI, CreateFont weight 700, white on
 /// black; 2026-12-09) and stored with their coverage levels as the regular ones.
 pub fn segoe_bold(px: i32) -> &'static Font {
     static READ: [std::sync::OnceLock<Font>; 5] = [const { std::sync::OnceLock::new() }; 5];

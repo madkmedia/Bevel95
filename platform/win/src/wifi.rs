@@ -3,14 +3,16 @@
 //!
 //! Windows 11 counts the network list and a scan as location use (Microsoft's "Changes to API
 //! behavior for Wi-Fi access and location"; `status::read_signal` avoids them for that reason):
-//! these are asked only when the owner opens the flyout or presses its refresh button, and an
-//! answer of "access denied" (location turned off for desktop apps) gives an empty list, logged.
+//! these are asked only when the person opens the flyout or presses its refresh button, and an
+//! answer of "access denied" (location turned off for desktop apps) gives an empty list, logged,
+//! which the flyout explains, offering Windows' own list.
 //!
 //! A network without a profile gets one made here (`profile_xml`, from what the adapter heard of
 //! its security, as Windows 7's "Connect to a Network" made one: named after the network, for all
 //! users, "Connect automatically" as its connection mode), removed again when the connection fails.
-//! The key goes only into that XML, handed to Windows (which encrypts it in the profile); it is
-//! never logged nor kept.
+//! A key passes through to Windows and is never saved, logged nor kept by Bevel95: it goes only
+//! into that XML, handed to Windows (which encrypts it in the profile), and the XML and its UTF-16
+//! copy are wiped from memory as soon as Windows has them (`connect_new`).
 
 use std::ptr::{null, null_mut};
 
@@ -52,7 +54,8 @@ pub struct Available {
 /// encryption, and the key's type (`None`: no key asked). `None`: one this profile cannot make
 /// (802.1X networks: Windows' own list asks for them).
 pub fn security(auth: i32, cipher: i32) -> Option<(&'static str, &'static str, Option<&'static str>)> {
-    let wep = matches!(cipher, 1 | 5 | 0x100);
+    // WEP-40, WEP-104, the group cipher and WEP of any length (DOT11_CIPHER_ALGO_WEP, 0x101).
+    let wep = matches!(cipher, 1 | 5 | 0x100 | 0x101);
     let aes = if cipher == 2 { "TKIP" } else { "AES" };
     Some(match auth {
         1 if wep => ("open", "WEP", Some("networkKey")),
@@ -72,40 +75,66 @@ fn xml_escaped(text: &str) -> String {
 }
 
 /// The WLAN profile (WLANProfile v1) for network `n` with `key`, connecting by itself when in
-/// range with `auto`; `None` for a security it cannot make (`security`).
+/// range with `auto`; `None` for a security it cannot make (`security`). The key is escaped
+/// straight into the answer, whose room is reserved first: no other copy of it is ever made, so
+/// wiping the answer (`wipe`) leaves none behind.
 pub fn profile_xml(n: &Available, key: &str, auto: bool) -> Option<String> {
     let (auth, cipher, key_type) = security(n.auth, n.cipher)?;
     let name = xml_escaped(&n.ssid);
     let hex: String = n.raw.iter().map(|b| format!("{b:02X}")).collect();
-    let shared = key_type.map_or(String::new(), |t| {
-        format!("<sharedKey><keyType>{t}</keyType><protected>false</protected><keyMaterial>{}</keyMaterial></sharedKey>", xml_escaped(key))
-    });
     let mode = if auto { "auto" } else { "manual" };
-    Some(format!(
+    let head = format!(
         "<?xml version=\"1.0\"?><WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\"><name>{name}</name>\
          <SSIDConfig><SSID><hex>{hex}</hex><name>{name}</name></SSID></SSIDConfig><connectionType>ESS</connectionType>\
          <connectionMode>{mode}</connectionMode><MSM><security><authEncryption><authentication>{auth}</authentication>\
-         <encryption>{cipher}</encryption><useOneX>false</useOneX></authEncryption>{shared}</security></MSM></WLANProfile>"
-    ))
+         <encryption>{cipher}</encryption><useOneX>false</useOneX></authEncryption>"
+    );
+    let (open, close) = match key_type {
+        Some(t) => (format!("<sharedKey><keyType>{t}</keyType><protected>false</protected><keyMaterial>"), "</keyMaterial></sharedKey>"),
+        None => (String::new(), ""),
+    };
+    let tail = "</security></MSM></WLANProfile>";
+    // An escaped character is at most 6 bytes (&quot;): the key never makes the answer grow.
+    let mut xml = String::with_capacity(head.len() + open.len() + 6 * key.len() + close.len() + tail.len());
+    xml.push_str(&head);
+    xml.push_str(&open);
+    if key_type.is_some() {
+        for c in key.chars() {
+            match c {
+                '&' => xml.push_str("&amp;"),
+                '<' => xml.push_str("&lt;"),
+                '>' => xml.push_str("&gt;"),
+                '"' => xml.push_str("&quot;"),
+                '\'' => xml.push_str("&apos;"),
+                c => xml.push(c),
+            }
+        }
+    }
+    xml.push_str(close);
+    xml.push_str(tail);
+    Some(xml)
 }
 
-/// One entry per network name (the strongest kept, connected if any of them is, a profile if any
-/// has one), the connected first, then the strongest first; hidden networks (no name) left out.
+/// Overwrites `bytes` with zeros in a way the compiler keeps (the memory a key passed through).
+fn wipe(bytes: &mut [u8]) {
+    for b in bytes.iter_mut() {
+        // SAFETY: a valid, exclusive reference to the byte.
+        unsafe { std::ptr::write_volatile(b, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+/// One entry per network name: the connected one, else one with a saved profile, else the
+/// strongest, each kept whole with its own adapter (with two adapters, Connect and Disconnect go to
+/// the one that is connected or has the profile); the connected first, then the strongest first;
+/// hidden networks (no name) left out.
 fn sorted(found: Vec<Available>) -> Vec<Available> {
+    let rank = |n: &Available| (n.connected, n.has_profile, n.signal);
     let mut out: Vec<Available> = Vec::new();
     for n in found.into_iter().filter(|n| !n.ssid.is_empty()) {
         match out.iter_mut().find(|o| o.ssid == n.ssid) {
-            Some(o) => {
-                let (connected, has_profile) = (o.connected || n.connected, o.has_profile || n.has_profile);
-                let profile = if o.profile.is_empty() { n.profile.clone() } else { o.profile.clone() };
-                if n.signal > o.signal || (n.connected && !o.connected) {
-                    *o = n;
-                }
-                (o.connected, o.has_profile) = (connected, has_profile);
-                if o.profile.is_empty() {
-                    o.profile = profile;
-                }
-            }
+            Some(o) if rank(&n) > rank(o) => *o = n,
+            Some(_) => {}
             None => out.push(n),
         }
     }
@@ -149,8 +178,10 @@ fn text(chars: &[u16]) -> String {
 /// The network list was refused in this run (logged once).
 static REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The networks in range now (what the last scan found; no scan).
-pub fn available() -> Vec<Available> {
+/// The networks in range now (what the last scan found; no scan), and whether an adapter's list
+/// was refused with "access denied" (location access turned off for desktop apps).
+pub fn available() -> (Vec<Available>, bool) {
+    let mut denied = false;
     let found = with_interfaces("list", |handle, infos| {
         let mut found = Vec::new();
         for i in infos.iter().filter(|i| i.isState != wlan_interface_state_not_ready) {
@@ -160,6 +191,7 @@ pub fn available() -> Vec<Available> {
                 let e = WlanGetAvailableNetworkList(handle, &i.InterfaceGuid, 0, null(), &mut list);
                 if e != 0 || list.is_null() {
                     // 5: access denied (Windows 11's location setting); said once a run.
+                    denied |= e == 5;
                     if !REFUSED.swap(true, std::sync::atomic::Ordering::Relaxed) {
                         log(&format!("wi-fi: WlanGetAvailableNetworkList error {e}; the flyout lists no Wi-Fi network"));
                     }
@@ -186,7 +218,7 @@ pub fn available() -> Vec<Available> {
         }
         found
     });
-    sorted(found.unwrap_or_default())
+    (sorted(found.unwrap_or_default()), denied)
 }
 
 /// Asks every adapter to look for networks again (the answer comes later: read `available`
@@ -232,21 +264,33 @@ pub fn connect(n: &Available) -> bool {
 /// Makes a profile for `n` (which has none) with `key` and connects with it, waiting for the
 /// answer (call it on a thread of its own): true once connected. On failure the profile made is
 /// removed again, as Windows 7 did.
+///
+/// The key passes through to Windows only: it is never saved, logged nor kept. The profile's XML
+/// and its UTF-16 copy (each made once, in room reserved up front) are wiped from memory right
+/// after WlanSetProfile has them; the caller wipes its own `key`.
 pub fn connect_new(n: &Available, key: &str, auto: bool) -> bool {
-    let Some(xml) = profile_xml(n, key, auto) else {
+    let Some(mut xml) = profile_xml(n, key, auto) else {
         return false;
     };
-    let xml: Vec<u16> = xml.encode_utf16().chain(Some(0)).collect();
+    let mut wide: Vec<u16> = Vec::with_capacity(xml.len() + 1);
+    wide.extend(xml.encode_utf16());
+    wide.push(0);
+    // SAFETY: zeros are valid UTF-8; the string is dropped right after.
+    wipe(unsafe { xml.as_bytes_mut() });
+    drop(xml);
     let name: Vec<u16> = n.ssid.encode_utf16().chain(Some(0)).collect();
     let made = with_interfaces("profile", |handle, _| {
         let mut reason = 0;
         // SAFETY: a valid handle; the XML lives until the call returns. Flags 0: for all users.
-        let e = unsafe { WlanSetProfile(handle, &n.interface, 0, xml.as_ptr(), null(), 0, null(), &mut reason) };
+        let e = unsafe { WlanSetProfile(handle, &n.interface, 0, wide.as_ptr(), null(), 0, null(), &mut reason) };
         if e != 0 {
             log(&format!("wi-fi: WlanSetProfile error {e}, reason {reason}"));
         }
         e == 0
     });
+    // SAFETY: the vector's own initialised elements, seen as bytes.
+    wipe(unsafe { std::slice::from_raw_parts_mut(wide.as_mut_ptr().cast::<u8>(), wide.len() * 2) });
+    drop(wide);
     if made != Some(true) {
         return false;
     }
@@ -368,13 +412,15 @@ pub mod radio {
         // IAsyncOperation::GetResults (8).
         unsafe {
             let mut info: Raw = std::ptr::null_mut();
-            if method::<unsafe extern "system" fn(Raw, *const GUID, *mut Raw) -> HRESULT>(op, 0)(op, &ASYNC_INFO, &mut info) != 0 {
+            if method::<unsafe extern "system" fn(Raw, *const GUID, *mut Raw) -> HRESULT>(op, 0)(op, &ASYNC_INFO, &mut info) != 0 || info.is_null() {
                 release(op);
                 return None;
             }
             let mut status = 0;
             for _ in 0..500 {
-                method::<unsafe extern "system" fn(Raw, *mut i32) -> HRESULT>(info, 7)(info, &mut status);
+                if method::<unsafe extern "system" fn(Raw, *mut i32) -> HRESULT>(info, 7)(info, &mut status) != 0 {
+                    status = 3;
+                }
                 if status != 0 {
                     break;
                 }
@@ -403,30 +449,33 @@ pub mod radio {
             if e != 0 {
                 return Err(format!("RoGetActivationFactory {e:#x}"));
             }
+            // An operation, only when the call succeeded and gave one (a failed call's is not used).
             let call = |i: usize| {
                 let mut op: Raw = std::ptr::null_mut();
-                method::<unsafe extern "system" fn(Raw, *mut Raw) -> HRESULT>(statics, i)(statics, &mut op);
-                op
+                let e = method::<unsafe extern "system" fn(Raw, *mut Raw) -> HRESULT>(statics, i)(statics, &mut op);
+                (e == 0 && !op.is_null()).then_some(op)
             };
-            // RequestAccessAsync (9), then GetRadiosAsync (6).
-            let access = wait::<i32>(call(9));
-            let list = if access == Some(ALLOWED) { wait::<usize>(call(6)).map(|p| p as Raw) } else { None };
+            // RequestAccessAsync (9), then GetRadiosAsync (6), each checked before its answer is used.
+            let access = call(9).and_then(|op| wait::<i32>(op));
+            let list = if access == Some(ALLOWED) { call(6).and_then(|op| wait::<usize>(op)).map(|p| p as Raw) } else { None };
             release(statics);
             let Some(list) = list.filter(|l| !l.is_null()) else {
                 return Err(format!("radio access {access:?}"));
             };
             // IVectorView<Radio>: GetAt (6), Size (7); IRadio::Kind (11).
             let mut n = 0u32;
-            method::<unsafe extern "system" fn(Raw, *mut u32) -> HRESULT>(list, 7)(list, &mut n);
+            if method::<unsafe extern "system" fn(Raw, *mut u32) -> HRESULT>(list, 7)(list, &mut n) != 0 {
+                n = 0;
+            }
             for k in 0..n {
                 let mut radio: Raw = std::ptr::null_mut();
-                method::<unsafe extern "system" fn(Raw, u32, *mut Raw) -> HRESULT>(list, 6)(list, k, &mut radio);
-                if radio.is_null() {
+                let e = method::<unsafe extern "system" fn(Raw, u32, *mut Raw) -> HRESULT>(list, 6)(list, k, &mut radio);
+                if e != 0 || radio.is_null() {
                     continue;
                 }
                 let mut kind = 0;
-                method::<unsafe extern "system" fn(Raw, *mut i32) -> HRESULT>(radio, 11)(radio, &mut kind);
-                if kind == WIFI {
+                let e = method::<unsafe extern "system" fn(Raw, *mut i32) -> HRESULT>(radio, 11)(radio, &mut kind);
+                if e == 0 && kind == WIFI {
                     f(radio);
                 }
                 release(radio);
@@ -506,6 +555,8 @@ mod tests {
         assert!(profile_xml(&n, "k", true).unwrap().contains("<authentication>WPA3SAE</authentication>"));
         (n.auth, n.cipher) = (1, 5);
         assert!(profile_xml(&n, "k", true).unwrap().contains("<encryption>WEP</encryption><useOneX>false</useOneX></authEncryption><sharedKey><keyType>networkKey"));
+        (n.auth, n.cipher) = (1, 0x101);
+        assert!(profile_xml(&n, "k", true).unwrap().contains("<encryption>WEP</encryption>"));
         (n.auth, n.cipher) = (1, 0);
         let open = profile_xml(&n, "", true).unwrap();
         assert!(open.contains("<authentication>open</authentication><encryption>none</encryption>") && !open.contains("sharedKey"));
@@ -526,8 +577,29 @@ mod tests {
             net("B", 50, false, "B"),
         ]);
         let got: Vec<(&str, u8, bool, &str)> = list.iter().map(|n| (n.ssid.as_str(), n.signal, n.connected, n.profile.as_str())).collect();
-        assert_eq!(got, [("C", 30, true, "C"), ("B", 90, false, "B"), ("A", 70, false, "A")]);
+        assert_eq!(got, [("C", 30, true, "C"), ("A", 70, false, "A"), ("B", 50, false, "B")]);
         assert!(list.iter().all(|n| n.has_profile));
+    }
+
+    /// With two adapters, the entry kept is the connected adapter's (Disconnect goes to it), even
+    /// when the other hears the network louder.
+    #[test]
+    fn the_connected_adapter_is_kept() {
+        let mut far = net("A", 30, true, "A");
+        far.interface = GUID::from_u128(1 << 96);
+        let near = net("A", 90, false, "");
+        let list = sorted(vec![near, far]);
+        assert_eq!((list.len(), list[0].interface.data1, list[0].connected), (1, 1, true));
+    }
+
+    /// The memory a key passed through is zeroed.
+    #[test]
+    fn a_wiped_key_is_gone() {
+        let mut xml = profile_xml(&net("A", 50, false, ""), "secret", true).unwrap();
+        assert!(xml.contains("secret"));
+        // SAFETY: zeros are valid UTF-8.
+        wipe(unsafe { xml.as_bytes_mut() });
+        assert!(xml.bytes().all(|b| b == 0));
     }
 
     /// The radios on this PC, read through the Radio Management API without changing them.
@@ -541,7 +613,7 @@ mod tests {
     #[test]
     #[ignore = "asks this PC's Wi-Fi adapter; run on request"]
     fn this_pcs_networks() {
-        let list = available();
-        println!("networks: {}, connected: {}, signals: {:?}", list.len(), list.iter().any(|n| n.connected), list.iter().map(|n| n.signal).collect::<Vec<_>>());
+        let (list, denied) = available();
+        println!("networks: {}, denied: {denied}, connected: {}, signals: {:?}", list.len(), list.iter().any(|n| n.connected), list.iter().map(|n| n.signal).collect::<Vec<_>>());
     }
 }

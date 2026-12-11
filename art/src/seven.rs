@@ -323,7 +323,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
     seven("seven/icon-media-player-48", include_bytes!("../assets/seven/icon-media-player-48.rgba")),
     // The volume flyout (SndVol.exe -f, `core::seven::volume`): the slider's thumb (TrackBar part 8,
     // 917/918/919: its focused, hot and normal states, shrunk to the thumb's size as Windows 7 drew
-    // it, premultiplied), the wedge and ticks beside the slider (cut from the VM's captures at 96,
+    // it, premultiplied), the wedge and ticks beside the slider (cut from the contributor's VM's captures at 96,
     // 120, 144, 168 and 192 DPI), the device's picture (mmres.dll 3010) and the mute button's
     // (SndVol.exe 110, 111) at each scale's size, straight (the sizes Windows 7 shrank: from its
     // captures over the white face), and the device's and mute buttons' hot and pressed boxes
@@ -363,8 +363,8 @@ pub(crate) const ENTRIES: &[Entry] = &[
     seven("seven/vol-mute-box-192", include_bytes!("../assets/seven/vol-mute-box-192.rgba")),
     // The network flyout (VAN.dll, `core::seven::network`): the network's category (pnidui.dll 2400 home,
     // 2402 work, 2401 public, 2407 unidentified; 32 at 96 DPI, 48 above), the refresh icon (VAN.dll 6; 28 is
-    // Windows' shrink, cut from the VM's capture) and the refresh button under the pointer and pressed, icon
-    // included (hot rows then pressed rows, opaque), cut from the VM's captures.
+    // Windows' shrink, cut from the contributor's VM's capture) and the refresh button under the pointer and pressed, icon
+    // included (hot rows then pressed rows, opaque), cut from the contributor's VM's captures.
     seven("seven/net-home-32", include_bytes!("../assets/seven/net-home-32.rgba")),
     seven("seven/net-home-48", include_bytes!("../assets/seven/net-home-48.rgba")),
     seven("seven/net-work-32", include_bytes!("../assets/seven/net-work-32.rgba")),
@@ -383,7 +383,7 @@ pub(crate) const ENTRIES: &[Entry] = &[
     seven("seven/net-refresh-box-144", include_bytes!("../assets/seven/net-refresh-box-144.rgba")),
     seven("seven/net-refresh-box-168", include_bytes!("../assets/seven/net-refresh-box-168.rgba")),
     seven("seven/net-refresh-box-192", include_bytes!("../assets/seven/net-refresh-box-192.rgba")),
-    // The network flyout's Wi-Fi list (`core::seven::network`), drawn by the Windows 7 VM itself: Explorer::LISTVIEW
+    // The network flyout's Wi-Fi list (`core::seven::network`), drawn by the contributor's Windows 7 VM itself: Explorer::LISTVIEW
     // part 1 (hot, selected, selected and hot; 7x74 at every DPI), LISTVIEW 9 (the expando, expanded), Button 3 (the
     // check box: unchecked and checked, each normal, hot, pressed) and Button 1 (hot, pressed, default; at the Connect
     // button's size), and WlanMM.dll's signal pictures (3132 + bars, secured; 3142 + bars, open) at 24, 32 and 48.
