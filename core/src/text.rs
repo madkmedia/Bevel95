@@ -1706,6 +1706,10 @@ mod tests {    use super::*;
 
     #[test]
     fn hebrew_label_and_dots_are_drawn_in_visual_order() {
+        crate::language::with_language(crate::language::Language::He, hebrew_label_and_dots);
+    }
+
+    fn hebrew_label_and_dots() {
         let f = stored("Tahoma", 11, false).unwrap();
         let plain = "אבג...";
         let w = f.measure(plain);

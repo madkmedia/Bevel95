@@ -1,7 +1,9 @@
 //! Visual order at the point of painting. The Hebrew interface uses unpointed
 //! letters with Latin names, Western digits and punctuation. This is that
-//! subset of UAX #9, one right-to-left paragraph per line, no embeddings or
-//! isolates. Keep the input, line breaks, access key and saved names logical.
+//! subset of UAX #9, one paragraph per line, no embeddings or isolates: right to
+//! left under the Hebrew interface, left to right under every other language (a
+//! Hebrew window title or file name in an English interface). Keep the input,
+//! line breaks, access key and saved names logical.
 
 use std::borrow::Cow;
 
@@ -70,8 +72,14 @@ pub(crate) fn arrange(text: &str, key: Option<usize>) -> (Cow<'_, str>, Option<u
             Letter { ch, logical, dir }
         })
         .collect();
-    numbers(&mut line);
-    brackets(&mut line);
+    // A Hebrew line in an interface of another language (a window title, a file name) reads in a
+    // left-to-right paragraph, as Windows draws it there; only the Hebrew interface is right to left.
+    let rtl = crate::language::current() == crate::language::Language::He;
+    numbers(&mut line, !rtl);
+    brackets(&mut line, if rtl { Right } else { Left });
+    if !rtl {
+        return left_to_right(line, key);
+    }
 
     // N1/N2. Only neutrals between two Ls become L. Remaining numbers
     // behave as R here even though their digits read from left to right.
@@ -108,8 +116,9 @@ pub(crate) fn arrange(text: &str, key: Option<usize>) -> (Cow<'_, str>, Option<u
 
 // W4–W7. A time, grouped count or percentage reads as one number.
 // Numbers after a Latin word are part of its run, as in Windows 7.
-fn numbers(line: &mut [Letter]) {
-    for i in 1..line.len() - 1 {
+// `start_left`: the paragraph is left to right, so digits before any strong letter are Latin (W7).
+fn numbers(line: &mut [Letter], start_left: bool) {
+    for i in 1..line.len().saturating_sub(1) {
         if matches!(line[i].ch, '+' | '-' | ',' | '.' | '/' | ':' | '\u{a0}')
             && line[i - 1].ch.is_ascii_digit()
             && line[i + 1].ch.is_ascii_digit()
@@ -117,7 +126,7 @@ fn numbers(line: &mut [Letter]) {
             line[i].dir = Digit;
         }
     }
-    let mut left = false;
+    let mut left = start_left;
     let mut i = 0;
     while i < line.len() {
         if matches!(line[i].ch, '%' | '#' | '$') {
@@ -156,9 +165,12 @@ fn mirror(c: char) -> char {
     }
 }
 
-// N0. A paired bracket around Hebrew or a number takes R. Around only
-// Latin text it follows the preceding strong character. Work outside in.
-fn brackets(line: &mut [Letter]) {
+// N0. A paired bracket around text of the paragraph's direction (`embedding`; a number counts as
+// Hebrew) takes that direction. Around only the other direction's text it follows the preceding
+// strong character. Work outside in.
+fn brackets(line: &mut [Letter], embedding: Direction) {
+    let is = |c: &Letter, d: Direction| if d == Right { matches!(c.dir, Right | Digit) } else { c.dir == d };
+    let other = if embedding == Right { Left } else { Right };
     let mut stack = Vec::new();
     let mut pairs = Vec::new();
     for (i, c) in line.iter().enumerate() {
@@ -181,11 +193,11 @@ fn brackets(line: &mut [Letter]) {
     pairs.sort_unstable();
     for (a, b) in pairs {
         let content = &line[a + 1..b];
-        let dir = if content.iter().any(|c| matches!(c.dir, Right | Digit)) {
-            Right
-        } else if content.iter().any(|c| c.dir == Left) {
+        let dir = if content.iter().any(|c| is(c, embedding)) {
+            embedding
+        } else if content.iter().any(|c| is(c, other)) {
             let before = line[..a].iter().rev().find(|c| c.dir != Neutral);
-            if before.is_some_and(|c| c.dir == Left) { Left } else { Right }
+            if before.is_some_and(|c| is(c, other)) { other } else { embedding }
         } else {
             continue;
         };
@@ -194,12 +206,99 @@ fn brackets(line: &mut [Letter]) {
     }
 }
 
+/// N1/N2, the levels and L2 of a left-to-right paragraph: neutrals between two Hebrew letters or
+/// numbers read right to left, every other neutral left to right; Hebrew is level 1, a number after
+/// Hebrew level 2, Latin level 0. Runs of level 2 and above are reversed, then runs of 1 and above.
+fn left_to_right(mut line: Vec<Letter>, key: Option<usize>) -> (Cow<'static, str>, Option<usize>) {
+    let strong = |d: Direction| match d {
+        Left => Some(Left),
+        Right | Digit => Some(Right),
+        Neutral => None,
+    };
+    let mut i = 0;
+    while i < line.len() {
+        if line[i].dir != Neutral {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < line.len() && line[i].dir == Neutral {
+            i += 1;
+        }
+        let before = line[..start].iter().rev().find_map(|c| strong(c.dir)).unwrap_or(Left);
+        let after = line[i..].iter().find_map(|c| strong(c.dir)).unwrap_or(Left);
+        let dir = if before == after { before } else { Left };
+        for c in &mut line[start..i] {
+            c.dir = dir;
+        }
+    }
+    let level = |c: &Letter| match c.dir {
+        Left | Neutral => 0,
+        Right => 1,
+        Digit => 2,
+    };
+    for lowest in [2, 1] {
+        let mut i = 0;
+        while i < line.len() {
+            if level(&line[i]) < lowest {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < line.len() && level(&line[i]) >= lowest {
+                i += 1;
+            }
+            line[start..i].reverse();
+        }
+    }
+    let mut out = String::with_capacity(line.len());
+    let mut visual_key = None;
+    for (i, c) in line.into_iter().enumerate() {
+        if key == Some(c.logical) {
+            visual_key = Some(i);
+        }
+        out.push(if c.dir == Right { mirror(c.ch) } else { c.ch });
+    }
+    (Cow::Owned(out), visual_key)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Outside the Hebrew interface a line with Hebrew in it (a window title, a file name) is a
+    /// left-to-right paragraph, as Windows draws it in an English, Russian, ... interface.
+    #[test]
+    fn hebrew_inside_another_language_reads_in_a_left_to_right_line() {
+        use crate::language::{Language, with_language};
+        for lang in [Language::En, Language::Ru, Language::Sv] {
+            with_language(lang, || {
+                for (text, shown) in [
+                    ("שלום - Google Chrome", "םולש - Google Chrome"),
+                    ("Report אבג.txt", "Report גבא.txt"),
+                    ("אבג 12 דה", "הד 12 גבא"),
+                    ("אבג (דה) x", "(הד) גבא x"),
+                    ("12 אבג", "12 גבא"),
+                    ("אבג", "גבא"),
+                ] {
+                    assert_eq!(visual(text), shown, "{text}");
+                }
+                let (plain, key) = crate::text::split_access_key("&אב C");
+                let (shown, k) = arrange(&plain, key);
+                assert_eq!(shown, "בא C");
+                assert_eq!(k, Some(1), "the underline stays on alef");
+            });
+        }
+        // The Hebrew interface keeps its right-to-left line.
+        with_language(Language::He, || assert_eq!(visual("שלום - Google Chrome"), "Google Chrome - םולש"));
+    }
+
     #[test]
     fn hebrew_visual_order_matches_the_windows_icu_runs() {
+        crate::language::with_language(crate::language::Language::He, hebrew_runs);
+    }
+
+    fn hebrew_runs() {
         for (text, shown) in [
             ("התחל", "לחתה"),
             ("כיבוי...", "...יוביכ"),
@@ -221,6 +320,10 @@ mod tests {
 
     #[test]
     fn the_underline_follows_the_marked_occurrence() {
+        crate::language::with_language(crate::language::Language::He, underline_follows);
+    }
+
+    fn underline_follows() {
         let (plain, key) = crate::text::split_access_key("אב&א A&&B...");
         let (shown, k) = arrange(&plain, key);
         assert_eq!(shown, "...A&B אבא");
