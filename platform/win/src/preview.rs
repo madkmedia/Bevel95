@@ -42,7 +42,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, HWND_TOPMOST, IsIconic, KillTimer, MA_NOACTIVATE, SW_HIDE, SW_SHOWNOACTIVATE,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetTimer, SetWindowPos, ShowWindow, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_APP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_APP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_TIMER, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use crate::bar::with_app;
@@ -90,10 +90,10 @@ struct Open {
     /// window now (None: new), and when (`preview::regroup`).
     regroup: Option<(Layout, Vec<Option<usize>>, Instant)>,
     /// The entry under the pointer and whether on its close button, as painted; the window whose
-    /// entry the left button went down on, and whether on its close button (held: by the window
+    /// entry the button went down on, and whether on its close button (held: by the window
     /// itself, never by its place in the row).
     under: Option<(usize, bool)>,
-    held: Option<(HWND, bool)>,
+    held: Option<Press>,
     /// The pointer is on the previews' button, on the previews; WM_MOUSELEAVE armed.
     on_button: bool,
     on_previews: bool,
@@ -667,7 +667,7 @@ impl Open {
     /// The pointer as the previews show it: the entry it is on (while the button is held, the one
     /// it went down on, pressed while the pointer is still on that part).
     fn pointer(&self) -> Pointer {
-        let held = self.held.and_then(|(w, on_close)| Some((self.windows.iter().position(|&x| x == w)?, on_close)));
+        let held = self.held.and_then(|p| self.entry_of(Some(p.hit)));
         match held {
             Some((entry, on_close)) => Pointer { entry: Some(entry), on_close, down: self.under == held },
             None => Pointer { entry: self.under.map(|u| u.0), on_close: self.under.is_some_and(|u| u.1), down: false },
@@ -704,25 +704,41 @@ fn pointer_at(hwnd: HWND, at: Option<(i32, i32)>) {
     }
 }
 
-/// The left button went down (true) or up on the previews at (x, y): each event finds the window
+#[derive(Clone, Copy)]
+struct Press {
+    hit: (HWND, bool),
+    middle: bool,
+}
+
+impl Press {
+    /// The whole entry is the middle button's close target. With the
+    /// left button, the thumbnail and its X are separate targets.
+    fn released(self, middle: bool, seen: Option<(HWND, bool)>, windows: &[HWND]) -> Option<(HWND, bool)> {
+        let (w, on_close) = seen?;
+        (self.middle == middle && w == self.hit.0 && (middle || on_close == self.hit.1) && windows.contains(&w))
+            .then_some((w, middle || on_close))
+    }
+}
+
+/// A button went down (true) or up on the previews at (x, y): each event finds the window
 /// whose entry the screen shows under it, from the last frame PRESENTED (`hit`; an outside review
 /// of 2026-12-12, finding 25, and its fifth round, item 6: the layout worked out from the clock, or
 /// a new row taken before its first frame, could differ from what was on the screen); the press
 /// keeps the window itself, and the release acts on it only when the same window's same part is
 /// under the pointer.
-fn button(hwnd: HWND, down: bool, x: i32, y: i32) {
+fn button(hwnd: HWND, down: bool, middle: bool, x: i32, y: i32) {
     let act = STATE.with(|s| {
         let mut s = s.borrow_mut();
         let seen = hit(&s, x, y);
         let o = s.open.as_mut()?;
         o.under = o.entry_of(seen);
         if down {
-            o.held = seen;
+            o.held = seen.map(|hit| Press { hit, middle });
             return None;
         }
         let held = o.held.take()?;
         // A window gone meanwhile (closed since the frame showed it) is not acted on.
-        (seen == Some(held) && o.windows.contains(&held.0)).then_some(held)
+        held.released(middle, seen, &o.windows)
     });
     // SAFETY: our own window's capture.
     unsafe {
@@ -895,14 +911,14 @@ pub unsafe extern "system" fn preview_proc(hwnd: HWND, msg: u32, wparam: WPARAM,
             }
             return 0;
         }
-        WM_LBUTTONDOWN => {
+        WM_LBUTTONDOWN | WM_MBUTTONDOWN => {
             let (x, y) = point(lparam);
-            button(hwnd, true, x, y);
+            button(hwnd, true, msg == WM_MBUTTONDOWN, x, y);
             return 0;
         }
-        WM_LBUTTONUP => {
+        WM_LBUTTONUP | WM_MBUTTONUP => {
             let (x, y) = point(lparam);
-            button(hwnd, false, x, y);
+            button(hwnd, false, msg == WM_MBUTTONUP, x, y);
             return 0;
         }
         WM_CAPTURECHANGED => {
@@ -922,6 +938,21 @@ pub unsafe extern "system" fn preview_proc(hwnd: HWND, msg: u32, wparam: WPARAM,
 mod tests {
     use super::*;
     use bevel_core::seven4::bar::Letters;
+
+    #[test]
+    fn middle_click_requests_close_only_for_the_same_live_thumbnail() {
+        let (a, b) = (17_usize as HWND, 42_usize as HWND);
+        let middle = Press { hit: (a, false), middle: true };
+        assert_eq!(middle.released(true, Some((a, false)), &[b, a]), Some((a, true)));
+        assert_eq!(middle.released(true, Some((a, true)), &[a]), Some((a, true)));
+        assert_eq!(middle.released(true, Some((b, false)), &[a, b]), None);
+        assert_eq!(middle.released(true, Some((a, false)), &[b]), None);
+        assert_eq!(middle.released(true, None, &[a]), None);
+        assert_eq!(middle.released(false, Some((a, false)), &[a]), None);
+        let left = Press { middle: false, ..middle };
+        assert_eq!(left.released(false, Some((a, false)), &[a]), Some((a, false)));
+        assert_eq!(left.released(false, Some((a, true)), &[a]), None);
+    }
 
     /// Previews asked at size 4 on a screen too small for any size above 1 are laid at 1x
     /// (`layout_at`'s fallback) and drawn by the exact 1x painter, not from the masters; on a screen

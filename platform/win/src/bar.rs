@@ -2386,6 +2386,8 @@ fn task_hit(x: i32, y: i32) -> Option<(usize, usize)> {
 thread_local! {
     /// A pinned program's slot held down (its shortcut), until the release.
     static PINNED_PRESS: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// A middle click follows the identity of the 7 slot, even if the row moves.
+    static MIDDLE_SLOT: RefCell<Option<String>> = const { RefCell::new(None) };
     /// The last pinned program started, and when: the same one again within the double-click
     /// time is the second click of a double click, and starts nothing.
     static PINNED_STARTED: RefCell<Option<(String, std::time::Instant)>> = const { RefCell::new(None) };
@@ -3835,6 +3837,31 @@ fn seven_row(app: &App, l: &BarLayout) -> Vec<(Rect, String)> {
     row.retain(|(r, _)| r.w > 0);
     row.sort_by_key(|(r, _)| r.x);
     row
+}
+
+fn middle_slot(app: &App, x: i32, y: i32) -> Option<&str> {
+    if !app.seven_style() {
+        return None;
+    }
+    let scale = app.bar_scale();
+    let point = (scale.old(x), scale.old(y));
+    app.seven_drawn.iter().find(|(r, _)| r.contains(point.0, point.1)).map(|(_, id)| id.as_str())
+}
+
+fn same_slot(pressed: &str, released: Option<&str>, ids: &[String]) -> Option<usize> {
+    if released != Some(pressed) {
+        return None;
+    }
+    ids.iter().position(|id| id == pressed)
+}
+
+#[test]
+fn a_middle_click_stays_with_the_program_not_its_place() {
+    let ids = [String::from("one"), String::from("two")];
+    assert_eq!(same_slot("two", Some("two"), &ids), Some(1));
+    assert_eq!(same_slot("one", Some("two"), &ids), None);
+    assert_eq!(same_slot("gone", Some("gone"), &ids), None);
+    assert_eq!(same_slot("two", None, &ids), None);
 }
 
 /// How far right a dragged slot of Windows 7's bar goes (its right edge, bar pixels): to the
@@ -7632,6 +7659,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             return 0;
         }
         WM_CAPTURECHANGED => {
+            MIDDLE_SLOT.take();
             // A press cancelled by another window must not leave XP's or 7's artwork held down.
             set_pointer_down(bar, false);
             // A dragged notification icon goes back.
@@ -7703,6 +7731,10 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             let (x, y) = point(lparam);
             if let Some(key) = tray_icon_at(x, y) {
                 press_tray(bar, key, tray::Button::Middle);
+            } else if let Some(id) = with_app(|app| middle_slot(app, x, y).map(str::to_owned)).flatten() {
+                MIDDLE_SLOT.set(Some(id));
+                // SAFETY: our own bar, until release or loss of capture.
+                unsafe { SetCapture(bar) };
             }
             return 0;
         }
@@ -7711,7 +7743,16 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             if release_tray(bar, tray::Button::Middle, x, y) {
                 return 0;
             }
-            // Under Windows 7's style the middle button does nothing in this version (brief 114).
+            if let Some(held) = MIDDLE_SLOT.take() {
+                // SAFETY: the middle press took capture. Preserve its id before giving it back.
+                unsafe { ReleaseCapture() };
+                let slot = with_app(|app| same_slot(&held, middle_slot(app, x, y), &app.seven_ids)).flatten();
+                if let Some(slot) = slot {
+                    crate::preview::close();
+                    seven_number(bar, slot, bevel_core::win_number::Mods::Shift);
+                }
+                return 0;
+            }
             if let Some(index) = task_at(x, y).filter(|_| !with_app(|app| app.bar_style == theme::BarStyle::Seven).unwrap_or(false)) {
                 launch_task(index);
             }
