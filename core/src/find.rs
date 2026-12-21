@@ -395,6 +395,8 @@ pub enum Part {
     Divider,
     /// Starting the selected program (Enter, a double-click): no place of its own.
     Open,
+    /// Ctrl+Shift+Enter. The worker still checks what the shortcut actually starts.
+    OpenAsAdmin,
 }
 
 /// The window as it is now.
@@ -449,8 +451,8 @@ pub struct FindWindow {
     pub anchor: usize,
     /// The text of the last Cut or Copy, for the clipboard.
     copied: Option<String>,
-    /// Shift was held at the last press of the left button.
-    shift: bool,
+    /// The button press and the keyboard each carry their own modifiers.
+    mouse_keys: Mods,
     /// Drawn in Windows 3.1's dress (the 3.1 style): `set_win31`.
     pub win31: bool,
     /// Under the 7 and Vista styles (2026-12-16; the host sets it with their frame): the list as
@@ -527,7 +529,7 @@ impl FindWindow {
             edit: crate::edit::Edit::default().with_rule(Some(crate::edit::QUICK_SEARCH_LIMIT), crate::edit::Allow::Any),
             anchor: 0,
             copied: None,
-            shift: false,
+            mouse_keys: Mods::default(),
             win31: false,
             plain_list: false,
             sharp: None,
@@ -1051,7 +1053,7 @@ impl kit::Form for FindWindow {
     }
     /// Enter starts something only while something is shown selected.
     fn enabled(&self, part: Part) -> bool {
-        part != Part::Open || self.selected().is_some()
+        !matches!(part, Part::Open | Part::OpenAsAdmin) || self.selected().is_some()
     }
     fn focus(&self) -> Part {
         Part::Field
@@ -1076,6 +1078,9 @@ impl kit::Form for FindWindow {
 
     fn key(&mut self, key: Key, mods: Mods) -> Option<Vec<Effect<Part>>> {
         match key {
+            // Keep the modifiers from this key message, before the host hides
+            // the window and a later key-up can change the thread's key state.
+            Key::Enter => return Some(self.start_selected(mods)),
             Key::Up | Key::Down => self.move_by(if key == Key::Down { 1 } else { -1 }),
             Key::PageUp | Key::PageDown => {
                 let page = self.page() as i32 - 1;
@@ -1123,7 +1128,7 @@ impl kit::Form for FindWindow {
                 // grows to there); held, a drag selects (brief 95).
                 self.pull();
                 let at = self.field_index(x);
-                self.edit.press(at, self.shift);
+                self.edit.press(at, self.mouse_keys.shift);
                 self.push(false);
                 return Press::Grab(Part::Field, 0);
             }
@@ -1156,7 +1161,7 @@ impl kit::Form for FindWindow {
                 self.sel = at;
                 self.selection_lost = false;
                 self.show_selected();
-                Some(vec![Effect::Activate(Part::Open)])
+                Some(self.start_selected(self.mouse_keys))
             }
             Some(Part::Divider) => {
                 self.divider_drag = None;
@@ -1181,7 +1186,7 @@ impl kit::Form for FindWindow {
         if button == kit::Button::Right && !down && self.hit(x, y) == Some(Part::Field) { vec![Effect::FieldMenu] } else { Vec::new() }
     }
     fn mouse_mods(&mut self, mods: Mods) {
-        self.shift = mods.shift;
+        self.mouse_keys = mods;
     }
     fn take_copy(&mut self) -> Option<String> {
         self.copied.take()
@@ -1205,7 +1210,7 @@ impl kit::Form for FindWindow {
     fn release(&mut self, part: Part) -> Vec<Effect<Part>> {
         match part {
             Part::TitleClose => vec![Effect::Activate(part)],
-            Part::Open if self.win31 && self.selected().is_some() => vec![Effect::Activate(part)],
+            Part::Open if self.win31 => self.start_selected(self.mouse_keys),
             _ => Vec::new(),
         }
     }
@@ -1266,6 +1271,14 @@ impl kit::Form for FindWindow {
     }
     fn blink(&mut self, on: bool) {
         self.caret_on = on;
+    }
+}
+
+impl FindWindow {
+    fn start_selected(&self, mods: Mods) -> Vec<Effect<Part>> {
+        let Some(chosen) = self.selected() else { return Vec::new() };
+        let admin = mods.ctrl && mods.shift && chosen.command.is_none();
+        vec![Effect::Activate(if admin { Part::OpenAsAdmin } else { Part::Open })]
     }
 }
 
@@ -1905,6 +1918,28 @@ mod tests {
         assert_eq!(names("HARITASI"), ["İstanbul Haritası"]);
         assert_eq!(names("łó"), ["Łódź"]);
         assert_eq!(names("ŁÓDŹ"), ["Łódź"]);
+    }
+
+    #[test]
+    fn ctrl_shift_enter_asks_for_admin_on_the_selected_program_only() {
+        let mut w = typed(Era::Win98, "min");
+        let mut c = Controller::default();
+        let both = Mods { ctrl: true, shift: true };
+        for mods in [Mods::default(), Mods { ctrl: true, shift: false }, Mods { ctrl: false, shift: true }] {
+            assert_eq!(c.key(&mut w, Key::Enter, mods), [Effect::Activate(Part::Open)]);
+        }
+        assert_eq!(c.key(&mut w, Key::Enter, both), [Effect::Activate(Part::OpenAsAdmin)]);
+        w.mouse_mods(both);
+        let row = w.rect(Part::Row(0)).unwrap();
+        assert_eq!(w.double_click(row.x + 15, row.y + 4), Some(vec![Effect::Activate(Part::OpenAsAdmin)]));
+        // AltGr produces a synthetic Ctrl. The kit strips it for a key press.
+        let alt_gr = Mods { ctrl: kit::shortcut_ctrl(true, true), shift: true };
+        assert_eq!(c.key(&mut w, Key::Enter, alt_gr), [Effect::Activate(Part::Open)]);
+        w.typed('q');
+        assert!(c.key(&mut w, Key::Enter, both).is_empty());
+        let mut settings = typed(Era::Win98, "Bevel95 Settings");
+        assert!(settings.selected().unwrap().command.is_some());
+        assert_eq!(c.key(&mut settings, Key::Enter, both), [Effect::Activate(Part::Open)]);
     }
 
     #[test]

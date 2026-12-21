@@ -476,7 +476,7 @@ fn activate(part: Part) {
     match part {
         Part::TitleClose => close(),
         Part::Divider => save_name_width(),
-        Part::Open => {
+        Part::Open | Part::OpenAsAdmin => {
             let Some((target, command, name, kind)) =
                 kit::with::<FindHost, _>(|h| h.form.selected().map(|p| (p.target.clone(), p.command, p.name.clone(), p.kind))).flatten()
             else {
@@ -501,11 +501,8 @@ fn activate(part: Part) {
                 unsafe { SetWindowRgn(hwnd, CreateRectRgn(0, 0, 0, 0), 1) };
             }
             let started = Instant::now();
-            // Ctrl+Shift held at Enter or the double-click: a program as administrator (GitHub issue
-            // 51), decided off this thread; anything else starts as usual.
-            let asked = bevel_winkit::elevate::asked_by_keys();
-            if asked != bevel_core::elevate::Verb::Default {
-                crate::desktop::start_asked(target, asked);
+            if part == Part::OpenAsAdmin {
+                crate::desktop::start_asked(target, bevel_core::elevate::Verb::Admin);
             } else if kind == find::Target::Folder && crate::start_menu::seven_folders_now() {
                 // The result is a shortcut. Reuse the worker which checks its
                 // arguments and target before handing it to a folder window.
