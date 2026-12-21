@@ -270,8 +270,8 @@ fn goldens() -> Vec<(String, Framebuffer)> {
         ("winxp-controls-about".into(), about()),
         ("winxp-controls-question".into(), question()),
         ("winxp-controls-welcome".into(), welcome()),
-        ("winxp-controls-welcome-language-he-1".into(), welcome_language(1)),
-        ("winxp-controls-welcome-language-he-2".into(), welcome_language(2)),
+        ("winxp-controls-welcome-language-1".into(), welcome_language(1)),
+        ("winxp-controls-welcome-language-2".into(), welcome_language(2)),
     ];
     {
         use bevel_core::delete_confirm::Question;

@@ -3063,13 +3063,6 @@ fn scenes() -> Vec<Scene> {
     out.extend(xp_scenes());
     out.extend(sixteen_color_scenes());
     out.extend(reduced_color_scenes(Depth::TwoFiftySix));
-    // The extra language raises the list by a row. Preserve the previous
-    // captures and give the expanded lists their own baselines.
-    for scene in &mut out {
-        if scene.name.contains("welcome-language-") {
-            scene.name = scene.name.replace("welcome-language-", "welcome-language-he-");
-        }
-    }
     // The integer upscaler, checked on a real image.
     let three = out.iter().find(|s| s.name == "win95-three-groups").expect("scene exists").image.clone();
     out.push(Scene {
