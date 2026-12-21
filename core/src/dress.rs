@@ -42,6 +42,7 @@ pub enum Window {
     /// Connect to a Network (7's).
     ConnectToNetwork,
     DisplayProperties,
+    MouseProperties,
     Pattern,
     DesktopItems,
     AddRemovePrograms,
@@ -130,6 +131,7 @@ pub fn under(style: BarStyle, window: Window, basic: bool) -> Dress {
         W::Help => Dress::Unreachable("Bevel95's own programs are not listed under 7 and Vista; Help and Support opens Microsoft's pages"),
         W::BeforeYouStart => Dress::Unreachable("shown only at a portable copy's first start, before any look is chosen"),
         W::XpNotifications => Dress::Unreachable("XP's Customize Notifications: the XP style only"),
+        W::MouseProperties => Dress::Unreachable("Mouse Properties opens under 95, 98, 2000 and XP only"),
         W::DesktopIcons | W::DisplayProperties | W::Pattern | W::DesktopItems => {
             Dress::Unreachable("the classic desktop and its Properties do not exist under 7 and Vista")
         }
@@ -146,7 +148,7 @@ pub fn under(style: BarStyle, window: Window, basic: bool) -> Dress {
 }
 
 /// Every window of the table.
-pub const ALL: [Window; 32] = [
+pub const ALL: [Window; 33] = [
     Window::About,
     Window::QuickSearch,
     Window::Welcome,
@@ -166,6 +168,7 @@ pub const ALL: [Window; 32] = [
     Window::SevenTaskbar,
     Window::ConnectToNetwork,
     Window::DisplayProperties,
+    Window::MouseProperties,
     Window::Pattern,
     Window::DesktopItems,
     Window::AddRemovePrograms,

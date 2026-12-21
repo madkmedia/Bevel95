@@ -54,6 +54,8 @@ mod kit;
 mod layered;
 mod window_anim;
 mod monitor_lines;
+mod mouse_system;
+mod mouse_window;
 mod notify_group;
 mod notify_window;
 mod often;

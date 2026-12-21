@@ -218,6 +218,7 @@ pub(crate) fn current_values() -> Option<(Values, bevel_core::theme::Era)> {
             // Windows' pointer settings read now (only read), for the box and its line.
             pointers: bevel_core::properties::PointerChoice {
                 aside: crate::pointers::aside(),
+                native_size: Some(crate::mouse_window::native_size()),
                 ..bevel_core::properties::PointerChoice::new(crate::pointers::setting(), crate::pointers::facts())
             },
             monitor_lines: app.monitor_lines,
@@ -480,6 +481,9 @@ fn apply(p: &Properties) {
         if let Some(language) = p.language {
             bar::set_ui_language(language);
         }
+        if let Some(size) = p.native_size_change() {
+            crate::mouse_window::set_native_size(size);
+        }
         bar::apply_properties(p.sheet.merge_changed(p.values, p.opened, in_effect), chosen, size);
     }
 }
@@ -532,6 +536,7 @@ fn activate<const OWN: bool>(part: Part) {
         Part::Add => crate::add_shortcut::start(),
         // Windows' own "Remove Shortcuts/Folders" window, over this one (`remove_window`).
         Part::Remove => crate::remove_window::open(),
+        Part::MouseProperties => crate::mouse_window::open(),
         // Which of Bevel95's own desktop icons show (GitHub issue 18), over this one.
         Part::DesktopIcons => crate::own_icons_window::open(),
         // Which notification icons show (GitHub issue 13), over this one.

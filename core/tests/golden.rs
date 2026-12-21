@@ -731,10 +731,20 @@ fn sample_program_icon(era: Era, item: &Item) -> Option<Icon> {
 /// Quick Search with "p" typed: Paint begins with it, MS-DOS
 /// Prompt has a word that does, six more have it; the first is selected, the caret after the
 /// "p". The pictures are those of the sample programs that have one.
-fn find_scene(theme: &Theme, era: Era, fonts: &Fonts) -> Framebuffer {
+/// These snapshots show the results of typing "p" with the original sample
+/// catalog. Keep its size and order fixed as new commands are introduced.
+fn sample_search(era: Era) -> bevel_core::find::FindWindow {
     use bevel_core::find::{self, FindWindow};
-    use bevel_core::kit::Form;
     let mut window = FindWindow::new(era, find::programs(&sample_programs()), true);
+    // The constructor appends commands after the program rows. Only the
+    // latter are visible until the first character is typed.
+    window.programs.retain(|p| p.command != Some(bevel_core::quick::Action::MouseProperties));
+    window
+}
+
+fn find_scene(theme: &Theme, era: Era, fonts: &Fonts) -> Framebuffer {
+    use bevel_core::kit::Form;
+    let mut window = sample_search(era);
     window.typed('p');
     for i in window.wanted_icons() {
         let item = Item { name: window.programs[i].name.clone(), target: window.programs[i].target.clone() };
@@ -4283,8 +4293,7 @@ fn framed_scene(which: &str, quarters: i32, basic: bool, vista: bool) -> Framebu
             drawn(SevenFramed::new(w, glass()), quarters, &f, theme)
         }),
         "quick-search" | "quick-search-b" | "quick-search-n" => {
-            use bevel_core::find::{self, FindWindow};
-            let mut window = FindWindow::new(Era::Win2000, find::programs(&sample_programs()), true);
+            let mut window = sample_search(Era::Win2000);
             // (the host's: under 7 and Vista the list as theirs; above size 1 the rows' pictures at the
             // final size, 2026-12-19)
             window.plain_list = true;
@@ -4567,7 +4576,7 @@ fn every_master_lies_on_its_part() {
                 "about" => framed!(bevel_core::about::AboutWindow::new(Era::Win2000, "1a2b3c4")),
                 "welcome" => framed!(bevel_core::welcome::WelcomeWindow::new(bevel_core::welcome::Welcome::new(bevel_core::welcome::Answers::default(), Scale::whole(1)), f.regular)),
                 "quick-search" => {
-                    let mut window = bevel_core::find::FindWindow::new(Era::Win2000, bevel_core::find::programs(&sample_programs()), true);
+                    let mut window = sample_search(Era::Win2000);
                     window.plain_list = true;
                     window.typed('p');
                     framed!(window)

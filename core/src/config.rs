@@ -4,6 +4,37 @@ use crate::language::Language;
 use crate::programs::Shown;
 use crate::scale::{Scale, Way, scale_for_dpi};
 use crate::theme::{Depth, Era};
+use crate::system_pointers::{self, Set};
+
+/// Settings use each look's own scheme names so that adding a row cannot
+/// change a choice. The four indices are only used in memory.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MouseChoices {
+    schemes: [Option<usize>; 4],
+    pub native: bool,
+}
+
+impl MouseChoices {
+    pub const SIZE_KEY: &str = "pointers_original_size";
+    const KEYS: [(Set, &str); 4] = [
+        (Set::Win95, "pointer_scheme_win95"),
+        (Set::Win98, "pointer_scheme_win98"),
+        (Set::Win2000, "pointer_scheme_win2000"),
+        (Set::WinXp, "pointer_scheme_winxp"),
+    ];
+
+    pub fn scheme(&self, set: Set) -> usize {
+        Self::KEYS.iter().position(|&(s, _)| s == set).and_then(|i| self.schemes[i])
+            .unwrap_or_else(|| system_pointers::default_scheme(set))
+    }
+
+    pub fn select(&mut self, set: Set, scheme: usize) -> Option<(&'static str, &'static str)> {
+        let i = Self::KEYS.iter().position(|&(s, _)| s == set)?;
+        let name = *system_pointers::schemes(set).get(scheme)?;
+        self.schemes[i] = Some(scheme);
+        Some((Self::KEYS[i].1, name))
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -62,6 +93,8 @@ pub struct Config {
     /// `core::system_pointers`). `None`, a file without the line: on, unless the person has a pointer
     /// scheme of their own (`system_pointers::decide`). Written only when the person changes it.
     pub pointers: Option<bool>,
+    /// Only Bevel95's choices. System mouse settings stay in Windows.
+    pub mouse: MouseChoices,
     /// Properties on the classic desktop's menu opens Windows' own display settings instead of
     /// Bevel95's Display Properties (Bevel95 Settings, Desktop page). Off unless switched on; the
     /// name it had for a day in 2026-11-19 (the same meaning), written only when it changes.
@@ -349,6 +382,7 @@ impl Default for Config {
             update_check: true,
             quick_launch: None,
             pointers: None,
+            mouse: MouseChoices::default(),
             windows_display_settings: false,
             monitor_lines: crate::monitor_lines::Strength::Off,
             // On by default since the owner's change of 2026-11-25 (the row shows only when a
@@ -562,6 +596,14 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
             }
             continue;
         }
+        if let Some(&(set, _)) = MouseChoices::KEYS.iter().find(|&&(_, name)| key == name) {
+            if let Some(index) = system_pointers::scheme_index(set, &value) {
+                config.mouse.select(set, index);
+            } else {
+                warn("unknown pointer scheme for this look");
+            }
+            continue;
+        }
         // Only Display Properties needs the named schemes. It reads their original case.
         if Era::ALL.into_iter().any(|era| crate::appearance::schemes_key(era) == key) {
             continue;
@@ -640,6 +682,11 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
                 "yes" | "true" | "on" | "1" => config.quick_launch = Some(true),
                 "no" | "false" | "off" | "0" => config.quick_launch = Some(false),
                 _ => warn("quick_launch must be yes or no"),
+            },
+            MouseChoices::SIZE_KEY => match value.as_str() {
+                "yes" | "true" | "on" | "1" => config.mouse.native = true,
+                "no" | "false" | "off" | "0" => config.mouse.native = false,
+                _ => warn("pointers_original_size must be yes or no"),
             },
             "pointers" => match value.as_str() {
                 "yes" | "true" | "on" | "1" => config.pointers = Some(true),
@@ -839,6 +886,22 @@ mod tests {
         assert_eq!(once, "era = win98\n");
         let added = with_setting("# only a comment\n", "era", "win98");
         assert_eq!(added, "# only a comment\nera = win98\n");
+    }
+
+    #[test]
+    fn mouse_choices_round_trip_by_look_and_unknown_choices_never_replace_a_valid_one() {
+        let mut text = String::from("pointers_original_size = yes\n");
+        let mut wanted = MouseChoices { native: true, ..MouseChoices::default() };
+        for (set, n) in [(Set::Win95, 2), (Set::Win98, 11), (Set::Win2000, 17), (Set::WinXp, 0)] {
+            let (key, name) = wanted.select(set, n).unwrap();
+            text = with_setting(&text, key, name);
+        }
+        assert_eq!(parse(&text).0.mouse, wanted);
+        assert_ne!(wanted.scheme(Set::WinXp), MouseChoices::default().scheme(Set::WinXp));
+        assert!(wanted.select(Set::Win7, 0).is_none());
+        let (loaded, warnings) = parse(&format!("{text}\npointer_scheme_win95 = Magnified\npointers_original_size = huge"));
+        assert_eq!(loaded.mouse, wanted);
+        assert_eq!(warnings.len(), 2);
     }
 
     #[test]

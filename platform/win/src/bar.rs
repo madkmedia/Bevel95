@@ -1573,6 +1573,7 @@ pub fn run() -> u32 {
     crate::update_check::start(settings.update_check);
     // The look's mouse pointers, now that the bar shows (and from then on at every tick: `sync_pointers`).
     crate::pointers::set_setting(settings.pointers);
+    crate::mouse_window::load_choices(settings.mouse);
     sync_pointers();
     // A portable copy whose folder moved puts its own desktop shortcuts right (brief 128), quietly.
     crate::portable_links::follow_at_start();
@@ -4837,6 +4838,7 @@ pub fn apply_properties(values: bevel_core::properties::Values, style_chosen: bo
         crate::pointers::retry();
     }
     sync_pointers();
+    crate::mouse_window::pointer_choice_changed();
     // The 7 style's Aero look, its colour and transparency (2026-12-08): the bar is painted anew.
     let (aero, color, clear) = (values.seven_aero, values.seven_color, values.seven_transparency);
     let was = with_app(|app| {
@@ -6475,12 +6477,18 @@ fn show_settings_notice() {
 
 /// Writes one setting into settings.txt, keeping everything else in the file as it was.
 fn save_setting(key: &str, value: &str) {
+    try_save_setting(key, value);
+}
+
+pub(crate) fn try_save_setting(key: &str, value: &str) -> bool {
     let path = data_dir().join("settings.txt");
-    if let Err(e) = change_settings(&path, |text| config::with_setting(text, key, value))
-        && !state_file::already_logged(&e)
-    {
-        log(&format!("could not save {key} to {}: {e}", crate::log::path_kind(&path)));
+    if let Err(e) = change_settings(&path, |text| config::with_setting(text, key, value)) {
+        if !state_file::already_logged(&e) {
+            log(&format!("could not save {key} to {}: {e}", crate::log::path_kind(&path)));
+        }
+        return false;
     }
+    true
 }
 
 /// Takes one setting's line out of settings.txt (its default decides again), keeping everything
@@ -6627,6 +6635,7 @@ fn size_changed(bar: HWND) {
     find_window::look_changed();
     about_window::look_changed();
     crate::display_window::look_changed();
+    crate::mouse_window::look_changed();
     crate::welcome_window::look_changed();
 }
 
@@ -6802,6 +6811,7 @@ fn set_era_saving(bar: HWND, era: Era, style: theme::BarStyle, save: bool) {
     find_window::look_changed();
     about_window::look_changed();
     crate::display_window::look_changed();
+    crate::mouse_window::look_changed();
     crate::welcome_window::look_changed();
 }
 
@@ -6874,6 +6884,7 @@ fn set_colors(bar: HWND, depth: Depth) {
     about_window::look_changed();
     // Display Properties stays open in the new colours (its Settings tab's Apply came here).
     crate::display_window::colors_changed();
+    crate::mouse_window::look_changed();
     crate::welcome_window::look_changed();
 }
 
@@ -6908,7 +6919,8 @@ pub fn sync_pointers() {
     let Some(look) = with_app(|app| {
         let sharp = if app.bar_style == bevel_core::theme::BarStyle::Vista { bevel_core::aero_controls::vista_upscaled() } else { bevel_core::aero_controls::upscaled() };
         let set = sp::set_for(app.era, app.bar_style);
-        (app.ours && !app.ending && !bevel_winkit::panic::happened()).then(|| (set, sp::grade(set, app.scale.quarters(), sharp)))
+        (app.ours && !app.ending && !bevel_winkit::panic::happened())
+            .then(|| crate::mouse_window::selection(set, app.scale.quarters(), sharp))
     }) else {
         return;
     };

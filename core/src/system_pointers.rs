@@ -9,6 +9,9 @@
 use crate::art::{self, Look, Pic, Rows};
 use crate::theme::{BarStyle, Era};
 
+mod schemes;
+pub use schemes::{chosen_picture, default_scheme, paint_preview, preview, scheme_index, scheme_label, schemes, selected};
+
 /// The roles Windows has system pointers for (`SetSystemCursor`'s OCR_ numbers).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Role {
@@ -683,11 +686,12 @@ fn push32(out: &mut Vec<u8>, v: u32) {
 
 /// One frame as a device-independent bitmap of a cursor (BITMAPINFOHEADER of the doubled height,
 /// palette, the color bits, the AND mask, both bottom-up), in the `canvas` square: one bit for a
-/// black-and-white pointer (inverted pixels kept as Windows draws them), else 32 bits with alpha.
+/// black-and-white pointer, 24 bits with the AND mask where colour and inversion
+/// coexist (the hand holding a cross or I-beam), otherwise 32 bits with alpha.
 pub fn dib_bytes(p: &Picture, frame: usize) -> Vec<u8> {
     let side = canvas(p);
     let one_bit = p.is_one_bit();
-    let bpp: u16 = if one_bit { 1 } else { 32 };
+    let bpp: u16 = if one_bit { 1 } else if p.frames[frame].contains(&Px::Invert) { 24 } else { 32 };
     let xor_stride = ((side * bpp as i32 + 31) / 32 * 4) as usize;
     let and_stride = ((side + 31) / 32 * 4) as usize;
     let mut out = Vec::new();
@@ -726,9 +730,11 @@ pub fn dib_bytes(p: &Picture, frame: usize) -> Vec<u8> {
                     xor[row * xor_stride + (x / 8) as usize] |= 0x80 >> (x % 8);
                 }
             } else {
-                assert!(px != Px::Invert, "an inverted pixel in a pointer with alpha");
-                let o = row * xor_stride + x as usize * 4;
-                xor[o..o + 4].copy_from_slice(&[argb as u8, (argb >> 8) as u8, (argb >> 16) as u8, (argb >> 24) as u8]);
+                // With the mask set, XOR white inverts and XOR black preserves.
+                let bytes = usize::from(bpp / 8);
+                let o = row * xor_stride + x as usize * bytes;
+                let bits = if white { 0x00ff_ffff } else { argb };
+                xor[o..o + bytes].copy_from_slice(&bits.to_le_bytes()[..bytes]);
             }
         }
     }

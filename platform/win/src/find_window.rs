@@ -440,6 +440,7 @@ pub(crate) fn run_command(action: Action) {
             window_list::launch(place.address());
             return;
         }
+        Action::MouseProperties => return crate::mouse_window::open(),
         Action::Bar(command) => (WM_BAR_COMMAND.id(), command.code(), 0),
         Action::Look(era, style) => (WM_BAR_THEME.id(), bevel_core::theme::look_code(era, style), 0),
         Action::Size(scale) => {

@@ -118,6 +118,9 @@ pub struct Values {
 pub struct PointerChoice {
     /// settings.txt's `pointers`: none (the default), yes, no.
     pub setting: Option<bool>,
+    /// Supplied by the host that supports Mouse Properties. The same size
+    /// preference is shared by the classic looks and XP.
+    pub native_size: Option<bool>,
     /// Windows' pointer settings as read when the window opened.
     pub facts: crate::system_pointers::Facts,
     /// The bar stepped aside as the window opened (`pointer_rule::Aside`): the box stays as the
@@ -130,7 +133,7 @@ pub struct PointerChoice {
 
 impl PointerChoice {
     pub fn new(setting: Option<bool>, facts: crate::system_pointers::Facts) -> PointerChoice {
-        PointerChoice { setting, facts, aside: None, retry: false }
+        PointerChoice { setting, native_size: None, facts, aside: None, retry: false }
     }
 
     /// Whether the look's pointers show with this choice (the box's tick).
@@ -217,6 +220,8 @@ pub enum Check {
     /// Bevel95 Settings, General page: the look's mouse pointers over the whole screen
     /// (`Values::pointers`: three states, not a plain flag).
     Pointers,
+    /// Keep the scheme's native cursor size even when the look is enlarged.
+    NativeSize,
 }
 
 /// The entries of Windows 2000's Start Menu Settings list (Advanced page).
@@ -451,6 +456,8 @@ pub enum Part {
     ProgramRow(usize),
     /// Bevel95 Settings: puts Bevel95's clock back to the PC's time.
     UsePcTime,
+    /// The Mouse Properties window of the look in effect.
+    MouseProperties,
     /// Bevel95 Settings, Desktop page: opens the Desktop Icons window (`core::own_icons`: which of
     /// Bevel95's own desktop icons show; GitHub issue 18).
     DesktopIcons,
@@ -475,6 +482,7 @@ impl Part {
                 | Part::ReSort
                 | Part::Clear
                 | Part::UsePcTime
+                | Part::MouseProperties
                 | Part::DesktopIcons
                 | Part::NotifyIcons
                 | Part::Customize
@@ -568,6 +576,7 @@ fn check_label(check: Check) -> &'static str {
         Check::DesktopShortcuts => "Put shortcuts on the &desktop",
         // Ours (PROVISIONAL), under the group's title "Mouse pointers".
         Check::Pointers => "Classic mouse &pointers",
+        Check::NativeSize => "&Keep pointers at their original size",
     }
 }
 
@@ -675,6 +684,7 @@ fn button_label(era: Era, part: Part) -> &'static str {
         (Part::ReSort, _) => "Re-&sort",
         (Part::Clear, _) => "&Clear",
         (Part::UsePcTime, _) => "&Use the PC's Time",
+        (Part::MouseProperties, _) => "&Mouse Properties...",
         (Part::DesktopIcons, _) => "Desktop &Icons...",
         (Part::NotifyIcons, _) => "&Customize...",
         // XP's "Customize..." (its C is Show clock's here, on 2000's page under XP).
@@ -1091,6 +1101,8 @@ impl Properties {
     pub fn enabled(&self, part: Part) -> bool {
         match part {
             Part::Apply => self.changed,
+            Part::MouseProperties => self.has_mouse_properties(),
+            Part::Check(Check::NativeSize) => self.has_mouse_properties() && self.values.pointers.on(),
             Part::LanguageList => self.language.is_some(),
             Part::Clear => !self.documents_empty,
             Part::UsePcTime => self.values.clock_offset != 0,
@@ -1271,14 +1283,10 @@ impl Properties {
     /// window takes the look and the style in effect, so that its next OK or Apply does not put the
     /// old style back (the review of brief 112, finding 1). True if it changed.
     pub fn follow_style(&mut self, in_effect: &Values) -> bool {
-        if self.values.bar_style == in_effect.bar_style {
+        if self.values.bar_style == in_effect.bar_style && self.opened.bar_style == in_effect.bar_style {
             return false;
         }
-        self.values.era = in_effect.era;
-        self.values.bar_style = in_effect.bar_style;
-        // Come from outside, not chosen here.
-        self.opened.era = in_effect.era;
-        self.opened.bar_style = in_effect.bar_style;
+        self.follow_look(in_effect);
         true
     }
 
@@ -1291,6 +1299,9 @@ impl Properties {
         self.values.bar_style = in_effect.bar_style;
         self.opened.era = in_effect.era;
         self.opened.bar_style = in_effect.bar_style;
+        if matches!(self.focus, Part::MouseProperties | Part::Check(Check::NativeSize)) && !self.has_mouse_properties() {
+            self.focus = Part::Ok;
+        }
     }
 
     /// Whether check box `c` is ticked.
@@ -1303,6 +1314,21 @@ impl Properties {
         }
         let mut v = self.values;
         *check_value(&mut v, c)
+    }
+
+    // Only the running look can open its window. A pending choice on the
+    // Theme page does not change this until OK or Apply.
+    fn has_mouse_properties(&self) -> bool {
+        self.sheet == Sheet::Bevel95
+            && self.values.pointers.native_size.is_some()
+            && matches!(self.opened.bar_style, BarStyle::Classic | BarStyle::Xp)
+    }
+
+    /// OK or Apply must not overwrite a later change with the size this
+    /// sheet opened with. Taskbar Properties never edits pointer size.
+    pub fn native_size_change(&self) -> Option<bool> {
+        let before = self.opened.pointers.native_size?;
+        self.values.pointers.native_size.filter(|&size| self.sheet == Sheet::Bevel95 && size != before)
     }
 
     /// Whether a Start Menu Settings entry is ticked.
@@ -1442,6 +1468,7 @@ fn check_value(v: &mut Values, c: Check) -> &mut bool {
         // and flipped before this): this just gives it somewhere to point.
         // (Pointers likewise: three states, read and flipped before this.)
         Check::PersonalizedMenus | Check::QuarterSizes | Check::Pointers => &mut v.start_with_windows,
+        Check::NativeSize => v.pointers.native_size.get_or_insert(false),
         Check::StartWithWindows => &mut v.start_with_windows,
         Check::Desktop => &mut v.desktop,
         Check::Group => &mut v.group,
@@ -1540,6 +1567,8 @@ fn controls(era: Era, xp: bool, page: Page) -> Vec<Part> {
             Part::UsePcTime,
             Part::Check(Check::UpdateCheck),
             Part::Check(Check::Pointers),
+            Part::MouseProperties,
+            Part::Check(Check::NativeSize),
             Part::Check(Check::DesktopShortcuts),
         ],
         Page::Theme => vec![
@@ -1742,6 +1771,41 @@ const POINTERS_NOTE_Y: i32 = 276;
 /// 2026-12-08, 4) begin 2 rows higher, so both stay inside the group.
 const fn pointers_note_y(lines: usize) -> i32 {
     if lines > 1 { POINTERS_NOTE_Y - 2 } else { POINTERS_NOTE_Y }
+}
+
+/// The extra box needs a row even in a portable copy. Take the space
+/// from the margins around New versions and Desktop shortcuts, keeping
+/// the same page size, labels and two lines for pointer warnings.
+struct GeneralGroups {
+    updates: Rect,
+    pointers: Rect,
+    shortcuts: Rect,
+}
+
+fn general_groups(p: &Properties) -> GeneralGroups {
+    if p.has_mouse_properties() {
+        GeneralGroups {
+            updates: Rect::new(24, 186, 296, 38),
+            pointers: Rect::new(24, 232, 296, 79),
+            shortcuts: Rect::new(24, 319, 296, 39),
+        }
+    } else {
+        GeneralGroups { updates: UPDATES_GROUP, pointers: POINTERS_GROUP, shortcuts: SHORTCUTS_GROUP }
+    }
+}
+
+impl GeneralGroups {
+    fn pointers_y(&self) -> i32 {
+        if self.pointers == POINTERS_GROUP { POINTERS_CHECK.1 } else { self.pointers.y + 15 }
+    }
+
+    fn shortcuts_y(&self) -> i32 {
+        SHORTCUTS_CHECK.1 + self.shortcuts.y - SHORTCUTS_GROUP.y
+    }
+
+    fn note_y(&self, lines: usize) -> i32 {
+        pointers_note_y(lines) + self.pointers.bottom() - POINTERS_GROUP.bottom()
+    }
 }
 
 /// The Theme page (brief 123, the owner: "In general I think we need a new 'Theme' tab in
@@ -2069,9 +2133,15 @@ pub fn layout(p: &Properties, fonts: &Fonts) -> PropertiesLayout {
             parts.push(check(Part::Check(Check::StartWithWindows), STARTUP_CHECK.0, STARTUP_CHECK.1));
             parts.push((Part::UsePcTime, clock_button(font, p)));
             parts.push(check(Part::Check(Check::UpdateCheck), UPDATES_CHECK.0, UPDATES_CHECK.1));
-            parts.push(check(Part::Check(Check::Pointers), POINTERS_CHECK.0, POINTERS_CHECK.1));
+            let g = general_groups(p);
+            parts.push(check(Part::Check(Check::Pointers), POINTERS_CHECK.0, g.pointers_y()));
+            if p.has_mouse_properties() {
+                let w = (label_w(Part::MouseProperties) + 24).max(75);
+                parts.push((Part::MouseProperties, Rect::new(g.pointers.right() - 12 - w, g.pointers_y() - 5, w, 23)));
+                parts.push(check(Part::Check(Check::NativeSize), POINTERS_CHECK.0, g.pointers_y() + 20));
+            }
             if p.values.portable {
-                parts.push(check(Part::Check(Check::DesktopShortcuts), SHORTCUTS_CHECK.0, SHORTCUTS_CHECK.1));
+                parts.push(check(Part::Check(Check::DesktopShortcuts), SHORTCUTS_CHECK.0, g.shortcuts_y()));
             }
         }
         Page::Theme => {
@@ -2452,7 +2522,8 @@ pub fn paint(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, p: &Properties,
         let Part::Check(ch) = part else { return };
         let enabled = p.enabled(part);
         let area = l.rect(part).filter(|_| c.aero);
-        crate::aero_controls::lit_by(area, (x, y), || check_box(fb, c, x, y, p.is_checked(ch) && enabled, held(part), enabled));
+        let tick = p.is_checked(ch) && (enabled || ch == Check::NativeSize);
+        crate::aero_controls::lit_by(area, (x, y), || check_box(fb, c, x, y, tick, held(part), enabled));
         let label = check_label(ch);
         let tx = x + CHECK_TEXT_X + dialog::label_dx(c);
         if enabled {
@@ -2575,15 +2646,20 @@ pub fn paint(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, p: &Properties,
             let [first, second] = clock_lines(p.values.clock_offset);
             lines(fb, 36, CLOCK_BUTTON_Y - 1, &[&first, &second]);
             button(fb, Part::UsePcTime);
-            group_box(fb, c, font, UPDATES_GROUP, "New versions", false);
+            let g = general_groups(p);
+            group_box(fb, c, font, g.updates, "New versions", false);
             check(fb, Part::Check(Check::UpdateCheck), UPDATES_CHECK.0, UPDATES_CHECK.1);
-            group_box(fb, c, font, POINTERS_GROUP, "Mouse pointers", false);
-            check(fb, Part::Check(Check::Pointers), POINTERS_CHECK.0, POINTERS_CHECK.1);
+            group_box(fb, c, font, g.pointers, "Mouse pointers", false);
+            check(fb, Part::Check(Check::Pointers), POINTERS_CHECK.0, g.pointers_y());
+            button(fb, Part::MouseProperties);
+            if let Some(r) = l.rect(Part::Check(Check::NativeSize)) {
+                check(fb, Part::Check(Check::NativeSize), r.x, r.y + 1);
+            }
             let notes = p.values.pointers.notes();
-            lines(fb, 36, pointers_note_y(notes.len()), notes);
+            lines(fb, 36, g.note_y(notes.len()), notes);
             if p.values.portable {
-                group_box(fb, c, font, SHORTCUTS_GROUP, "Desktop shortcuts", false);
-                check(fb, Part::Check(Check::DesktopShortcuts), SHORTCUTS_CHECK.0, SHORTCUTS_CHECK.1);
+                group_box(fb, c, font, g.shortcuts, "Desktop shortcuts", false);
+                check(fb, Part::Check(Check::DesktopShortcuts), SHORTCUTS_CHECK.0, g.shortcuts_y());
             }
         }
         Page::Theme => {
@@ -4629,6 +4705,89 @@ mod tests {
         assert!(POINTERS_GROUP.bottom() + 8 == SHORTCUTS_GROUP.y);
     }
 
+    #[test]
+    fn mouse_properties_and_the_size_box_follow_the_running_look() {
+        let mut v = values();
+        v.portable = true;
+        v.pointers.native_size = Some(false);
+        let size = Part::Check(Check::NativeSize);
+        let open = Part::MouseProperties;
+        for (era, style) in [
+            (Era::Win95, BarStyle::Classic),
+            (Era::Win98, BarStyle::Classic),
+            (Era::Win2000, BarStyle::Classic),
+            (Era::Win2000, BarStyle::Xp),
+            (Era::Win95, BarStyle::Win31),
+            (Era::Win2000, BarStyle::Vista),
+            (Era::Win2000, BarStyle::Seven),
+        ] {
+            let face = if era == Era::Win2000 {
+                include_str!("../tests/fixtures/tahoma-11px.font")
+            } else {
+                include_str!("../tests/fixtures/ms-sans-serif-11px.font")
+            };
+            let font = Font::parse(face).unwrap();
+            let fonts = Fonts { regular: &font, bold: &font };
+            let p = Properties::new(Sheet::Bevel95, era, Values { era, bar_style: style, ..v });
+            let g = general_groups(&p);
+            let mut w = PropertiesWindow::new(p, &fonts);
+            let visible = matches!(style, BarStyle::Classic | BarStyle::Xp);
+            for part in [open, size] {
+                assert_eq!(w.props.tab_stops().contains(&part), visible);
+                assert_eq!(w.layout.rect(part).is_some(), visible);
+            }
+            if !visible {
+                assert_eq!(w.props.access_key('m'), None);
+                assert!(!w.props.choose(size));
+                continue;
+            }
+            let r = w.layout.rect(open).unwrap();
+            let native = w.layout.rect(size).unwrap();
+            assert!(r.x >= w.layout.rect(Part::Check(Check::Pointers)).unwrap().right() + 4);
+            assert!(r.bottom() <= native.y && native.right() < g.pointers.right());
+            assert!(native.bottom() <= g.note_y(2));
+            assert!(g.note_y(2) + 13 + font.height <= g.pointers.bottom() - 2);
+            assert!(g.updates.bottom() + 8 <= g.pointers.y && g.pointers.bottom() + 8 <= g.shortcuts.y);
+            assert!(w.layout.rect(Part::Check(Check::DesktopShortcuts)).unwrap().bottom() < g.shortcuts.bottom());
+            let mut ctl = kit::Controller::default();
+            let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+            ctl.mouse_down(&mut w, x, y);
+            assert_eq!(ctl.mouse_up(&mut w, x, y), [Effect::Release, Effect::Activate(open)]);
+            assert_eq!(ctl.access(&mut w, 'm'), [Effect::Activate(open)]);
+            assert!(!w.props.changed);
+            assert_eq!(w.props.native_size_change(), None);
+            ctl.access(&mut w, 'k');
+            assert_eq!(w.props.native_size_change(), Some(true));
+            assert!(w.props.enabled(Part::Apply));
+            assert!(w.props.choose(Part::Check(Check::Pointers)));
+            assert!(!w.props.enabled(size) && w.props.enabled(open));
+            assert!(w.props.is_checked(Check::NativeSize) && !w.props.choose(size));
+            assert!(w.props.choose(Part::Check(Check::Pointers)));
+            assert!(w.props.choose(size));
+            assert_eq!(w.props.native_size_change(), None);
+        }
+    }
+
+    #[test]
+    fn only_an_edited_pointer_size_is_applied() {
+        let mut v = values();
+        v.pointers.native_size = Some(false);
+        let mut p = Properties::new(Sheet::Bevel95, v.era, v);
+        let size = Part::Check(Check::NativeSize);
+        assert!(p.choose(Part::Check(Check::UpdateCheck)));
+        assert_eq!(p.native_size_change(), None);
+        assert!(p.choose(size));
+        p.focus = size;
+        assert!(p.follow_style(&Values { bar_style: BarStyle::Seven, ..v }));
+        assert!(!p.enabled(size));
+        assert_eq!(p.focus, Part::Ok);
+        assert!(p.follow_style(&v));
+        assert_eq!(p.native_size_change(), Some(true));
+        p.opened = p.values;
+        assert_eq!(p.native_size_change(), None);
+        assert!(!Properties::new(Sheet::Taskbar, v.era, v).choose(size));
+    }
+
     /// Every check box, option button, Start Menu Settings row and drop-down list on every page of
     /// both windows, in each look and style (95, 98, 2000, XP, 7), at size 2 with XP drawn
     /// upscaled: a click on it through the kit's own controller (what the window host does with
@@ -4654,6 +4813,7 @@ mod tests {
                 let fonts = Fonts { regular: font, bold: font };
                 let mut v = values();
                 (v.era, v.bar_style, v.xp_upscaled, v.portable, v.desktop) = (era, style, true, true, true);
+                v.pointers.native_size = Some(false);
                 for page in 0..sheet.pages().len() {
                     let mut base = Properties::new(sheet, era, v);
                     base.show_page(page);

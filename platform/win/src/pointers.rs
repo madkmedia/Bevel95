@@ -21,7 +21,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use bevel_core::pointer_rule::{self as rule, Action, Arrow, Aside, GaveBack, Kind, Look, Mark, Outcome, Rule, Seen};
-use bevel_core::system_pointers::{self as sp, Decision, Facts, Role, Scheme, Set};
+use bevel_core::system_pointers::{self as sp, Decision, Facts, Role, Scheme};
 use bevel_winkit::log::{log, log_win32};
 use bevel_winkit::util::wide;
 use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS, GetLastError};
@@ -235,7 +235,7 @@ pub fn sync(look: Option<Look>) {
     if let Some(look) = look {
         let changed = STATE.with(|s| s.borrow_mut().logged.replace((decision, look)) != Some((decision, look)));
         if changed {
-            log(&format!("pointers: {} for {} at {}", decision.word(), look.0.title(), grade_words(look.1)));
+            log(&format!("pointers: {} for {} at {} (scheme {})", decision.word(), look.0.title(), grade_words(look.1), look.2));
         }
     }
     let action =
@@ -299,8 +299,8 @@ fn act(action: Action) {
 /// The Windows calls of an apply (`apply_with`), a seam for the tests.
 trait Session {
     type Pointer: Copy;
-    /// Makes the role's pointer of `set` at `factor` (Err: Windows' error number).
-    fn make(&mut self, set: Set, role: Role, factor: i32) -> Result<Self::Pointer, u32>;
+    /// Makes the role's pointer at the chosen size and scheme (Err: Windows' error number).
+    fn make(&mut self, look: Look, role: Role) -> Result<Self::Pointer, u32>;
     /// A pointer made and not handed to Windows.
     fn destroy(&mut self, p: Self::Pointer);
     /// `SetSystemCursor`: true when Windows took it (it owns it from then on).
@@ -321,10 +321,10 @@ enum Applied {
 
 /// All or none: every pointer made first; the mark before the first is handed over; one refused
 /// destroys itself and every one not yet handed over (the rule then gives back the ones handed).
-fn apply_with<S: Session>(s: &mut S, (set, factor): Look) -> Applied {
+fn apply_with<S: Session>(s: &mut S, look: Look) -> Applied {
     let mut made = Vec::with_capacity(Role::ALL.len());
     for (index, role) in Role::ALL.into_iter().enumerate() {
-        match s.make(set, role, factor) {
+        match s.make(look, role) {
             Ok(p) => made.push((role, p)),
             Err(error) => {
                 for (_, p) in made {
@@ -356,8 +356,8 @@ fn apply_with<S: Session>(s: &mut S, (set, factor): Look) -> Applied {
 }
 
 /// The pointer's bytes as Windows makes a pointer of them.
-fn make_pointer(set: Set, role: Role, factor: i32) -> Result<HCURSOR, u32> {
-    let p = sp::picture(set, role, factor);
+fn make_pointer((set, factor, scheme): Look, role: Role) -> Result<HCURSOR, u32> {
+    let p = sp::chosen_picture(set, role, factor, scheme);
     let side = sp::canvas(&p);
     let bytes = if p.is_animated() { sp::ani_bytes(&p) } else { sp::resource_bytes(&p, 0) };
     // SAFETY: a buffer of the length given, holding a cursor resource or an animated cursor.
@@ -375,8 +375,8 @@ struct Live;
 
 impl Session for Live {
     type Pointer = HCURSOR;
-    fn make(&mut self, set: Set, role: Role, factor: i32) -> Result<HCURSOR, u32> {
-        make_pointer(set, role, factor)
+    fn make(&mut self, look: Look, role: Role) -> Result<HCURSOR, u32> {
+        make_pointer(look, role)
     }
     fn destroy(&mut self, p: HCURSOR) {
         // SAFETY: a pointer made here and not handed to Windows.
@@ -410,7 +410,7 @@ fn grade_words(grade: i32) -> String {
 
 /// Puts the look's pointers on, all or none, and says how it went.
 fn apply(look: Look) -> Outcome {
-    let (set, factor) = look;
+    let (set, factor, _) = look;
     let started = Instant::now();
     match apply_with(&mut Live, look) {
         Applied::Done => {
@@ -653,6 +653,7 @@ fn windows_dir() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevel_core::system_pointers::Set;
     use std::cell::{Cell, RefCell};
     use windows_sys::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC, GetDC, ReleaseDC};
 
@@ -668,7 +669,7 @@ mod tests {
                 for role in Role::ALL {
                     let p = sp::picture(set, role, factor);
                     let side = sp::canvas(&p);
-                    let c = make_pointer(set, role, factor).unwrap_or_else(|e| panic!("{set:?} {role:?} x{factor}: {e}"));
+                    let c = make_pointer((set, factor, 0), role).unwrap_or_else(|e| panic!("{set:?} {role:?} x{factor}: {e}"));
                     // SAFETY: the pointer made above; its bitmaps deleted.
                     unsafe {
                         let mut info: ICONINFO = std::mem::zeroed();
@@ -687,6 +688,23 @@ mod tests {
                         }
                         DestroyCursor(c);
                     }
+                }
+            }
+        }
+    }
+
+    /// Create and destroy private handles only. The active cursor is never set.
+    #[test]
+    fn windows_makes_the_named_scheme_pictures() {
+        for set in [Set::Win95, Set::Win98, Set::Win2000, Set::WinXp] {
+            for (scheme, name) in sp::schemes(set).iter().enumerate().skip(1) {
+                for role in Role::ALL {
+                    let p = sp::chosen_picture(set, role, 1, scheme);
+                    let c = make_pointer((set, 1, scheme), role).unwrap_or_else(|e| panic!("{set:?} {name} {role:?}: {e}"));
+                    let hot = with_cursor(c, |info| (info.xHotspot as i32, info.yHotspot as i32));
+                    // SAFETY: made for this role, never handed over.
+                    unsafe { DestroyCursor(c) };
+                    assert_eq!(hot, Some(p.hot), "{set:?} {name} {role:?}");
                 }
             }
         }
@@ -739,7 +757,7 @@ mod tests {
 
     impl Session for Fake {
         type Pointer = usize;
-        fn make(&mut self, _: Set, _: Role, _: i32) -> Result<usize, u32> {
+        fn make(&mut self, _: Look, _: Role) -> Result<usize, u32> {
             if self.fail_make_at == Some(self.made) {
                 self.calls.push(format!("make {} failed", self.made));
                 return Err(8);
@@ -776,18 +794,18 @@ mod tests {
     #[test]
     fn an_apply_is_all_or_none() {
         let mut ok = Fake::default();
-        assert_eq!(apply_with(&mut ok, (Set::Win98, 1)), Applied::Done);
+        assert_eq!(apply_with(&mut ok, (Set::Win98, 1, 0)), Applied::Done);
         assert_eq!(ok.calls[14], "mark");
         assert!(ok.calls[..14].iter().all(|c| c.starts_with("make")) && ok.calls[15..].iter().all(|c| c.starts_with("hand")));
         assert!(ok.alive.is_empty());
         let mut not_made = Fake { fail_make_at: Some(6), ..Fake::default() };
-        assert_eq!(apply_with(&mut not_made, (Set::Win7, 2)), Applied::NotMade { index: 6, error: 8 });
+        assert_eq!(apply_with(&mut not_made, (Set::Win7, 2, 0)), Applied::NotMade { index: 6, error: 8 });
         assert!(!not_made.calls.iter().any(|c| c == "mark" || c.starts_with("hand")), "nothing handed, no mark");
         assert_eq!(not_made.calls.iter().filter(|c| c.starts_with("destroy")).count(), 6);
         assert!(not_made.alive.is_empty());
         for at in [0, 5, 13] {
             let mut refused = Fake { refuse_at: Some(at), ..Fake::default() };
-            assert_eq!(apply_with(&mut refused, (Set::Win2000, 3)), Applied::Refused { index: at });
+            assert_eq!(apply_with(&mut refused, (Set::Win2000, 3, 0)), Applied::Refused { index: at });
             let mark = refused.calls.iter().position(|c| c == "mark").unwrap();
             let first_hand = refused.calls.iter().position(|c| c.starts_with("hand") || c.starts_with("refused")).unwrap();
             assert!(mark < first_hand, "the mark before the first pointer goes on");
@@ -816,8 +834,8 @@ mod tests {
                 true
             }
         }
-        let a = (Set::Win98, 1);
-        let b = (Set::Win2000, 1);
+        let a = (Set::Win98, 1, 0);
+        let b = (Set::Win2000, 1, 0);
         let seen = |now, want| Seen { now, want: Some(want), setting: None, decision: Decision::On, arrow: Arrow::NotLooked };
         let to_outcome = |applied| match applied {
             Applied::Done => Outcome::Done { arrow: Some(1) },
@@ -965,12 +983,12 @@ mod tests {
 
     impl Session for LeakSession {
         type Pointer = HCURSOR;
-        fn make(&mut self, set: Set, role: Role, factor: i32) -> Result<HCURSOR, u32> {
+        fn make(&mut self, look: Look, role: Role) -> Result<HCURSOR, u32> {
             if self.fail_at == Some(self.made) {
                 return Err(8);
             }
             self.made += 1;
-            make_pointer(set, role, factor)
+            make_pointer(look, role)
         }
         fn destroy(&mut self, p: HCURSOR) {
             // SAFETY: made above.
@@ -990,7 +1008,7 @@ mod tests {
 
     /// Twenty rounds of every way an apply can go (all made and taken, all made and one refused at
     /// the start, the middle or the end, one that cannot be made in the middle: build all, then
-    /// destroy), for a one-bit look and Windows 7's coloured and animated one, and twenty looks at the
+    /// destroy), for 98's hourglasses and 7's Aero cursors, and twenty looks at the
     /// arrow (`arrow_fingerprint`, whose bitmaps are deleted), leave no GDI or USER object behind.
     #[test]
     #[ignore = "run alone by making_pointers_and_looking_at_the_arrow_leak_nothing"]
@@ -1008,10 +1026,10 @@ mod tests {
             (None, Some(7), Applied::NotMade { index: 7, error: 8 }),
         ];
         let round = || {
-            for set in [Set::Win98, Set::Win7] {
+            for look in [(Set::Win98, 2, 2), (Set::Win7, 2, 0)] {
                 for (refuse_at, fail_at, expected) in rows {
                     let mut s = LeakSession { refuse_at, fail_at, made: 0, handed: 0 };
-                    assert_eq!(apply_with(&mut s, (set, 2)), expected);
+                    assert_eq!(apply_with(&mut s, look), expected);
                 }
             }
             let _ = arrow_fingerprint();
@@ -1036,7 +1054,7 @@ mod tests {
     #[ignore = "reads this PC's Windows' own arrow file; run by hand"]
     fn sevens_arrow_differs_from_windows_own() {
         use windows_sys::Win32::UI::WindowsAndMessaging::{IMAGE_CURSOR, LR_LOADFROMFILE, LoadImageW};
-        let seven = make_pointer(Set::Win7, Role::Arrow, 1).unwrap();
+        let seven = make_pointer((Set::Win7, 1, 0), Role::Arrow).unwrap();
         let file = wide(&format!("{}\\Cursors\\aero_arrow.cur", windows_dir()));
         // SAFETY: a null-terminated path; the pointer made is destroyed below (never handed over).
         let own = unsafe { LoadImageW(null_mut(), file.as_ptr(), IMAGE_CURSOR, 0, 0, LR_LOADFROMFILE | LR_DEFAULTCOLOR) } as HCURSOR;

@@ -1485,6 +1485,19 @@ mod tests {
     }
 
     #[test]
+    fn mouse_properties_can_be_found_without_replacing_windows_mouse_settings() {
+        let ours = Some(Action::MouseProperties);
+        for term in ["mouse properties", "pointer scheme", "cursor", "p"] {
+            let w = typed(Era::Win98, term);
+            assert!(w.found.iter().any(|&i| w.programs[i].command == ours), "{term}");
+        }
+        let w = typed(Era::Win98, "mouse");
+        let commands = w.found.iter().map(|&i| w.programs[i].command).collect::<Vec<_>>();
+        assert!(commands.contains(&ours));
+        assert!(commands.contains(&Some(Action::Windows(crate::quick::Place::Mouse))));
+    }
+
+    #[test]
     fn commands_show_once_something_typed_matches_them() {
         // Nothing typed: the programs only, as before.
         let w = FindWindow::new(Era::Win98, programs(&menu()), true);
@@ -1520,7 +1533,8 @@ mod tests {
         assert!(rows(&w).iter().all(|(_, f)| f == "Bevel95"));
         assert_eq!(rows(&w)[0].0, "Bevel95 Settings", "its name begins with it");
         assert_eq!(w.selected().unwrap().command, Some(Action::Bar(crate::bar_menu::BarCommand::Settings)));
-        assert_eq!(status(w.found.len()), "42 item(s) found", "with Check for updates (brief 100), Monitor Lines (brief 102), 3.1, XP, Vista and 7, My Documents");
+        assert!(names(&w).iter().any(|name| name == "Mouse Properties"));
+        assert_eq!(status(w.found.len()), "43 item(s) found", "including Mouse Properties");
         // Monitor Lines by its other words (brief 102), its four by their names' order.
         let lines = ["Monitor Lines Light", "Monitor Lines Medium", "Monitor Lines Off", "Monitor Lines Strong"];
         for word in ["crt", "scanlines", "lines", "monitor lines"] {

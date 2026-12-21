@@ -65,6 +65,7 @@ pub mod mail;
 pub mod maximized;
 pub mod minefield;
 pub mod monitor_lines;
+pub mod mouse;
 pub mod notepad;
 pub mod notify_icons;
 pub mod own_icons;

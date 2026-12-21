@@ -33,6 +33,7 @@ mod html_help;
 mod icon_pack;
 mod internet;
 mod mail;
+mod mouse;
 mod notepad;
 mod paint;
 mod paint_cursors;
@@ -156,6 +157,7 @@ const GROUPS: &[&[Entry]] = &[
     winhelp::ENTRIES,
     calculator::ENTRIES,
     mail::ENTRIES,
+    mouse::ENTRIES,
     notepad::ENTRIES,
     paint::ENTRIES,
     paint_cursors::ENTRIES,
@@ -199,6 +201,7 @@ pub fn entries() -> impl Iterator<Item = &'static Entry> {
 /// name starts with one of these, except those of `IN_EVERY_PROGRAM`. Chosen by measurement
 /// (2026-12-02, `private/probes/artfile`): what all or several programs carried alike.
 pub const IN_FILE: &[&str] = &[
+    "pointer/schemes",
     // The XP and 7 styles: the classic looks need none of it.
     "xp/",
     "xp4/",

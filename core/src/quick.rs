@@ -32,6 +32,8 @@ pub enum Action {
     MonitorLines(Strength),
     /// One of Windows' own places (brief 128): the Recycle Bin, or a page of Windows' Settings.
     Windows(Place),
+    /// Separate from Windows Settings > Mouse.
+    MouseProperties,
 }
 
 /// Windows' own places Quick Search opens (brief 128; the owner: "You can't search for the recycle
@@ -262,6 +264,13 @@ pub fn commands() -> Vec<Command> {
         };
         Command { name: name.to_string(), words, action: Action::Windows(place), key, folder: place.folder() }
     }));
+    out.push(Command {
+        name: "Mouse Properties".to_string(),
+        words: &["pointers", "cursor", "mouse buttons", "double click", "pointer speed", "pointer scheme"],
+        action: Action::MouseProperties,
+        key: "bevel95:mouse-properties".to_string(),
+        folder: FOLDER,
+    });
     out
 }
 
@@ -274,6 +283,7 @@ pub fn commands_under(style: BarStyle) -> Vec<Command> {
         .into_iter()
         .filter(|c| match c.action {
             Action::Colors(_) => style == BarStyle::Classic,
+            Action::MouseProperties => matches!(style, BarStyle::Classic | BarStyle::Xp),
             Action::Bar(b) => b.shows_nothing_under(style).is_none(),
             _ => true,
         })
@@ -386,7 +396,7 @@ pub fn picture_in(era: Era, xp: bool, action: Action) -> Option<Icon> {
             Action::Bar(ShutDown) => {
                 return Some(crate::luna::icon_of(const { crate::art::pic("xp4/icon/turn-off-16", crate::art::Look::WinXp) }.bytes(), 16));
             }
-            Action::Bar(AdjustDateTime | AddRemovePrograms) => return Some(icon(XpIcon::ControlPanel, 16)),
+            Action::Bar(AdjustDateTime | AddRemovePrograms) | Action::MouseProperties => return Some(icon(XpIcon::ControlPanel, 16)),
             Action::Windows(Place::RecycleBin) => return Some(icon(XpIcon::RecycleEmpty, 16)),
             Action::Windows(Place::WindowsUpdate) => {}
             Action::Windows(_) => return Some(icon(XpIcon::ControlPanel, 16)),
@@ -398,7 +408,7 @@ pub fn picture_in(era: Era, xp: bool, action: Action) -> Option<Icon> {
         Action::Bar(Run) => crate::icons::start_icon_small(era, StartEntry::Run),
         Action::Bar(ShutDown) => crate::icons::start_icon_small(era, StartEntry::ShutDown),
         Action::Bar(Properties | SwitchToWindowsTaskbar) => crate::icons::target_icon(era, Target::BarSettings),
-        Action::Bar(AdjustDateTime) => Some(window_icons::icon(era, ClassicWindow::ControlPanel)),
+        Action::Bar(AdjustDateTime) | Action::MouseProperties => Some(window_icons::icon(era, ClassicWindow::ControlPanel)),
         Action::Bar(Explorer) => Some(crate::folder::tree_art::explorer(era)),
         Action::Bar(MyComputer) => Some(window_icons::icon(era, ClassicWindow::MyComputer)),
         // The applet's own small picture (APPWIZ.CPL's icon 1500, alike in 95, 98 and 2000).
@@ -455,7 +465,7 @@ pub fn sharp_picture(era: Era, style: BarStyle, action: Action, n: i32) -> Sharp
             Action::Bar(Explorer) => Sharp::Own(icon(XpIcon::WindowsExplorer, n)),
             Action::Bar(MyComputer) => Sharp::Own(icon(XpIcon::MyComputer, n)),
             Action::Bar(MyDocuments) => Sharp::Own(icon(XpIcon::MyDocuments, n)),
-            Action::Bar(AdjustDateTime | AddRemovePrograms) => Sharp::Own(icon(XpIcon::ControlPanel, n)),
+            Action::Bar(AdjustDateTime | AddRemovePrograms) | Action::MouseProperties => Sharp::Own(icon(XpIcon::ControlPanel, n)),
             Action::Windows(Place::RecycleBin) => Sharp::Own(icon(XpIcon::RecycleEmpty, n)),
             Action::Windows(Place::WindowsUpdate) => smooth(),
             Action::Windows(_) => Sharp::Own(icon(XpIcon::ControlPanel, n)),
@@ -520,6 +530,11 @@ mod tests {
     /// under 7 not the desktop's two rows either, as the Bevel95 menu greys them.
     #[test]
     fn rows_that_do_nothing_under_a_style_are_not_listed() {
+        for style in [BarStyle::Classic, BarStyle::Xp, BarStyle::Seven, BarStyle::Vista, BarStyle::Win31] {
+            let list = commands_under(style);
+            assert!(list.iter().any(|c| c.action == Action::Windows(Place::Mouse)));
+            assert_eq!(list.iter().any(|c| c.action == Action::MouseProperties), matches!(style, BarStyle::Classic | BarStyle::Xp));
+        }
         assert_eq!(commands_under(BarStyle::Classic).len(), commands().len());
         for style in [BarStyle::Xp, BarStyle::Seven] {
             let under = commands_under(style);
@@ -636,6 +651,7 @@ mod tests {
                 "Date & time",
                 "Storage",
                 "About",
+                "Mouse Properties",
             ]
         );
         // Names and keys are unique; keys are never a file.

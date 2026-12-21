@@ -834,6 +834,10 @@ const HELP_WIN95: Rows = Rows { w: 22, h: 19, palette: &[], rows: &[
 // help of Windows 7: Windows 7 SP1 disc, install.wim image 4, Windows\Cursors\aero_helpsel.cur (the default scheme "Windows Aero"); hot spot (0, 0) in the 21x23 cut of the 32-pixel picture, (1, 2) in the 30x33 cut of the 48-pixel picture.
 #[rustfmt::skip]
 pub(crate) const ENTRIES: &[Entry] = &[
+    // Mouse Properties. Each PC's own installed scheme list and 32 px USER
+    // cursor resources, CUR and ANI pictures. Equal records share the same
+    // offset, including every picture of Windows 2000 and XP.
+    Entry { what: "pointer/schemes", looks: &[Look::Win95, Look::Win98, Look::Win2000, Look::WinXp], depth: TrueColor, art: Art::Bytes(include_bytes!("../assets/pointer-schemes.idx")) },
     Entry { what: "pointer/arrow", looks: &[Look::Win95, Look::Win98], depth: TrueColor, art: Art::Rows(&ARROW_WIN95) },
     Entry { what: "pointer/arrow/hot", looks: &[Look::Win95, Look::Win98], depth: TrueColor, art: Art::Colors(&[0x0B13_0000]) },
     Entry { what: "pointer/arrow", looks: &[Look::Win2000, Look::WinXp], depth: TrueColor, art: Art::Rows(&ARROW_WIN2000) },

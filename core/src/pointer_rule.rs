@@ -21,8 +21,8 @@
 use crate::system_pointers::{Decision, Set};
 
 /// Whose pointers at which grade (`system_pointers::grade`: the whole factor, or Windows 7's drawn
-/// sharp at the size).
-pub type Look = (Set, i32);
+/// sharp at the size) and which scheme within that look.
+pub type Look = (Set, i32, usize);
 
 /// While the look's pointers are on, the arrow is looked at this often (milliseconds), and two
 /// applies are at least this far apart.
@@ -385,8 +385,8 @@ mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
 
-    const A: Look = (Set::Win98, 2);
-    const B: Look = (Set::Win2000, 2);
+    const A: Look = (Set::Win98, 2, 0);
+    const B: Look = (Set::Win2000, 2, 0);
 
     fn seen(now: u64, want: Option<Look>, arrow: Arrow) -> Seen {
         Seen { now, want, setting: None, decision: Decision::On, arrow }
@@ -399,6 +399,13 @@ mod tests {
         assert_eq!(r.applied(Outcome::Done { arrow: Some(7) }, now), Action::Nothing);
         assert!(r.ours() && r.on() == Some(look));
         r
+    }
+
+    #[test]
+    fn another_scheme_at_the_same_size_is_a_fresh_choice() {
+        let mut r = on_at(A, 0);
+        let next = (A.0, A.1, 1);
+        assert_eq!(r.step(seen(10, Some(next), Arrow::NotLooked)), Action::Apply(next, Kind::Fresh));
     }
 
     #[test]
@@ -482,8 +489,8 @@ mod tests {
         // Another size of the same Windows.
         let mut r = aside();
         assert_eq!(
-            r.step(seen(7_000, Some((Set::Win98, 3)), Arrow::NotLooked)),
-            Action::Apply((Set::Win98, 3), Kind::Fresh)
+            r.step(seen(7_000, Some((Set::Win98, 3, 0)), Arrow::NotLooked)),
+            Action::Apply((Set::Win98, 3, 0), Kind::Fresh)
         );
         // The setting changed (the person ticked "yes" where it was the default).
         let mut r = aside();
