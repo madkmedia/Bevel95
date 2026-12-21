@@ -372,6 +372,7 @@ fn register_messages() {
     // Posted by the keyboard hook's thread at Win+E (2026-12-09) and Win+number (2026-12-19):
     // registered before the hook runs.
     keys::WM_EXPLORE.id();
+    keys::WM_RUN.id();
     keys::WM_WIN_NUMBER.id();
 }
 
@@ -7948,6 +7949,16 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         find_window::WM_FIND_PROGRAMS_READ => {
             find_window::programs_read();
+            return 0;
+        }
+        m if m == keys::WM_RUN.id() => {
+            let style = with_app(|app| app.bar_style);
+            if ours() {
+                popup::close(false);
+                volume_popup::close(false);
+                crate::find_window::close_for_a_press();
+            }
+            dialogs::run_key(style.filter(|_| ours()), wparam != 0);
             return 0;
         }
         // Windows key + E, taken by the keyboard hook (2026-12-09): asked again here, as the look

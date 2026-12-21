@@ -38,7 +38,7 @@ use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORY
 use windows_sys::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OPENFILENAMEW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetWindowPlacement, GetWindowRect, IsIconic, IsZoomed, PostMessageW, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE,
-    SW_MINIMIZE, SW_SHOWNORMAL, ShowWindow, WINDOWPLACEMENT, WM_SYSCOMMAND,
+    SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, ShowWindow, WINDOWPLACEMENT, WM_SYSCOMMAND,
 };
 
 /// Program Manager's window and what it remembers.
@@ -625,5 +625,22 @@ fn main() {
     if !bevel_winkit::off_thread::run("program manager groups", groups::read, groups_read) {
         log("Program Manager: its groups could not be read");
     }
-    kit::run_until_closed::<Pm>();
+    kit::run_with_command::<Pm>(Some((kit::PROGRAM_MANAGER_RUN.id(), run_from_bar)));
+}
+
+fn run_from_bar() {
+    if !look::bar_style().is_bar_less() || kit::hwnd::<BoxHost>().is_some() {
+        return;
+    }
+    if let Some(w) = hwnd() {
+        // SAFETY: Program Manager's own window. Avoid positioning Run at
+        // the offscreen coordinates of a minimized window.
+        unsafe {
+            if IsIconic(w) != 0 {
+                ShowWindow(w, SW_RESTORE);
+            }
+        }
+        bevel_winkit::util::take_focus(w);
+        open_run();
+    }
 }

@@ -218,6 +218,65 @@ impl Hosted for DialogHost {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum RunTarget {
+    Windows,
+    ProgramManager,
+    Bar,
+}
+
+fn run_target(style: Option<bevel_core::theme::BarStyle>, shift: bool) -> RunTarget {
+    use bevel_core::theme::BarStyle;
+    match style {
+        None => RunTarget::Windows,
+        Some(_) if shift => RunTarget::Windows,
+        Some(BarStyle::Win31) => RunTarget::ProgramManager,
+        Some(BarStyle::Classic | BarStyle::Xp | BarStyle::Vista | BarStyle::Seven) => RunTarget::Bar,
+    }
+}
+
+/// Win+R never submits a command. Leave a partly typed command in place.
+pub fn run_key(style: Option<bevel_core::theme::BarStyle>, shift: bool) {
+    match run_target(style, shift) {
+        RunTarget::Bar => {
+            if kit::with::<DialogHost, _>(|h| h.form.dialog.kind == DialogKind::Run) == Some(true)
+                && let Some(hwnd) = kit::hwnd::<DialogHost>()
+            {
+                bevel_winkit::util::take_focus(hwnd);
+            } else {
+                open(DialogKind::Run);
+            }
+            return;
+        }
+        RunTarget::ProgramManager => {
+            if let Some(hwnd) = crate::win31::progman_window() {
+                // SAFETY: this copy's Program Manager. No data is sent.
+                let posted = unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(hwnd, kit::PROGRAM_MANAGER_RUN.id(), 0, 0)
+                };
+                if posted != 0 {
+                    return;
+                }
+                crate::log::log_win32("Win+R: Program Manager could not be reached");
+            }
+        }
+        RunTarget::Windows => {}
+    }
+    // Explorer's Run shell item. Shift+Win+R itself is Snipping Tool's key.
+    crate::windows_own::open("shell:::{2559A1F3-21D7-11D4-BDAF-00C04F60B9F0}");
+}
+
+#[test]
+fn shift_always_chooses_windows_run() {
+    use bevel_core::theme::BarStyle::*;
+    for style in [Classic, Xp, Seven, Vista, Win31] {
+        let own = if style == Win31 { RunTarget::ProgramManager } else { RunTarget::Bar };
+        assert_eq!(run_target(Some(style), false), own);
+        assert_eq!(run_target(Some(style), true), RunTarget::Windows);
+    }
+    assert_eq!(run_target(None, false), RunTarget::Windows);
+}
+
 /// Opens a dialog (closing one that is already open).
 pub fn open(kind: DialogKind) {
     open_choosing(kind, None);

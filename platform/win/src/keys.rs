@@ -26,7 +26,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_CONTROL, VK_ESCAPE,
-    VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    VK_E, VK_LWIN, VK_MENU, VK_R, VK_RWIN, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, PM_NOREMOVE, PeekMessageW,
@@ -58,10 +58,11 @@ pub static WM_EXPLORE: crate::util::Private = crate::util::Private::new("Bevel95
 static EXPLORE: AtomicBool = AtomicBool::new(false);
 /// An E press was taken: its repeats and its release are swallowed too.
 static E_TAKEN: AtomicBool = AtomicBool::new(false);
+pub static WM_RUN: crate::util::Private = crate::util::Private::new("Bevel95.Bar.Run");
+static R_TAKEN: AtomicBool = AtomicBool::new(false);
 /// A mask key for a taken Win+E is posted to the hook's thread and not sent yet: a Windows key's
 /// release arriving meanwhile is held back and sent after the mask (`WM_RELEASE_WIN`).
 static MASK_PENDING: AtomicBool = AtomicBool::new(false);
-const VK_E: u16 = 0x45;
 
 /// Posted to the bar: Windows key + a number was taken (GitHub issue 78, 2026-12-19): wParam
 /// `bevel_core::win_number::pack` (the slot and the keys held). The hook only posts it; the bar acts.
@@ -147,6 +148,7 @@ pub fn set_active(active: bool) {
     ACTIVE.store(active, Ordering::SeqCst);
     WIN_DOWN.store(false, Ordering::SeqCst);
     E_TAKEN.store(false, Ordering::SeqCst);
+    R_TAKEN.store(false, Ordering::SeqCst);
     MASK_PENDING.store(false, Ordering::SeqCst);
     // (While the bar does not show the hook passes everything: a taken number's release then reaches
     // the window in front without its press, which is harmless; its mark must not swallow the next
@@ -184,7 +186,7 @@ pub fn set_explore(on: bool) {
     EXPLORE.store(on, Ordering::Relaxed);
 }
 
-/// One E key event as the hook sees it, for `decide_e`.
+/// One letter event. Win+R shares Win+E's press and release rules.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EPress {
     /// Our bar is showing (`set_active`).
@@ -209,7 +211,7 @@ pub struct EPress {
     pub taken: bool,
 }
 
-/// What the hook does with an E key event.
+/// What the hook does with a letter key event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EDecision {
     /// Windows and the program in front get it untouched.
@@ -243,6 +245,16 @@ pub fn decide_e(e: EPress) -> EDecision {
         return EDecision::Pass;
     }
     EDecision::Take
+}
+
+/// Every current look has Run (3.1 through Program Manager). Shift must
+/// explicitly ask for the shell's Run item: passing the keys through would
+/// start a video snip on recent Windows 11 builds.
+fn decide_r(press: EPress) -> EDecision {
+    if press.injected {
+        return EDecision::Pass;
+    }
+    decide_e(EPress { explore: true, shift: false, ..press })
 }
 
 /// One key event for SendInput.
@@ -299,8 +311,9 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
                 return 1;
             }
         }
-        // Windows key + E (2026-12-09): Bevel95's own Windows Explorer, under the rule of `decide_e`.
-        if k.vkCode == u32::from(VK_E) {
+        if k.vkCode == u32::from(VK_E) || k.vkCode == u32::from(VK_R) {
+            let run = k.vkCode == u32::from(VK_R);
+            let taken = if run { &R_TAKEN } else { &E_TAKEN };
             // SAFETY: plain queries (the state from before this key event).
             let held = |key: u16| unsafe { GetAsyncKeyState(i32::from(key)) } < 0;
             let up = matches!(wparam as u32, WM_KEYUP | WM_SYSKEYUP);
@@ -313,12 +326,13 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
                 ctrl: held(VK_CONTROL),
                 alt: held(VK_MENU),
                 shift: held(VK_SHIFT),
-                e_was_down: held(VK_E),
-                taken: E_TAKEN.load(Ordering::Relaxed),
+                e_was_down: held(k.vkCode as u16),
+                taken: taken.load(Ordering::Relaxed),
             };
-            match decide_e(press) {
+            let decision = if run { decide_r(press) } else { decide_e(press) };
+            match decision {
                 EDecision::Take => {
-                    E_TAKEN.store(true, Ordering::Relaxed);
+                    taken.store(true, Ordering::Relaxed);
                     // The Windows key's release then goes on (neither Start menu opens): after the mask,
                     // held back if it comes before the mask is sent (`MASK_PENDING`).
                     OTHER_KEY.store(true, Ordering::Relaxed);
@@ -326,20 +340,21 @@ unsafe extern "system" fn hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRE
                     // SAFETY: a message to this thread's own queue, and one to our own bar window.
                     unsafe {
                         PostThreadMessageW(GetCurrentThreadId(), WM_MASK, 0, 0);
-                        PostMessageW(BAR.load(Ordering::SeqCst) as HWND, WM_EXPLORE.id(), 0, 0);
+                        let (message, arg) = if run { (WM_RUN.id(), usize::from(press.shift)) } else { (WM_EXPLORE.id(), 0) };
+                        PostMessageW(BAR.load(Ordering::SeqCst) as HWND, message, arg, 0);
                     }
                     return 1;
                 }
                 EDecision::Swallow => {
                     if up {
-                        E_TAKEN.store(false, Ordering::Relaxed);
+                        taken.store(false, Ordering::Relaxed);
                     }
                     return 1;
                 }
                 EDecision::Stale => {
-                    E_TAKEN.store(false, Ordering::Relaxed);
+                    taken.store(false, Ordering::Relaxed);
                     static STALE: AtomicU32 = AtomicU32::new(0);
-                    bevel_winkit::log::counted(&STALE, "Win+E: a taken E's release was never seen; the next E goes on as typed");
+                    bevel_winkit::log::counted(&STALE, "Win+E or Win+R: missed the release, passing the next letter through");
                 }
                 EDecision::Pass => {}
             }
@@ -446,6 +461,25 @@ mod tests {
     /// A fresh, typed press of E with a Windows key held, the bar showing and Win+E Bevel95's.
     fn win_e() -> EPress {
         EPress { active: true, explore: true, win: true, ..EPress::default() }
+    }
+
+    #[test]
+    fn run_is_independent_of_the_folder_setting_and_takes_shift_for_native_run() {
+        use super::decide_r;
+        let r = EPress { explore: false, ..win_e() };
+        assert_eq!(decide_r(r), EDecision::Take);
+        assert_eq!(decide_r(EPress { shift: true, ..r }), EDecision::Take);
+        for pass in [
+            EPress { active: false, ..r }, EPress { ctrl: true, ..r }, EPress { alt: true, ..r },
+            EPress { win: false, ..r }, EPress { injected: true, ..r }, EPress { e_was_down: true, ..r },
+            EPress { injected: true, up: true, taken: true, ..r },
+        ] {
+            assert_eq!(decide_r(pass), EDecision::Pass);
+        }
+        let held = EPress { taken: true, ..r };
+        assert_eq!(decide_r(held), EDecision::Swallow);
+        assert_eq!(decide_r(EPress { win: false, up: true, ..held }), EDecision::Swallow);
+        assert_eq!(decide_r(EPress { win: false, ..held }), EDecision::Stale);
     }
 
     /// Win+E (2026-12-09): every combination of Ctrl, Alt and Shift; only the plain chord is taken.

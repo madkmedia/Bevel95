@@ -2060,18 +2060,32 @@ pub fn ensure_class() {
     }
 }
 
+/// File > Run in the 3.1 program. Only that program listens for this message.
+pub static PROGRAM_MANAGER_RUN: crate::util::Private = crate::util::Private::new("Bevel95.ProgramManager.Run");
+
 /// Runs Windows' messages until the window of kind `H` is closed (for Bevel95 Setup, which
 /// comes before the bar and its message loop, and for a program's main window).
 pub fn run_until_closed<H: Hosted>() {
+    run_with_command::<H>(None);
+}
+
+/// A companion can also accept a registered command on its main window.
+pub fn run_with_command<H: Hosted>(command: Option<(u32, fn())>) {
     let mut msg = windows_sys::Win32::UI::WindowsAndMessaging::MSG::default();
     let _session = perf::Session::start();
-    while hwnd::<H>().is_some() {
+    while let Some(window) = hwnd::<H>() {
         // SAFETY: the standard message loop.
         unsafe {
             if windows_sys::Win32::UI::WindowsAndMessaging::GetMessageW(&mut msg, null_mut(), 0, 0) <= 0 {
                 break;
             }
             let _event = perf::event(&msg, false);
+            if let Some((id, perform)) = command
+                && msg.hwnd == window && msg.message == id
+            {
+                perform();
+                continue;
+            }
             windows_sys::Win32::UI::WindowsAndMessaging::TranslateMessage(&msg);
             windows_sys::Win32::UI::WindowsAndMessaging::DispatchMessageW(&msg);
         }
