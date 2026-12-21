@@ -451,14 +451,14 @@ pub fn paint_address(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, ch: &Ch
     let (tx, ty) = (tx - inside.x, ty - inside.y);
     let mut text = Framebuffer::new((text_clip.w - tx).max(0), text_clip.h, WHITE);
     let sx = -a.scroll;
-    font.draw(&mut text, sx, ty, a.text, BLACK);
+    font.draw_input(&mut text, sx, ty, a.text, BLACK);
     let width = |chars: usize| font.measure(&a.text.chars().take(chars).collect::<String>());
     if let Some((s, e)) = a.selection.filter(|(s, e)| s != e) {
         let (s, e) = (s.min(e), s.max(e));
         let (x0, x1) = (sx + width(s), sx + width(e));
         text.fill(Rect::new(x0, ty, x1 - x0, font.height), HOT);
         let chosen: String = a.text.chars().skip(s).take(e - s).collect();
-        font.draw(&mut text, x0, ty, &chosen, WHITE);
+        font.draw_input(&mut text, x0, ty, &chosen, WHITE);
     }
     if let Some(k) = a.caret {
         text.vline(sx + width(k), ty, font.height, BLACK);

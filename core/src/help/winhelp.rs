@@ -585,14 +585,14 @@ impl HelpTopics {
             let mut edit = Framebuffer::new(EDIT.w - 6, 16, rgb(0xffffff));
             let caret = f.measure(&self.query[..self.caret]);
             let x = 0.min(edit.width - 2 - caret);
-            f.draw(&mut edit, x, 1, &self.query, c.text);
+            f.draw_input(&mut edit, x, 1, &self.query, c.text);
             // The selection, as Windows' edit box draws it (brief 99).
             let (s, e) = (self.caret.min(self.anchor).min(self.query.len()), self.caret.max(self.anchor).min(self.query.len()));
             if self.focus == Part::Query && s != e {
                 let sx = x + f.measure(&self.query[..s]);
                 let part = &self.query[s..e];
                 edit.fill(Rect::new(sx, 1, f.measure(part), f.height), c.menu_highlight);
-                f.draw(&mut edit, sx, 1, part, c.menu_highlight_text);
+                f.draw_input(&mut edit, sx, 1, part, c.menu_highlight_text);
             }
             if self.focus == Part::Query && self.blink {
                 edit.vline(x + caret, 1, f.height, c.text);

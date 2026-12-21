@@ -52,6 +52,8 @@ pub struct LetterOp {
     /// pen before any scroll), `width` that room's width, `clip` the field's inside; laid at the final
     /// size unshrunk, with its own scroll, selection and caret (`lay_field`).
     pub field: Option<FieldLine>,
+    /// Keep the editor's order on replay, including ordinary text runs in a rename box.
+    input: bool,
     /// Not letters: a small picture whose box is `width` x this height (1x) at `at`, and its picture at
     /// the final size (`note_picture`), laid centred in the box times the size (2026-12-19: Quick
     /// Search's rows above size 1, until then their 16 px pictures enlarged in blocks).
@@ -364,6 +366,7 @@ fn picture_op(fb: &Framebuffer, Rect { x, y, w, h }: Rect, big: &crate::fb::Icon
         focus: None,
         dots: None,
         field: None,
+        input: false,
         picture: Some((big.clone(), h)),
         column: false,
         tahoma: false,
@@ -409,6 +412,16 @@ fn lay_picture(big: &mut Framebuffer, pic: &crate::fb::Icon, r: Rect, scale: Sca
 #[allow(clippy::too_many_arguments)] // a line of letters as `Font` draws it, and where it may show
 pub(crate) fn note(fb: &Framebuffer, font: &Font, x: i32, y: i32, text: &str, color: u32, clip_left: i32, composited: bool) -> bool {
     note_line(fb, font, x, y, text, color, clip_left, composited, None)
+}
+
+/// A Hebrew label just noted by Font::draw_label. Lay its underline with
+/// the final glyphs, where the visual advance can differ from the 1x one.
+pub(crate) fn underline_last(key: usize) {
+    NOTED.with(|ops| {
+        if let Some(op) = ops.borrow_mut().as_mut().and_then(|v| v.last_mut()) {
+            op.access_key = Some(key);
+        }
+    });
 }
 
 /// Computer group names use a 15 px base, independent of ordinary labels.
@@ -478,6 +491,7 @@ fn note_line(fb: &Framebuffer, font: &Font, x: i32, y: i32, text: &str, color: u
         focus: None,
         dots: None,
         field: None,
+        input: crate::text::bidi::in_input(),
         picture: None,
         column: room.is_some(),
         tahoma: name.starts_with("Tahoma"),
@@ -527,6 +541,7 @@ pub(crate) fn note_field(fb: &Framebuffer, font: &Font, x: i32, y: i32, text: &s
         focus: None,
         dots: None,
         field: Some(field),
+        input: true,
         picture: None,
         column: false,
         tahoma: name.starts_with("Tahoma"),
@@ -549,6 +564,7 @@ pub(crate) fn note_field(fb: &Framebuffer, font: &Font, x: i32, y: i32, text: &s
 /// the pen's start (the text's room's start times the size, less the field's own scroll at that
 /// size) and the cell's top, and the caret's column on the screen.
 pub fn laid_field(op: &LetterOp, field: &FieldLine, scale: Scale) -> (&'static Font, f64, (i32, i32), i32) {
+    let _links = op.vista.then(crate::text::vista_links);
     let s = f64::from(scale.quarters()) / 4.0;
     let font = op_sheet(op, scale);
     let f = 1.0;
@@ -637,6 +653,7 @@ fn note_focus_as(fb: &Framebuffer, r: Rect, xor: u32, dots: Option<(u32, bool)>)
         focus: Some((r.w, r.h)),
         dots,
         field: None,
+        input: false,
         picture: None,
         column: false,
         tahoma: false,
@@ -764,6 +781,7 @@ fn op_sheet(op: &LetterOp, scale: Scale) -> &'static Font {
 /// A recorded advance locates ink. Only an explicit cell width constrains
 /// a line. Never derive a scale factor from the width of the string.
 pub fn laid_text(op: &LetterOp, scale: Scale) -> (&'static Font, f64, (i32, i32), std::borrow::Cow<'_, str>) {
+    let _links = op.vista.then(crate::text::vista_links);
     use std::borrow::Cow;
     let s = f64::from(scale.quarters()) / 4.0;
     let font = op_sheet(op, scale);
@@ -791,6 +809,8 @@ pub fn laid_text(op: &LetterOp, scale: Scale) -> (&'static Font, f64, (i32, i32)
 /// Draws every noted line over `big` (the window's picture at `scale`), each within its clip.
 pub fn lay(big: &mut Framebuffer, ops: &[LetterOp], scale: Scale) {
     for op in ops {
+        let _links = op.vista.then(crate::text::vista_links);
+        let _input = op.input.then(crate::text::bidi::input);
         let clip = scale.rect(op.shown());
         if let Some((w, h)) = op.focus {
             focus_at(big, Rect::new(op.at.0, op.at.1, w, h), scale, clip, op.color, op.dots);
@@ -818,9 +838,8 @@ pub fn lay(big: &mut Framebuffer, ops: &[LetterOp], scale: Scale) {
         }
         let (font, f, at, text) = laid_text(op, scale);
         crate::seven4::bar::draw_letters_as(big, font, f, false, &text, at, op.color, clip, op.composited);
-        if let Some(k) = op.access_key && text == op.text && let Some((byte, ch)) = text.char_indices().nth(k) {
-            let x = at.0 + font.measure(&text[..byte]);
-            let line = Rect::new(x, at.1 + font.height - 1, font.glyph(ch).advance, 1);
+        if text == op.text && let Some((dx, w)) = op.access_key.and_then(|k| font.key_span(&text, k)) {
+            let line = Rect::new(at.0 + dx, at.1 + font.height - 1, w, 1);
             big.fill(crate::luna_masters::meet(line, clip), op.color);
         }
     }
@@ -871,6 +890,34 @@ pub fn sharp(size: (i32, i32), scale: Scale, letters: bool, paint: impl FnOnce(&
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_editors_order_survives_replay_without_changing_the_next_label() {
+        let font = crate::text::tahoma_cleartype(false);
+        let mut small = Framebuffer::new(110, 60, 0xFFFF_FFFF);
+        let edit = crate::edit::Edit::new("אבג");
+        let colors = &crate::theme::WIN2000.colors;
+        let ((), ops) = record(true, || {
+            crate::edit::paint_line(&mut small, font, &edit, 2, 2, 100, true, false, colors);
+            font.draw_input(&mut small, 2, 22, "אבג", colors.window_text);
+            font.draw(&mut small, 2, 42, "אבג", colors.window_text);
+        });
+        assert!(ops[0].input && ops[1].input && !ops[2].input);
+        let mut reference = ops.clone();
+        for op in &mut reference[..2] {
+            // A label in reverse order has the same visible letters as the logical editor.
+            op.input = false;
+            op.text = "גבא".into();
+        }
+        for q in [6, 8] {
+            let scale = Scale::from_quarters(q);
+            let mut actual = Framebuffer::new(scale.len(110), scale.len(60), 0xFFFF_FFFF);
+            let mut expected = actual.clone();
+            lay(&mut actual, &ops, scale);
+            lay(&mut expected, &reference, scale);
+            assert!(actual.pixels == expected.pixels, "at {q}/4");
+        }
+    }
 
     /// Off, nothing is noted and the letters are drawn; on, they are noted at their place in the
     /// window (`luna_masters::within`) and not drawn.

@@ -1367,6 +1367,7 @@ fn menu_label(
             // The 2000 system menu makes its default command bold by striking each
             // regular glyph again one pixel to the right and advancing one extra pixel.
             let (label, key) = split_access_key(label);
+            let (label, key) = crate::text::bidi::arrange(&label, key);
             let mut pen = x;
             for (i, ch) in label.chars().enumerate() {
                 let mut buf = [0; 4];

@@ -11,7 +11,10 @@ use std::sync::LazyLock;
 
 use crate::fb::Framebuffer;
 
+pub(crate) mod bidi;
 pub mod extra;
+mod hebrew;
+pub(crate) use hebrew::vista_links;
 
 /// The fixed MS Sans Serif face used by classic dialog templates and HTML Help controls,
 /// even when the system caption font is Tahoma: the stored letters (`stored`), with every
@@ -726,7 +729,7 @@ impl Font {
     fn draw_gray(&self, fb: &mut Framebuffer, x: i32, y: i32, text: &str, color: u32) -> i32 {
         let mut pen = x;
         let mut cover: std::collections::BTreeMap<(i32, i32), u8> = std::collections::BTreeMap::new();
-        for (ch, _) in extra::groups(text) {
+        for (ch, _) in extra::groups(&bidi::visual(text)) {
             let pick = self.pick(ch);
             let (g, a) = match &pick {
                 Pick::Own(i) => (&self.glyphs[*i], &self.gray[*i]),
@@ -1000,6 +1003,11 @@ impl Font {
         if let Some(i) = find(ch) {
             return Pick::Own(i);
         }
+        if matches!(ch, 'א'..='ת' | '־' | '׳' | '״' | '₪')
+            && let Some(glyph) = hebrew::glyph(self, ch)
+        {
+            return Pick::Extra(glyph);
+        }
         if invisible(ch) {
             return Pick::Nothing;
         }
@@ -1037,6 +1045,13 @@ impl Font {
         extra::groups(text).map(|(c, _)| self.glyph(c).advance).sum()
     }
 
+    /// Editable text and its selected span share the editor's logical caret order.
+    /// Draw the hint of an empty field as a regular label.
+    pub(crate) fn draw_input(&self, fb: &mut Framebuffer, x: i32, y: i32, text: &str, color: u32) -> i32 {
+        let _input = bidi::input();
+        self.draw(fb, x, y, text, color)
+    }
+
     /// Draws `text` with the top of the font's cell at `y`. Returns the width drawn.
     pub fn draw(&self, fb: &mut Framebuffer, x: i32, y: i32, text: &str, color: u32) -> i32 {
         if !self.gray.is_empty() {
@@ -1046,7 +1061,7 @@ impl Font {
             return self.draw_smooth(fb, x, y, text, color, x);
         }
         let mut pen = x;
-        for (ch, _) in extra::groups(text) {
+        for (ch, _) in extra::groups(&bidi::visual(text)) {
             let g = self.glyph(ch);
             for row in 0..self.height {
                 for col in 0..g.ink_w {
@@ -1080,7 +1095,7 @@ impl Font {
     pub fn coverage(&self, text: &str) -> Vec<((i32, i32), [u8; 3])> {
         let mut pen = 0;
         let mut cover: std::collections::BTreeMap<(i32, i32), [u8; 3]> = std::collections::BTreeMap::new();
-        for (ch, _) in extra::groups(text) {
+        for (ch, _) in extra::groups(&bidi::visual(text)) {
             let pick = self.pick(ch);
             let (g, l) = match &pick {
                 Pick::Own(i) => (&self.glyphs[*i], self.levels.get(*i).map(Vec::as_slice)),
@@ -1119,7 +1134,7 @@ impl Font {
         }
         let mut pen = x;
         let mut cover: std::collections::BTreeMap<(i32, i32), [u8; 3]> = std::collections::BTreeMap::new();
-        for (ch, _) in extra::groups(text) {
+        for (ch, _) in extra::groups(&bidi::visual(text)) {
             let pick = self.pick(ch);
             let (g, l) = match &pick {
                 Pick::Own(i) => (&self.glyphs[*i], &self.levels[*i]),
@@ -1162,7 +1177,7 @@ impl Font {
         }
         let mut pen = x;
         let mut cover: std::collections::BTreeMap<(i32, i32), [u8; 3]> = std::collections::BTreeMap::new();
-        for (ch, _) in extra::groups(text) {
+        for (ch, _) in extra::groups(&bidi::visual(text)) {
             let pick = self.pick(ch);
             let (g, l) = match &pick {
                 Pick::Own(i) => (&self.glyphs[*i], &self.levels[*i]),
@@ -1211,9 +1226,10 @@ impl Font {
         let width = self.draw(fb, x, y, &shown, color);
         let cut_short = shown != text;
         if let (true, Some(k), false) = (show_key, key, cut_short) {
-            let before: String = text.chars().take(k).collect();
-            if let Some(ch) = text.chars().nth(k) {
-                fb.hline(x + self.measure(&before), y + self.height - 1, self.glyph(ch).advance + self.overhang, color);
+            if bidi::hebrew(&text) && crate::kit_letters::notes(self) {
+                crate::kit_letters::underline_last(k);
+            } else if let Some((dx, w)) = self.key_span(&text, k) {
+                fb.hline(x + dx, y + self.height - 1, w + self.overhang, color);
             }
         }
         width
@@ -1226,10 +1242,15 @@ impl Font {
         if self.elide(&text, max_w) != text {
             return None;
         }
-        let k = key?;
-        let ch = text.chars().nth(k)?;
-        let before: String = text.chars().take(k).collect();
-        Some((self.measure(&before), self.glyph(ch).advance + self.overhang))
+        let (dx, w) = self.key_span(&text, key?)?;
+        Some((dx, w + self.overhang))
+    }
+
+    /// Pen and advance of the logical access key in the displayed line.
+    pub(crate) fn key_span(&self, text: &str, k: usize) -> Option<(i32, i32)> {
+        let (shown, at) = bidi::arrange(text, Some(k));
+        let (byte, ch) = shown.char_indices().nth(at?)?;
+        Some((self.measure(&shown[..byte]), self.glyph(ch).advance))
     }
 
     /// Width of a menu label without its access-key marker.
@@ -1681,6 +1702,26 @@ mod tests {    use super::*;
         // Bottom row (y = 2): the underline covers x 3..=5, the second a's whole advance.
         assert_eq!((3..6).map(|x| fb.get(x, 2)).collect::<Vec<_>>(), [9, 9, 9]);
         assert_eq!(fb.get(2, 2), 0, "nothing under the first a's empty third column");
+    }
+
+    #[test]
+    fn hebrew_label_and_dots_are_drawn_in_visual_order() {
+        let f = stored("Tahoma", 11, false).unwrap();
+        let plain = "אבג...";
+        let w = f.measure(plain);
+        let x = f.measure("...גב");
+        let width = f.glyph('א').advance;
+        let mut fb = Framebuffer::new(w, f.height, 0);
+        assert_eq!(f.draw_label(&mut fb, (0, 0), "&אבג...", w, 9, true), w);
+        assert_eq!(f.key_underline("&אבג...", w), Some((x, width + f.overhang)));
+        assert_eq!(f.key_underline("&אבג...", w - 1), None);
+        let mut want = Framebuffer::new(w, f.height, 0);
+        let mut pen = f.draw(&mut want, 0, 0, "...", 9);
+        for ch in ["ג", "ב", "א"] {
+            pen += f.draw(&mut want, pen, 0, ch, 9);
+        }
+        want.hline(x, f.height - 1, width + f.overhang, 9);
+        assert_eq!(fb.pixels, want.pixels);
     }
 
     #[test]

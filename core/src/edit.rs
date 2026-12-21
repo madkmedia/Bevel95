@@ -620,14 +620,14 @@ pub fn paint_line_in(
     }
     let mut line = Framebuffer::new(width, font.height, 0);
     line.blit_part(fb, Rect::new(x, y, width, font.height), 0, 0);
-    font.draw(&mut line, -scroll, 0, &edit.text, colors.window_text);
+    font.draw_input(&mut line, -scroll, 0, &edit.text, colors.window_text);
     let (s, e) = edit.selection();
     if focused && s != e {
         let before: String = edit.text.chars().take(s).collect();
         let part: String = edit.text.chars().skip(s).take(e - s).collect();
         let sx = font.measure(&before) - scroll;
         line.fill(Rect::new(sx, 0, font.measure(&part), font.height), colors.menu_highlight);
-        font.draw(&mut line, sx, 0, &part, colors.menu_highlight_text);
+        font.draw_input(&mut line, sx, 0, &part, colors.menu_highlight_text);
     }
     if focused && caret_on {
         let before: String = edit.text.chars().take(edit.caret).collect();
@@ -705,6 +705,29 @@ mod tests {
 
     fn press(e: &mut Edit, vk: u8, shift: bool, ctrl: bool) -> Done {
         e.key(u16::from(vk), shift, ctrl).expect("a key of the field")
+    }
+
+    #[test]
+    fn selecting_the_first_letter_keeps_the_visible_and_deleted_character_together() {
+        use crate::fb::{Framebuffer, Rect};
+        let f = crate::text::tahoma_cleartype(false);
+        let c = &crate::theme::WIN2000.colors;
+        let mut e = Edit::new("אבג");
+        let first = f.measure("א");
+        e.place(0);
+        e.drag(e.index_at_in(f, first));
+        assert_eq!(e.selected_text(), "א");
+        let mut actual = Framebuffer::new(100, f.height, c.window);
+        let mut expected = actual.clone();
+        paint_line(&mut actual, f, &e, 0, 0, 100, true, false, c);
+        // A reversed, non-editable label puts alef on the left, followed by bet and gimel.
+        f.draw(&mut expected, 0, 0, "גבא", c.window_text);
+        expected.fill(Rect::new(0, 0, first, f.height), c.menu_highlight);
+        f.draw(&mut expected, 0, 0, "א", c.menu_highlight_text);
+        assert!(actual.pixels == expected.pixels);
+        press(&mut e, 0x2E, false, false);
+        assert_eq!(e.text, "בג");
+        assert_eq!(crate::text::bidi::visual("אבג"), "גבא", "labels still read right to left");
     }
 
     #[test]

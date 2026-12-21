@@ -651,11 +651,12 @@ pub(super) fn bold_key_line(scale: Scale, how: Letters, dpi: crate::seven::Dpi, 
 }
 
 fn access_line(scale: Scale, how: Letters, dpi: crate::seven::Dpi, cell: (i32, i32), text: &str, key: usize, stored: fn(i32) -> &'static Font) -> Option<Rect> {
-    let (i, ch) = text.char_indices().nth(key)?;
     let run = lay_line(scale, how, stored(dpi.segoe_px()), dpi.segoe_px(), stored, cell, text, Rect::default(), None);
-    let x = run.pen(i);
+    let (dx, w) = run.font.key_span(text, key)?;
+    let pen = |offset| run.x + (f64::from(offset) * run.f).ceil() as i32;
+    let x = pen(dx);
     let y = run.y + (f64::from(run.font.ascent) * run.f).round() as i32 + scale.at(1);
-    Some(Rect::new(x, y, (run.pen(i + ch.len_utf8()) - x).max(1), scale.at(1)))
+    Some(Rect::new(x, y, (pen(dx + w) - x).max(1), scale.at(1)))
 }
 
 /// A line of letters drawn whole on the bar, `font` at `f` (`bar::letters_for`: Windows 7's own
@@ -998,6 +999,7 @@ fn searching(fb: &mut Framebuffer, menu: &SevenMenu, search: &ss::Search, l: &Me
     // The typed text on the hint's row, its caret in sight; the caret where it stands; the clear
     // button.
     let b = l.search_box;
+    let _input = crate::text::bidi::input();
     let line = box_text_line(menu, l, search, &results);
     if let Some(run) = box_run(&line, scale, how, clip) {
         draw_letters_as(fb, run.font, run.f, run.nearest, &run.shown, (run.x, run.y), ss::BOX_TEXT, run.clip, false);
@@ -1079,6 +1081,7 @@ pub(crate) fn box_places(menu: &SevenMenu, l: &MenuLayout, scale: Scale, how: Le
     };
     let g = &l.geo;
     let results = ss::layout(g, menu.height + g.top, search);
+    let _input = crate::text::bidi::input();
     let line = box_text_line(menu, l, search, &results);
     let full = Rect::new(0, 0, scale.len(l.geo.width), scale.len(menu.height + g.top));
     let (first, places, _) = places_of(&line, scale, how, full);
@@ -1128,6 +1131,7 @@ mod tests {
             crate::text::extra::with_metrics(lang, || {
                 for mut root in [start::menu("User", &[], 900, Dpi::P100), start::vista_menu("User", &[], 900, true)] {
                     let menu = start::seven_of(&root);
+                    let _links = menu.vista.then(crate::text::vista_links);
                     let l = sm::layout(&menu, menu.height);
                     let g = &l.geo;
                     let mut rows = l.entry_rows.iter().skip(1);
@@ -1172,7 +1176,10 @@ mod tests {
                     assert!(search.rects.last().unwrap().contains(l.shut_down_arrow.x + 2, l.shut_down_arrow.y + 2));
                 }
                 let geo = crate::seven::popup::Geo::of(Dpi::P100);
-                for power in [start::seven_power_menu(true), start::vista_power_menu(true)] {
+                for (vista, mut power) in [(false, start::seven_power_menu(true)), (true, start::vista_power_menu(true))] {
+                    // The host marks a Vista flyout before measuring it.
+                    power.vista = vista;
+                    let _links = vista.then(crate::text::vista_links);
                     let popup = crate::seven::popup::layout(&power, Dpi::P100);
                     let mut keys = std::collections::BTreeSet::new();
                     let mut commands = std::collections::BTreeSet::new();

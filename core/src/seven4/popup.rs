@@ -120,6 +120,7 @@ fn label(fb: &mut Framebuffer, scale: Scale, how: Letters, dpi: Dpi, (x, y): (i3
 /// The popup menu drawn at `scale` (above 1) from what its 1x painting was given: the picture, as
 /// large as the 1x one enlarged (`Scale::len` of its width and height), opaque.
 pub fn upscale_popup(menu: &Menu, l: &MenuLayout, dpi: Dpi, scale: Scale, how: Letters) -> Framebuffer {
+    let _links = menu.vista.then(crate::text::vista_links);
     let g = Geo::of(dpi);
     let font = dpi.letters(false);
     let (w, h) = (l.width, l.height);
@@ -226,6 +227,7 @@ fn opaque(mut fb: Framebuffer) -> Framebuffer {
 /// window's large picture where the bar has one (drawn at the final size instead of the entry's
 /// small one).
 pub fn upscale_list(menu: &Menu, l: &MenuLayout, dpi: Dpi, scale: Scale, how: Letters, bigs: &[Option<Icon>]) -> Framebuffer {
+    let _links = menu.vista.then(crate::text::vista_links);
     if menu.vista {
         return upscale_vista_list(menu, l, scale, how, bigs);
     }
@@ -293,6 +295,7 @@ pub fn tip(text: &str, size: (i32, i32), dpi: Dpi, scale: Scale, how: Letters) -
 
 /// Vista's tooltip (its own master, 771's) at `scale`, as `tip`.
 pub fn vista_tip(text: &str, size: (i32, i32), scale: Scale, how: Letters) -> (Framebuffer, Vec<u8>) {
+    let _links = crate::text::vista_links();
     tip_of(V_TIP, text, size, Dpi::P100, scale, how)
 }
 

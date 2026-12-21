@@ -579,13 +579,13 @@ fn nav_panel(fb: &mut Framebuffer, t: &Theme, fonts: &Fonts, l: &Layout, v: &Chr
         let before = v.query.get(..v.caret).unwrap_or(v.query);
         let caret = font.measure(before);
         let x = (if old { 3 } else { 1 }).min(input.width - 1 - caret);
-        font.draw(&mut input, x, 1, v.query, c.text);
+        font.draw_input(&mut input, x, 1, v.query, c.text);
         if let Some((a, b)) = v.selection.filter(|(a, b)| a != b) {
             let (a, b) = (a.min(b), a.max(b));
             if let (Some(prefix), Some(selected)) = (v.query.get(..a), v.query.get(a..b)) {
                 let sx = x + font.measure(prefix);
                 input.fill(Rect::new(sx, 1, font.measure(selected), font.height), c.menu_highlight);
-                font.draw(&mut input, sx, 1, selected, c.menu_highlight_text);
+                font.draw_input(&mut input, sx, 1, selected, c.menu_highlight_text);
             }
         } else if v.blink && v.focus == Some(Hit::Query) {
             input.vline(x + caret, 1, font.height, c.text);

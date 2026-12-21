@@ -396,6 +396,7 @@ begin
     8: Result := 'pt-BR';
     9: Result := 'pt-PT';
     10: Result := 'sv';
+    11: Result := 'he';
   else
     Result := '';
   end;
@@ -416,6 +417,7 @@ begin
     $11: Result := #$8A00 + #$8A9E + '(&L):';
     $0A, $16: Result := '&Idioma:';
     $1D: Result := 'Spr' + #$00E5 + '&k:';
+    $0D: Result := '&' + #$05E9 + #$05E4 + #$05D4 + ':';
     $04:
       if (Id = $0404) or (Id = $0C04) or (Id = $1404) or (Id = $7C04) then
         Result := #$8A9E + #$8A00 + '(&L)' + #$FF1A
@@ -447,7 +449,11 @@ begin
   LanguagePage := CreateCustomPage(wpInfoBefore, 'Language', 'The language of Bevel95''s menus. You can change it later in Bevel95 Settings.');
   Caption := TNewStaticText.Create(LanguagePage);
   Caption.Parent := LanguagePage.Surface;
-  Caption.Caption := LanguageLabel;
+  { Keep the colon with the Hebrew word on an otherwise left-to-right wizard page. }
+  if (GetUILanguage and $3FF) = $0D then
+    Caption.Caption := LanguageLabel + #$200F
+  else
+    Caption.Caption := LanguageLabel;
   Caption.Top := ScaleY(4);
   LanguageBox := TNewComboBox.Create(LanguagePage);
   LanguageBox.Parent := LanguagePage.Surface;
@@ -465,6 +471,7 @@ begin
   LanguageBox.Items.Add('Portugu' + #$00EA + 's (Brasil)');
   LanguageBox.Items.Add('Portugu' + #$00EA + 's (Portugal)');
   LanguageBox.Items.Add('Svenska');
+  LanguageBox.Items.Add(#$05E2 + #$05D1 + #$05E8 + #$05D9 + #$05EA);
   LanguageBox.ItemIndex := 0;
   Caption.FocusControl := LanguageBox;
 end;

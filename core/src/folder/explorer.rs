@@ -605,7 +605,7 @@ pub fn paint_address(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, ch: &Ch
     // picture stays where it is).
     let mut text = Framebuffer::new((text_clip.w - tx).max(0), text_clip.h, c.window);
     let sx = -a.scroll;
-    font.draw(&mut text, sx, ty, a.text, c.window_text);
+    font.draw_input(&mut text, sx, ty, a.text, c.window_text);
     if let Some((s, e)) = a.selection.filter(|(s, e)| s != e) {
         let (s, e) = (s.min(e), s.max(e));
         let x0 = sx + prefix_width(font, a.text, s);
@@ -613,7 +613,7 @@ pub fn paint_address(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, ch: &Ch
         let r = Rect::new(x0, ty, x1 - x0, font.height);
         text.fill(r, c.menu_highlight);
         let chosen: String = a.text.chars().skip(s).take(e - s).collect();
-        font.draw(&mut text, x0, ty, &chosen, c.menu_highlight_text);
+        font.draw_input(&mut text, x0, ty, &chosen, c.menu_highlight_text);
     }
     if let Some(k) = a.caret {
         let x = sx + prefix_width(font, a.text, k);

@@ -64,6 +64,7 @@ fn first_display_language(names: &[u16]) -> Language {
     match tag.split('-').next() {
         Some(code) if code.eq_ignore_ascii_case("es") => Language::Es,
         Some(code) if code.eq_ignore_ascii_case("sv") => Language::Sv,
+        Some(code) if code.eq_ignore_ascii_case("he") => Language::He,
         _ if tag.eq_ignore_ascii_case("pt-BR") => Language::PtBr,
         Some(code) if code.eq_ignore_ascii_case("pt") => Language::PtPt,
         _ => Language::En,
@@ -252,6 +253,8 @@ mod tests {
             ("es-419", Language::Es),
             ("es-MX", Language::Es),
             ("sv-FI", Language::Sv),
+            ("he-IL", Language::He),
+            ("HE", Language::He),
             ("pt-br", Language::PtBr),
             ("pt-PT", Language::PtPt),
             ("pt-AO", Language::PtPt),

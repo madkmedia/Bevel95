@@ -98,7 +98,7 @@ Everything is under **Bevel95** in the taskbar's right-click menu.
 
 ### Languages
 
-The Start menu, the Start button, the taskbar's menus and the shut down windows can be shown in **English, Russian, Polish, Simplified Chinese, Traditional Chinese, Japanese, Spanish, Portuguese (Brazil), Portuguese (Portugal) and Swedish**. Bevel95 follows your Windows language by itself. To choose another, use the Language list in the welcome window, or Bevel95 > Settings > Theme > Language.
+The Start menu, the Start button, the taskbar's menus and the shut down windows can be shown in **English, Russian, Polish, Simplified Chinese, Traditional Chinese, Japanese, Spanish, Portuguese (Brazil), Portuguese (Portugal), Swedish and Hebrew**. Hebrew text reads right to left within the existing layout. Bevel95 follows your Windows language by itself. To choose another, use the Language list in the welcome window, or Bevel95 > Settings > Theme > Language.
 
 This is a first step: Settings, Help and the programs themselves are still in English. If a word is not the one you remember from your Windows, open an [issue](https://github.com/madkmedia/Bevel95/issues) or edit the [language files](languages) and send a pull request.
 

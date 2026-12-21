@@ -775,13 +775,13 @@ fn paint_edit(fb: &mut Framebuffer, r: Rect, room: Rect, f: &address::Field, act
     }
     let mut tmp = Framebuffer::new(r.w.max(1), 16, 0xffffffff);
     let at = |n: usize| font.measure(&f.text.chars().take(n).collect::<String>()) - offset;
-    font.draw(&mut tmp, -offset, 0, &f.text, 0xff000000);
+    font.draw_input(&mut tmp, -offset, 0, &f.text, 0xff000000);
     if active && f.focused {
         let (a, b) = f.selection();
         let (left, right) = (at(a), at(b));
         if right > left {
             let mut piece = Framebuffer::new((right - left).min(tmp.width).max(1), 16, 0xff3399ff);
-            font.draw(&mut piece, -offset - left.max(0), 0, &f.text, 0xffffffff);
+            font.draw_input(&mut piece, -offset - left.max(0), 0, &f.text, 0xffffffff);
             let start = left.max(0);
             for x in start..right.min(tmp.width) {
                 for y in 0..16 {

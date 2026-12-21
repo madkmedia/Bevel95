@@ -611,6 +611,7 @@ pub fn on_search_box(menu: &Menu, x: i32, y: i32) -> bool {
 /// box: its start.
 pub fn caret_at(menu: &Menu, x: i32, scale: crate::scale::Scale, sharp: Option<crate::seven4::bar::Letters>) -> usize {
     let seven = seven_of(menu);
+    let _links = seven.vista.then(crate::text::vista_links);
     let l = sm::layout(&seven, seven.height);
     let (first, places) = match sharp {
         Some(how) if scale.quarters() > 4 => crate::seven4::menu::box_places(&seven, &l, scale, how),

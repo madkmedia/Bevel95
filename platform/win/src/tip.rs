@@ -78,7 +78,9 @@ fn picture(app: &crate::bar::App, text: &str, bar_tip: bool) -> (Framebuffer, Ve
     if app.vista() {
         let size = bevel_core::seven::popup::tooltip_size_vista(text);
         let smooth = app.vista_upscaled_now() && app.vista_letters() == bevel_core::seven4::bar::Letters::Smooth;
-        let (w, h) = bevel_core::seven::popup::tooltip_widened(size, bevel_core::seven::Dpi::P100, text, app.scale, smooth);
+        let (w, h) = bevel_core::aero_controls::dressed(true, || {
+            bevel_core::seven::popup::tooltip_widened(size, bevel_core::seven::Dpi::P100, text, app.scale, smooth)
+        });
         let paint = |fb: &mut Framebuffer| {
             let behind = fb.pixels.first().copied().unwrap_or(0xFF00_0000);
             bevel_core::seven::popup::tooltip_paint_vista(fb, text, behind);

@@ -270,8 +270,8 @@ fn goldens() -> Vec<(String, Framebuffer)> {
         ("winxp-controls-about".into(), about()),
         ("winxp-controls-question".into(), question()),
         ("winxp-controls-welcome".into(), welcome()),
-        ("winxp-controls-welcome-language-1".into(), welcome_language(1)),
-        ("winxp-controls-welcome-language-2".into(), welcome_language(2)),
+        ("winxp-controls-welcome-language-he-1".into(), welcome_language(1)),
+        ("winxp-controls-welcome-language-he-2".into(), welcome_language(2)),
     ];
     {
         use bevel_core::delete_confirm::Question;
@@ -364,6 +364,9 @@ fn xp_controls_golden_images_match() {
 #[ignore = "writes tests/golden/winxp-controls-*.png (only these); run it on request"]
 fn write_xp_controls_goldens() {
     for (name, image) in goldens() {
+        if std::env::var_os("BEVEL95_ONLY_NEW_GOLDENS").is_some() && golden_path(&name).exists() {
+            continue;
+        }
         write_png(&golden_path(&name), &image);
         println!("wrote {}", golden_path(&name).display());
     }

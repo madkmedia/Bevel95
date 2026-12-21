@@ -123,10 +123,8 @@ pub(crate) fn text_top(font: &Font, y: i32, h: i32, dy: i32) -> i32 {
 fn draw_label(fb: &mut Framebuffer, font: &Font, x: i32, y: i32, label: &str, color: u32, keys: bool) {
     let (text, key) = split_access_key(label);
     font.draw(fb, x, y, &text, color);
-    if let Some(k) = key.filter(|_| keys) {
-        let before: String = text.chars().take(k).collect();
-        let ch: String = text.chars().skip(k).take(1).collect();
-        let (x0, w) = (x + font.measure(&before), font.measure(&ch).max(1));
+    if keys && let Some((dx, advance)) = key.and_then(|k| font.key_span(&text, k)) {
+        let (x0, w) = (x + dx, advance.max(1));
         let line = y + font.ascent + 1;
         for dx in 0..w {
             fb.set(x0 + dx, line, color);
@@ -164,6 +162,7 @@ pub(crate) const TEXT_DY: i32 = 0;
 
 /// Where a popup menu's entries go at `dpi`: each entry across the menu inside its border.
 pub fn layout(menu: &Menu, dpi: Dpi) -> MenuLayout {
+    let _links = menu.vista.then(crate::text::vista_links);
     let g = Geo::of(dpi);
     let font = dpi.letters(false);
     // The 1x layout is also used above 1. Leave the translated line room for every
@@ -219,6 +218,7 @@ pub fn icon_boxes(menu: &Menu, l: &MenuLayout, dpi: Dpi) -> Vec<(usize, Rect)> {
 
 /// Paints a popup menu (`fb` as `layout` makes it).
 pub fn paint(fb: &mut Framebuffer, menu: &Menu, l: &MenuLayout, dpi: Dpi) {
+    let _links = menu.vista.then(crate::text::vista_links);
     // (kept only while a recording runs: the menu drawn from its masters above size 1; Vista's from
     // its own, `menu.vista`, since 2026-12-15)
     crate::seven4::popup::note(|| crate::seven4::popup::Recorded::Popup { menu: menu.clone(), layout: l.clone(), dpi });
@@ -323,6 +323,7 @@ impl ListGeo {
 
 /// Where the list's entries go at `dpi`: one per window, each its row for pointing.
 pub fn list_layout(menu: &Menu, dpi: Dpi) -> MenuLayout {
+    let _links = menu.vista.then(crate::text::vista_links);
     if menu.vista {
         return vista_list_layout(menu);
     }
@@ -339,6 +340,7 @@ pub fn list_layout(menu: &Menu, dpi: Dpi) -> MenuLayout {
 
 /// Paints the list (`fb` as `list_layout` makes it).
 pub fn list_paint(fb: &mut Framebuffer, menu: &Menu, l: &MenuLayout, dpi: Dpi) {
+    let _links = menu.vista.then(crate::text::vista_links);
     if menu.vista {
         return vista_list_paint(fb, menu, l);
     }
@@ -449,12 +451,14 @@ pub fn bar_tooltip_size(dpi: Dpi, text: &str) -> (i32, i32) {
 /// Vista's tooltip's size for `text` at 100% (2026-12-09; Quick Launch's "Show desktop" on the
 /// Reference PC): the letters' width and 13, 20 high.
 pub fn tooltip_size_vista(text: &str) -> (i32, i32) {
+    let _links = crate::text::vista_links();
     bar_tooltip_size(Dpi::P100, text)
 }
 
 /// Paints Vista's tooltip for `text` at 100% (`tooltip_size_vista`): its own picture (771), the
 /// letters in 575757 (TooltipStyle) 6 in.
 pub fn tooltip_paint_vista(fb: &mut Framebuffer, text: &str, behind: u32) {
+    let _links = crate::text::vista_links();
     let (w, h) = (fb.width, fb.height);
     crate::seven4::popup::note(|| crate::seven4::popup::Recorded::VistaTip { text: text.to_string(), size: (w, h) });
     let font = Dpi::P100.letters(false);

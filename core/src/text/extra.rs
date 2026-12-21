@@ -563,11 +563,12 @@ mod tests {
     }
 
     #[test]
-    fn right_to_left_and_shaped_scripts_stay_as_before() {
+    fn stored_hebrew_and_unsupported_scripts_never_ask_for_host_letters() {
         let src = boxes();
         with_source(src.clone(), || {
             let f = sans();
-            for ch in ['\u{05D0}', '\u{0627}', '\u{0915}', '\u{1F600}', '\u{E000}'] {
+            assert_eq!(f.glyph('א').ch, 'א');
+            for ch in ['\u{0627}', '\u{0915}', '\u{1F600}', '\u{E000}'] {
                 assert_eq!(f.glyph(ch).ch, '?', "U+{:04X}", ch as u32);
             }
             assert_eq!(src.asked.load(Ordering::SeqCst), 0, "never asked");

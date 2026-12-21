@@ -237,6 +237,7 @@ pub fn quick_layout(tasks_right: i32, shape: &Shape) -> QuickLayout {
 
 /// Where everything of `bar` goes on a Vista bar `width` wide.
 pub fn bar_layout(_fonts: &Fonts, width: i32, bar: &Bar) -> BarLayout {
+    let _links = crate::text::vista_links();
     let _layout = crate::perf::layout_pass();
     let start = Rect::new(0, 0, START_W, H);
     let (w, arrow) = tray(width, bar.tray.len(), bar.system_icons, &bar.clock, &bar.clock_widest, bar.xp_arrow.is_some());
@@ -322,6 +323,7 @@ pub(crate) fn content_shift(look: Option<i32>) -> i32 {
 
 /// Paints the Vista bar (the framebuffer `H` tall) and returns where everything went.
 pub fn paint_bar(fb: &mut Framebuffer, fonts: &Fonts, bar: &Bar) -> BarLayout {
+    let _links = crate::text::vista_links();
     let layout = bar_layout(fonts, fb.width, bar);
     // (kept only while a recording runs: the bar drawn from its masters above size 1, `vista4`)
     crate::vista4::bar::note(bar, &layout, fb.width);

@@ -4905,12 +4905,15 @@ mod tests {
             assert_eq!(added[i], pascal(language.name()), "{language:?}");
             assert!(iss.contains(&format!("    {i}: Result := '{}';", language.code())), "{language:?}'s code");
         }
-        let swedish = bevel_core::language::with_language(Language::Sv, || bevel_core::language::tr("&Language:"));
-        assert!(iss.contains(&format!("    $1D: Result := {};", pascal(swedish))));
+        for (id, lang) in [(0x1d, Language::Sv), (0x0d, Language::He)] {
+            let label = bevel_core::language::with_language(lang, || bevel_core::language::tr("&Language:"));
+            assert!(iss.contains(&format!("    ${id:02X}: Result := {};", pascal(label))));
+        }
         assert!(iss.contains("LanguageBox.ItemIndex := 0;") && iss.contains("' --language ' + LanguageCode(LanguageBox.ItemIndex)"));
         // --finish-install's reading of the answer and the file it writes.
         let args = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
         assert_eq!(language_answer(&args("--finish-install first --language es")), Language::Es);
+        assert_eq!(language_answer(&args("--finish-install first --language he")), Language::He);
         assert_eq!(language_answer(&args("--finish-install first --silent --language pt-BR")), Language::PtBr);
         assert_eq!(language_answer(&args("--finish-install first")), Language::Auto);
         assert_eq!(language_answer(&args("--finish-install first --language xx")), Language::Auto);

@@ -538,7 +538,7 @@ pub fn box_line<'a>(g: &Geo, b: Rect, text: &'a str, at: usize, l: &Layout) -> (
 pub fn paint_box(fb: &mut Framebuffer, g: &Geo, b: Rect, base_y: i32, text: &str, caret: Caret, l: &Layout) {
     let font = g.dpi.letters(false);
     let (first, shown, x) = box_line(g, b, text, caret.at, l);
-    font.draw(fb, x, base_y, shown, BOX_TEXT);
+    font.draw_input(fb, x, base_y, shown, BOX_TEXT);
     if caret.shown {
         let places = stops(font, x, shown);
         let k = caret.at.min(text.chars().count()).saturating_sub(first).min(places.len() - 1);
@@ -634,6 +634,23 @@ pub fn kind_of(path: &str, folder: bool, libraries: &[(Kind, String)]) -> Kind {
 mod tests {
     use super::*;
     use crate::seven::Dpi;
+
+    #[test]
+    fn typed_search_letters_follow_the_caret_stops() {
+        let g = Geo::of(Dpi::P100);
+        let l = layout(&g, sm::MEASURED_H, &Search::default());
+        let b = search_box(&g, sm::MEASURED_H);
+        let font = g.dpi.letters(false);
+        let mut actual = Framebuffer::new(g.width, sm::MEASURED_H, 0xFFFF_FFFF);
+        let mut expected = actual.clone();
+        let caret = Caret { at: 1, shown: true };
+        paint_box(&mut actual, &g, b, b.y + 2, "אבג", caret, &l);
+        paint_box(&mut expected, &g, b, b.y + 2, "", Caret::default(), &l);
+        font.draw(&mut expected, b.x + TEXT_IN, b.y + 2, "גבא", BOX_TEXT);
+        let r = caret_rect(b, b.x + TEXT_IN + font.measure("א"));
+        expected.vline(r.x, r.y, r.h, BOX_TEXT);
+        assert!(actual.pixels == expected.pixels);
+    }
 
     fn group(kind: Kind, n: usize) -> Group {
         Group { kind, total: n, hits: (0..n.min(MAX_HITS)).map(|i| Hit { name: format!("{kind:?} {i}"), icon: None, target: String::new() }).collect() }

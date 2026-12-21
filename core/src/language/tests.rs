@@ -28,6 +28,8 @@ fn display_languages_are_resolved_independently_of_the_keyboard() {
         (0x0016, PtPt),
         (0x041d, Sv),
         (0x081d, Sv),
+        (0x040d, He),
+        (0x000d, He),
         (0x040c, En),
         (0, En),
     ] {
@@ -36,6 +38,23 @@ fn display_languages_are_resolved_independently_of_the_keyboard() {
         assert_eq!(resolved(Ja, windows), Ja);
         assert_eq!(resolved(En, windows), En);
     }
+}
+
+#[test]
+fn hebrew_has_all_the_shell_phrases_in_logical_order() {
+    let words = &Language::He.words().entries;
+    let expected = &Language::Sv.words().entries;
+    assert_eq!(words.len(), expected.len());
+    assert!(expected.keys().all(|key| words.contains_key(key)));
+    assert_eq!(Language::He.name(), "עברית");
+    with_language(Language::He, || {
+        assert_eq!(tr("Start"), "התחל");
+        assert_eq!(tr("start"), "התחל");
+        assert_eq!(tr("&Run..."), "&הפעלה...");
+        assert!(crate::text::matches_access_key(tr("&Settings"), 'ג'));
+        assert_eq!(tr("&Log Off {user}...").replace("{user}", "Alex"), "&ניתוק Alex...");
+        assert_eq!(tr("Language not listed"), "Language not listed");
+    });
 }
 
 #[test]

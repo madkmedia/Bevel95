@@ -132,6 +132,20 @@ static METRICS: LazyLock<Table> = LazyLock::new(|| {
     table
 });
 
+// Hebrew itself has stored ink. Only the shared language picker needs the CJK
+// measurements when testing Hebrew. Reuse the identical English sample rows
+// for those names, never for an unmeasured character in a translated label.
+fn measurement(key: &str, ch: char) -> Option<Bounds> {
+    if let Some(bounds) = METRICS.get(key).and_then(|m| m.get(&ch)) {
+        return Some(*bounds);
+    }
+    let face = key.strip_prefix("he|")?;
+    if !Language::ALL.iter().any(|language| language.name().contains(ch)) {
+        return None;
+    }
+    METRICS.get(&format!("en|{face}"))?.get(&ch).copied()
+}
+
 #[derive(Default)]
 struct Measured {
     requests: Option<Mutex<BTreeSet<String>>>,
@@ -143,7 +157,7 @@ impl Source for Measured {
         if let Some(requests) = &self.requests {
             requests.lock().unwrap().insert(format!("{key}|{ch}\n"));
         }
-        let &[a, x, w, y, z] = METRICS.get(&key)?.get(&ch)?;
+        let [a, x, w, y, z] = measurement(&key, ch)?;
         let ink = (0..want.height as u8)
             .flat_map(|row| std::iter::repeat_n((y..=z).contains(&row), usize::from(w)))
             .collect();
@@ -267,10 +281,9 @@ mod tests {
                 let chars = characters(lang);
                 for font in &fonts {
                     let key = tag(&font.want());
-                    let measured = METRICS.get(&key);
                     for &ch in &chars {
                         if font.glyphs.binary_search_by_key(&ch, |g| g.ch).is_err() {
-                            let Some(&[advance, _, width, top, bottom]) = measured.and_then(|m| m.get(&ch)) else {
+                            let Some([advance, _, width, top, bottom]) = measurement(&key, ch) else {
                                 panic!("missing {ch} in {key}, run regenerate_translation_metrics");
                             };
                             assert!(top <= bottom && i32::from(bottom) < font.height, "{ch} in {key}");

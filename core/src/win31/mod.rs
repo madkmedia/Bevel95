@@ -220,11 +220,8 @@ pub fn icon_of(rows: &Rows) -> Icon {
 pub fn draw_label(fb: &mut Framebuffer, font: &Font, x: i32, y: i32, label: &str, color: u32, show_key: bool) -> i32 {
     let (text, key) = crate::text::split_access_key(label);
     let w = font.draw(fb, x, y, &text, color);
-    if let (true, Some(k)) = (show_key, key) {
-        let before: String = text.chars().take(k).collect();
-        if let Some(ch) = text.chars().nth(k) {
-            fb.hline(x + font.measure(&before), y + font.ascent + 1, font.glyph(ch).advance + font.overhang, color);
-        }
+    if show_key && let Some((dx, advance)) = key.and_then(|k| font.key_span(&text, k)) {
+        fb.hline(x + dx, y + font.ascent + 1, advance + font.overhang, color);
     }
     w
 }

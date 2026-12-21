@@ -75,13 +75,20 @@ pub fn network_icon(era: Era, n: &Network) -> Icon {
 /// "Not connected" is Bevel95's own: the dial-up icon was gone then.
 pub fn network_tooltip(era: Era, n: &Network) -> String {
     match (era, n.connected) {
-        (Era::Win2000, true) => format!(
-            "{}\n{}\n{}\n{}",
-            n.name,
-            tr("Speed: {speed}").replace("{speed}", &speed(n.speed_bps)),
-            tr("Sent: {count} packets").replace("{count}", &grouped(n.sent_packets)),
-            tr("Received: {count} packets").replace("{count}", &grouped(n.received_packets))
-        ),
+        (Era::Win2000, true) => {
+            let mut rate = speed(n.speed_bps);
+            if current() == Language::He {
+                // Read the digits and the Latin unit together, left to right, inside the Hebrew line.
+                rate.insert(0, '\u{200e}');
+            }
+            format!(
+                "{}\n{}\n{}\n{}",
+                n.name,
+                tr("Speed: {speed}").replace("{speed}", &rate),
+                tr("Sent: {count} packets").replace("{count}", &grouped(n.sent_packets)),
+                tr("Received: {count} packets").replace("{count}", &grouped(n.received_packets))
+            )
+        }
         (Era::Win2000, false) if n.cable => format!("{}\n{}", n.name, tr("Network cable unplugged")),
         (_, true) => tr("Connected to {network}").replace("{network}", &n.name),
         (_, false) => tr("Not connected").to_string(),
@@ -366,6 +373,17 @@ mod tests {
         crate::language::with_language(Language::Sv, || {
             assert_eq!(speed(866_700_000), "866,7 Mbit/s");
             assert_eq!(grouped(1_234_567), "1 234 567");
+        });
+    }
+
+    #[test]
+    fn hebrew_keeps_the_decimal_point_and_the_network_name() {
+        crate::language::with_language(Language::He, || {
+            assert_eq!(speed(866_700_000), "866.7 Mbps");
+            assert_eq!(grouped(1_234_567), "1,234,567");
+            assert_eq!(network_tooltip(Era::Win98, &online()), "מחובר אל Wi-Fi (HomeNet)");
+            let tip = network_tooltip(Era::Win2000, &online());
+            assert_eq!(tip.lines().nth(1), Some("מהירות: \u{200e}866.7 Mbps"));
         });
     }
 

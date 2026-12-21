@@ -1265,6 +1265,11 @@ pub fn run() -> u32 {
     start_menu::set_xp_own_folders(settings.xp_folders_own);
     let regular = font::letters(theme.font_face, theme.font_px, false).with_period_glyphs();
     let bold = font::letters(theme.font_face, theme.font_px, true).with_period_glyphs();
+    let (regular, bold) = if theme.bar_style == theme::BarStyle::Xp {
+        (regular.with_xp_letters(), bold.with_xp_letters())
+    } else {
+        (regular, bold)
+    };
 
     // SAFETY: the window procedures are valid for the life of the program; handles checked.
     let mut class_error = None;
@@ -1871,6 +1876,7 @@ fn tooltip_date(day: &SYSTEMTIME, language: bevel_core::language::Language) -> S
         Language::Ja => Some(wide("ja-JP")),
         Language::Es => Some(wide("es-ES")),
         Language::Sv => Some(wide("sv-SE")),
+        Language::He => Some(wide("he-IL")),
         Language::ZhCn | Language::ZhTw | Language::PtBr | Language::PtPt => Some(wide(language.code())),
         Language::Auto | Language::En => None,
     };
@@ -6725,6 +6731,11 @@ fn set_era_saving(bar: HWND, era: Era, style: theme::BarStyle, save: bool) {
     let Some(theme) = with_app(|app| palette_theme(era, app.colors, style, &app.appearance)) else { return };
     let regular = font::letters(theme.font_face, theme.font_px, false).with_period_glyphs();
     let bold = font::letters(theme.font_face, theme.font_px, true).with_period_glyphs();
+    let (regular, bold) = if theme.bar_style == theme::BarStyle::Xp {
+        (regular.with_xp_letters(), bold.with_xp_letters())
+    } else {
+        (regular, bold)
+    };
     // A dialog open in the old look goes away, and so does a question of Quick Launch's (its
     // action with it: nothing is done); menus are already closed.
     dialogs::close();

@@ -16,6 +16,10 @@ macro_rules! file {
 
 #[rustfmt::skip]
 pub(crate) const ENTRIES: &[Entry] = &[
+    // Setup needs the plain faces before the shared art file is available.
+    file!("hebrew/classic", EVERY_LOOK, TrueColor, "fonts/hebrew-classic.glyphs"),
+    file!("letters/hebrew", EVERY_LOOK, TrueColor, "fonts/hebrew-win7.glyphs"),
+    file!("letters/hebrew-vista", EVERY_LOOK, TrueColor, "fonts/hebrew-vista-segoe.glyphs"),
     // The letters every program draws with (`core::text::stored`, brief 89): each face, size and
     // weight in use, with every alphabet Bevel95 has letters for, as Windows 11's own fonts draw
     // them at 96 DPI without smoothing (the same pixels the programs drew from Windows before;

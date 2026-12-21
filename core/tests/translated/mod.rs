@@ -121,12 +121,15 @@ fn pictures(lang: Language) -> Vec<(String, Framebuffer)> {
         Language::PtBr => "João",
         Language::PtPt => "Inês",
         Language::Sv => "Åsa",
+        Language::He => "יעל",
         _ => unreachable!(),
     };
     let (ms, ms_bold) = stored(&WIN95);
     let (tahoma, tahoma_bold) = stored(&WIN2000);
     let classic = Fonts { regular: &ms, bold: &ms_bold };
     let later = Fonts { regular: &tahoma, bold: &tahoma_bold };
+    let (xp_face, xp_bold) = (tahoma.clone().with_xp_letters(), tahoma_bold.clone().with_xp_letters());
+    let xp_fonts = Fonts { regular: &xp_face, bold: &xp_bold };
     let mut menu = start::menu(Era::Win95, StartOptions::default(), user, |e| icons::start_icon(Era::Win95, e));
     menu.show_keys = true;
     let (win95, _) = menu_image(&WIN95, &classic, &menu, MenuStyle::Start);
@@ -141,15 +144,15 @@ fn pictures(lang: Language) -> Vec<(String, Framebuffer)> {
         add(if cjk { "win98-button-clear" } else { "win98-button" }, button(&WIN98, &classic, scale));
         add("win2000-button", button(&WIN2000, &later, scale));
         let xp = if cjk && size == 1 { "winxp-button-clear" } else { "winxp-button" };
-        add(xp, button(&WINXP, &later, scale));
+        add(xp, button(&WINXP, &xp_fonts, scale));
         add("vista-button", vista_button(scale));
         add("win7-button", button(&WIN7, &later, scale));
         add("win95-menu", scale.enlarge(&win95));
-        add("winxp-menu", xp_menu(user, &later, scale));
+        add("winxp-menu", xp_menu(user, &xp_fonts, scale));
         add("win7-menu", seven_menu(user, &later, scale));
         add("win2000-shutdown", scale.enlarge(&win2000));
         let title = if lang == Language::Ja { "winxp-shutdown-bold" } else { "winxp-shutdown" };
-        add(title, xp_shutdown(&later, scale));
+        add(title, xp_shutdown(&xp_fonts, scale));
         add("win7-shutdown", seven_shut_down_scene(scale.quarters(), true, false));
     }
     let (one, two) = images.split_at(12);

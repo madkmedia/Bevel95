@@ -719,7 +719,7 @@ pub fn clock_space_for(font: &Font, time: &str, date: &str) -> i32 {
 /// Where a line's ink starts relative to the pen, and how wide it is.
 pub fn ink(font: &Font, text: &str) -> (i32, i32) {
     let (mut pen, mut left, mut right) = (0, i32::MAX, i32::MIN);
-    for ch in text.chars() {
+    for ch in crate::text::bidi::visual(text).chars() {
         let g = font.glyph(ch);
         if g.ink_w > 0 {
             left = left.min(pen + g.ink_x);

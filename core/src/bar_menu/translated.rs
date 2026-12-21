@@ -172,7 +172,10 @@ fn translated_status_lines_fit_and_the_connection_name_is_opaque() {
                 }
                 let dpi = Dpi::P100;
                 let font = dpi.letters(false);
-                for (w, h) in [popup::tooltip_size(dpi, text), popup::tooltip_size_vista(text)] {
+                for vista in [false, true] {
+                    // Measure the rows with the same linked face that sized and drew this tip.
+                    let _links = vista.then(crate::text::vista_links);
+                    let (w, h) = if vista { popup::tooltip_size_vista(text) } else { popup::tooltip_size(dpi, text) };
                     assert_eq!(popup::tip_rows(font, text, h).count(), text.lines().count());
                     for (y, line) in popup::tip_rows(font, text, h) {
                         for s in SIZES {

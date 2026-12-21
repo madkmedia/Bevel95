@@ -160,6 +160,7 @@ pub fn fit(programs: usize, right: &[RightEntry], max_h: i32) -> (i32, usize, us
 
 /// The layout of `menu` standing on a taskbar whose top row is `bar_top`.
 pub fn layout(menu: &SevenMenu, bar_top: i32) -> MenuLayout {
+    let _links = crate::text::vista_links();
     let mut g = geo();
     g.fit_labels(menu);
     let shift = (g.right_w - RIGHT_W) / 2;
@@ -272,6 +273,7 @@ const MORE_GLASS: Pic = pic!("vista/sm-search-more", 16, 16, 1);
 /// `search::allot`), then "See all results" and "Search the Internet"; the clear cross where the
 /// magnifier stood.
 pub fn search_layout(h: i32, search: &crate::seven::search::Search) -> crate::seven::search::Layout {
+    let _links = crate::text::vista_links();
     use crate::seven::search::{Layout, MAX_HITS, Spot, allot};
     use found::*;
     let band_top = h - BAND_H;
@@ -491,6 +493,7 @@ fn fold_arrow(fb: &mut Framebuffer, r: Rect) {
 /// Paints the menu into `fb` (at least the layout's width x the menu's height, its top left at (0, 0)): the
 /// window's see-through pixels keep what `fb` holds there.
 pub fn paint(fb: &mut Framebuffer, menu: &SevenMenu, l: &MenuLayout) {
+    let _links = crate::text::vista_links();
     // (kept only while a recording runs: the menu drawn from its masters above size 1, `vista4`)
     crate::vista4::menu::note(menu, l);
     let h = menu.height;
@@ -571,7 +574,7 @@ pub fn paint(fb: &mut Framebuffer, menu: &SevenMenu, l: &MenuLayout) {
             let g = &l.geo;
             let (first, shown, x) = crate::seven::search::box_line(g, text_box(s), &search.text, menu.caret.at, sl);
             let font = crate::text::segoe(12, false);
-            font.draw(fb, x, s.y + BOX_TEXT_DOWN, shown, crate::seven::search::BOX_TEXT);
+            font.draw_input(fb, x, s.y + BOX_TEXT_DOWN, shown, crate::seven::search::BOX_TEXT);
             if menu.caret.shown {
                 let places = crate::seven::search::stops(font, x, shown);
                 let k = menu.caret.at.min(search.text.chars().count()).saturating_sub(first).min(places.len() - 1);

@@ -3051,14 +3051,14 @@ impl Desktop {
                 let (x, y) = (x - region.x, y - region.y);
                 let shown_end = if end < r.text.len() && r.text[end - 1] == ' ' { end - 1 } else { end };
                 let text: String = r.text[a..shown_end].iter().collect();
-                font.draw(tmp, x, y, &text, c.window_text);
+                font.draw_input(tmp, x, y, &text, c.window_text);
                 // The selected part, white on the selection color.
                 let (s0, s1) = (lo.clamp(a, shown_end), hi.clamp(a, shown_end));
                 if s0 < s1 {
                     let x0 = x + font.measure(&r.text[a..s0].iter().collect::<String>());
                     let part: String = r.text[s0..s1].iter().collect();
                     tmp.fill(Rect::new(x0, y, font.measure(&part), LINE_H), c.menu_highlight);
-                    font.draw(tmp, x0, y, &part, c.menu_highlight_text);
+                    font.draw_input(tmp, x0, y, &part, c.menu_highlight_text);
                 }
                 let last = end == r.text.len();
                 // The caret on this line (at a wrapped line's end it is before the space).

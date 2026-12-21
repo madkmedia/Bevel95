@@ -1020,8 +1020,10 @@ mod tests {
                     assert_eq!(g.ch, ch, "{} bold={bold}: U+{:04X} has no glyph", t.font_face, ch as u32);
                     assert!(g.ink_w > 0 && g.ink != question.ink, "{} bold={bold}: U+{:04X} looks like '?'", t.font_face, ch as u32);
                 }
-                // Not this step: Hebrew, Chinese.
-                assert_eq!(font.glyph('\u{05D0}').ch, '?');
+                // The Hebrew complement is available even without a host fallback.
+                let alef = font.glyph('א');
+                assert_eq!(alef.ch, 'א');
+                assert!(alef.ink.contains(&true) && alef.ink != question.ink);
                 assert_eq!(font.glyph('\u{4E2D}').ch, '?');
             }
         }
