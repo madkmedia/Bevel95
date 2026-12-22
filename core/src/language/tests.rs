@@ -30,7 +30,14 @@ fn display_languages_are_resolved_independently_of_the_keyboard() {
         (0x081d, Sv),
         (0x040d, He),
         (0x000d, He),
-        (0x040c, En),
+        (0x000c, Fr),
+        (0x040c, Fr),
+        (0x080c, Fr),
+        (0x0c0c, Fr),
+        (0x100c, Fr),
+        (0x140c, Fr),
+        (0x180c, Fr),
+        (0x0407, En),
         (0, En),
     ] {
         let windows = Language::from_windows(id);
@@ -38,6 +45,26 @@ fn display_languages_are_resolved_independently_of_the_keyboard() {
         assert_eq!(resolved(Ja, windows), Ja);
         assert_eq!(resolved(En, windows), En);
     }
+}
+
+#[test]
+fn french_covers_the_shell_and_preserves_the_look_and_names() {
+    let words = &Language::Fr.words().entries;
+    let expected = &Language::Sv.words().entries;
+    assert_eq!(words.len(), expected.len());
+    assert!(expected.keys().all(|key| words.contains_key(key)));
+    assert_eq!(Language::Fr.name(), "Français");
+    with_language(Language::Fr, || {
+        assert_eq!(tr("Start"), "Démarrer");
+        assert_eq!(tr("start"), "démarrer");
+        assert_eq!(tr("&Language:"), "&Langue :");
+        let find = |era| crate::start::label(crate::start::StartEntry::Find, era, "");
+        assert_eq!(find(crate::theme::Era::Win95), "&Rechercher");
+        assert_eq!(find(crate::theme::Era::Win98), "Rec&hercher");
+        assert_eq!(crate::text::split_access_key(tr("&Run...")).0, "Exécuter...");
+        assert!(tr("&Log Off {user}...").replace("{user}", "Zoé & Léa").contains("Zoé & Léa"));
+        assert_eq!(tr("Language not listed"), "Language not listed");
+    });
 }
 
 #[test]

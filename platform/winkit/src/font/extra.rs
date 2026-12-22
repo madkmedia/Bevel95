@@ -542,6 +542,44 @@ mod tests {
         assert_eq!(lang_of_id(0x0409), None);
     }
 
+    /// Verify real GDI on a PC with Tahoma and Segoe UI installed. Only the
+    /// memory DC is used. Require the requested face before comparing all
+    /// pixels returned through the normal font-link path.
+    #[test]
+    #[ignore = "checks the installed French letters of Tahoma and Segoe UI"]
+    fn the_base_face_supplies_the_french_letters() {
+        use bevel_core::text::{segoe, segoe_bold, segoe_caption, tahoma_cleartype};
+
+        let gdi = Gdi::new();
+        let mut direct = make_state().unwrap();
+        let mut sheets = vec![segoe_caption(), tahoma_cleartype(false), tahoma_cleartype(true)];
+        for em in [12, 18, 24] {
+            sheets.extend([segoe_bold(em), segoe(em, true)]);
+        }
+        for font in sheets {
+            let w = Want {
+                language: Language::Fr,
+                face: &font.name,
+                em: font.em_pixels(),
+                height: font.height,
+                ascent: font.ascent,
+                bold: font.bold,
+                smoothing: Smoothing::ClearType,
+            };
+            let face = if w.face.starts_with("Tahoma") { "Tahoma" } else { "Segoe UI" };
+            assert_eq!(base_of(&w), face);
+            let h = direct.font(face, w.em, w.bold, w.face == "Segoe UI Italic", CLEARTYPE_QUALITY).unwrap();
+            let ranges = direct.map_of(h, face).expect("the requested family");
+            for ch in "éèêëàâçîïôùûüœÉÈÀÇŒ«»".chars() {
+                let code = ch as u16;
+                assert!(ranges.iter().any(|&(lo, count)| code.wrapping_sub(lo) < count), "{ch} in {w:?}");
+                let expected = direct.draw(face, &w, ch).expect("direct letter");
+                assert!(expected.glyph.advance > 0 && expected.glyph.ink.contains(&true));
+                assert_eq!(gdi.fetch(&w, ch), Some(expected), "{ch} in {w:?}");
+            }
+        }
+    }
+
     /// A face that is not installed has nothing, though Windows hands a substitute for it; an
     /// installed one has its characters.
     #[test]

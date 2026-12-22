@@ -1001,6 +1001,12 @@ impl Font {
     fn pick(&self, ch: char) -> Pick {
         let find = |c: char| self.glyphs.binary_search_by_key(&c, |g| g.ch).ok();
         if let Some(i) = find(ch) {
+            if matches!(ch, 'œ' | 'Œ')
+                && crate::language::current() == crate::language::Language::Fr
+                && let Some(glyph) = self.french_ligature(&self.glyphs[i])
+            {
+                return Pick::Extra(std::sync::Arc::new(extra::Extra { glyph, levels: Vec::new(), gray: Vec::new() }));
+            }
             return Pick::Own(i);
         }
         if matches!(ch, 'א'..='ת' | '־' | '׳' | '״' | '₪')
@@ -1031,6 +1037,47 @@ impl Font {
             return p;
         }
         Pick::Own(find(FALLBACK).expect("Font::new checked that '?' exists"))
+    }
+
+    /// These raster fonts have the same missing character block for œ, Œ and Š.
+    /// Join the face's own O and E to the width of its Æ. Keep any real ligature.
+    fn french_ligature(&self, cell: &Glyph) -> Option<Glyph> {
+        if !matches!(self.name.as_str(), "MS Sans Serif" | "System" | "Fixedsys") {
+            return None;
+        }
+        let get = |ch| self.glyphs.iter().find(|g| g.ch == ch);
+        let block = get('Š')?;
+        if cell.ink_w != block.ink_w || cell.ink != block.ink {
+            return None;
+        }
+        let ch = cell.ch;
+        let upper = ch == 'Œ';
+        let (o, e, ae) = if upper { (get('O')?, get('E')?, get('Æ')?) } else { (get('o')?, get('e')?, get('æ')?) };
+        let fixed = self.name == "Fixedsys";
+        let ink_w = if fixed { cell.advance } else { ae.ink_w };
+        let ink_x = if fixed { 0 } else { o.ink_x };
+        let advance = if fixed { cell.advance } else { ink_x + ink_w + e.advance - e.ink_w - e.ink_x };
+        // Fixedsys has just eight columns. Keep both stems and shorten the bars.
+        let join = match (fixed, upper) {
+            (true, true) => 4,
+            (true, false) => 3,
+            _ => ink_w - e.ink_w,
+        };
+        let skip = join + e.ink_w - ink_w;
+        if join < 0 || join > o.ink_w || skip < 0 || skip > e.ink_w - 2 || ink_w < o.ink_w {
+            return None;
+        }
+        let mut ink = vec![false; (ink_w * self.height) as usize];
+        for (y, row) in ink.chunks_exact_mut(ink_w as usize).enumerate() {
+            let left = y * o.ink_w as usize;
+            let n = if upper || fixed { join } else { o.ink_w } as usize;
+            row[..n].copy_from_slice(&o.ink[left..left + n]);
+            for (x, dot) in row[join as usize..].iter_mut().enumerate() {
+                let column = if x < 2 { x } else { x + skip as usize };
+                *dot |= e.ink[y * e.ink_w as usize + column];
+            }
+        }
+        Some(Glyph { ch, advance, ink_x, ink_w, ink })
     }
 
     /// The pixels per em of the letters (the stored faces' own; else the cell less 2, as MS Sans
@@ -1446,6 +1493,78 @@ mod stored_tests {
                             assert!(g.advance > 0 && g.ink.iter().any(|&b| b), "{ch} in {} at {px} px", font.name);
                         }
                     }
+                }
+            });
+        }
+    }
+
+    /// Check the exact cells in the stored faces. System has a single weight.
+    /// The two short 1x ClearType families lack the ligatures and most of
+    /// Segoe UI Bold and Italic lives behind the same-face Windows provider.
+    #[test]
+    fn french_accents_and_ligatures_keep_their_own_ink() {
+        use crate::language::Language;
+        use crate::scale::Scale;
+
+        const LETTERS: &str = "éèêëàâçîïôùûüœÉÈÀÇŒ";
+
+        fn check(font: &Font, scale: Scale, stored: bool) {
+            for ch in LETTERS.chars() {
+                let g = font.glyph(ch);
+                let joined = matches!(font.name.as_str(), "MS Sans Serif" | "System" | "Fixedsys") && matches!(ch, 'œ' | 'Œ');
+                if joined {
+                    assert_ne!(g.ink, font.glyph('Š').ink);
+                    assert_ne!(g.ink, font.glyph(if ch == 'œ' { 'Œ' } else { 'œ' }).ink);
+                    if font.name == "Fixedsys" {
+                        assert_eq!(g.advance, 8);
+                    }
+                } else if stored {
+                    assert!(matches!(g, GlyphRef::Own(_)), "{ch} fetched for {}", font.name);
+                }
+                assert_eq!(g.ch, ch, "{} {} px", font.name, font.em_pixels());
+                assert!(g.advance > 0 && g.ink.contains(&true), "{ch} in {}", font.name);
+                let mut cell = Framebuffer::new(g.advance + 8, font.height, 0);
+                assert_eq!(font.draw(&mut cell, 4, 0, &ch.to_string(), 0xFFFFFF), g.advance);
+                assert!(scale.enlarge(&cell).pixels.iter().any(|&p| p != 0), "{ch} at {scale}");
+            }
+        }
+
+        extra::with_metrics(Language::Fr, || {
+            for q in [4, 6, 8] {
+                let scale = Scale::from_quarters(q);
+                for (face, px, bold) in stored_list() {
+                    check(&stored(face, px, bold).unwrap(), scale, true);
+                }
+                for font in [xp_caption(), xp_user_name(), segoe(12, false)] {
+                    check(font, scale, true);
+                }
+                for font in [segoe_caption(), tahoma_cleartype(false), tahoma_cleartype(true)] {
+                    check(font, scale, false);
+                }
+                for vista in [false, true] {
+                    for bold in [false, true] {
+                        check(dialog_sheet(scale, bold, vista), Scale::ONE, q > 4);
+                    }
+                }
+                let px = scale.len(12);
+                check(segoe(px, false), Scale::ONE, true);
+                if q == 6 {
+                    check(segoe_search_heading(23), Scale::ONE, false);
+                }
+                for font in [segoe_bold(px), segoe(px, true)] {
+                    check(font, Scale::ONE, false);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn french_joins_leave_other_languages_raster_cells_alone() {
+        use crate::language::{Language, with_language};
+        for lang in Language::ALL.into_iter().filter(|&lang| lang != Language::Fr) {
+            with_language(lang, || {
+                for ch in ['œ', 'Œ'] {
+                    assert!(matches!(ms_sans_serif().glyph(ch), GlyphRef::Own(_)));
                 }
             });
         }

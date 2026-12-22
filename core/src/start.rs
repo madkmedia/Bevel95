@@ -74,6 +74,8 @@ pub fn label(entry: StartEntry, era: Era, user: &str) -> String {
         (Favorites, _) => tr("F&avorites").into(),
         (Documents, _) => tr("&Documents").into(),
         (Settings, _) => tr("&Settings").into(),
+        // French Windows moved the access key in Rechercher from R to H in 98.
+        (Find, Era::Win98) if crate::language::current() == crate::language::Language::Fr => tr("Sear&ch").into(),
         (Find, Era::Win95 | Era::Win98) => tr("&Find").into(),
         (Find, Era::Win2000) => tr("Sear&ch").into(),
         (Help, _) => tr("&Help").into(),

@@ -122,6 +122,7 @@ fn pictures(lang: Language) -> Vec<(String, Framebuffer)> {
         Language::PtPt => "Inês",
         Language::Sv => "Åsa",
         Language::He => "יעל",
+        Language::Fr => "Éloïse",
         _ => unreachable!(),
     };
     let (ms, ms_bold) = stored(&WIN95);
@@ -291,5 +292,63 @@ fn write_translated_goldens() {
                 write_png(&path, &fb);
             }
         }
+    }
+}
+
+#[test]
+fn french_start_keeps_the_margins_and_opens_at_the_requested_size() {
+    use bevel_core::language::with_language;
+    use bevel_core::theme::WINVISTA;
+
+    let screen = Rect::new(0, 0, 1366, 768);
+    let scale = Scale::whole(2);
+    let programs: Vec<_> = (1..=12).map(|i| (format!("App {i}"), None)).collect();
+    let xp_title = text::stored("Tahoma", 17, true).unwrap();
+    for theme in [&WIN95, &WIN98, &WIN2000, &WINXP, &WINVISTA, &WIN7] {
+        let (regular, bold) = stored(if theme.bar_style == BarStyle::Classic { theme } else { &WIN2000 });
+        let fonts = Fonts { regular: &regular, bold: &bold };
+        let place = || paint::bar_layout(theme, &fonts, scale.old_fit(screen.w), &Bar::default()).start;
+        let english = with_language(Language::En, place);
+        bevel_core::text::extra::with_metrics(Language::Fr, || {
+            let french = place();
+            if matches!(theme.bar_style, BarStyle::Classic | BarStyle::Xp) {
+                let (title, key) = if theme.bar_style == BarStyle::Xp { (&xp_title, "start") } else { (&bold, "Start") };
+                let word = tr(key);
+                assert_eq!(word.to_lowercase(), "démarrer");
+                let extra = title.measure(word) - title.measure(key);
+                assert!(extra > 0);
+                assert_eq!(french, Rect { w: english.w + extra, ..english });
+                for q in [4, 6, 8] {
+                    let size = Scale::from_quarters(q);
+                    let hit = size.rect(french);
+                    let drawn = button(theme, &fonts, size);
+                    assert_eq!((drawn.width, drawn.height), (hit.w, hit.h));
+                    println!("{} at {}% button width {}", theme.slug, q * 25, hit.w);
+                }
+            } else {
+                assert_eq!(french, english);
+            }
+
+            // A full first column forces the XP, Vista and 7 menus to fit the actual space above the bar.
+            let mut at = scale.rect(french);
+            at.y += screen.h - scale.len(theme.bar.height);
+            let room = scale.old_fit(at.y);
+            let (style, menu) = match theme.bar_style {
+                BarStyle::Classic => (MenuStyle::Start, start::menu(theme.era, StartOptions::default(), "Éloïse", |_| None)),
+                BarStyle::Xp => (MenuStyle::XpStart, xp_start::menu_in("Éloïse", &programs[..2], &programs[2..8], room)),
+                BarStyle::Seven => (MenuStyle::SevenStart, seven_start::menu("Éloïse", &programs, room, seven::Dpi::P100)),
+                BarStyle::Vista => (MenuStyle::SevenStart, seven_start::vista_menu("Éloïse", &programs, room, false)),
+                BarStyle::Win31 => unreachable!(),
+            };
+            let long = start::long_rule(theme.era, start::LongKind::Other, false);
+            let (l, x, y) = start::place_start(theme, &fonts, theme.era, &menu, style, long, 0, scale, screen, at);
+            if style == MenuStyle::SevenStart {
+                assert_eq!(seven_start::fitted_scale(scale, l.width, screen.w), scale);
+            }
+            let (w, h) = (scale.len(l.width), scale.len(l.height));
+            println!("{} menu {w} by {h} at {x}, {y} {:?} {:?}", theme.slug, menu.xp_fit, menu.seven);
+            assert!(x >= 0 && x + w <= screen.w && y >= 0, "{}", theme.slug);
+            assert_eq!(y + h, at.y, "{}", theme.slug);
+        });
     }
 }

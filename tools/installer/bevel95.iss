@@ -397,6 +397,7 @@ begin
     9: Result := 'pt-PT';
     10: Result := 'sv';
     11: Result := 'he';
+    12: Result := 'fr';
   else
     Result := '';
   end;
@@ -418,6 +419,7 @@ begin
     $0A, $16: Result := '&Idioma:';
     $1D: Result := 'Spr' + #$00E5 + '&k:';
     $0D: Result := '&' + #$05E9 + #$05E4 + #$05D4 + ':';
+    $0C: Result := '&Langue :';
     $04:
       if (Id = $0404) or (Id = $0C04) or (Id = $1404) or (Id = $7C04) then
         Result := #$8A9E + #$8A00 + '(&L)' + #$FF1A
@@ -472,6 +474,7 @@ begin
   LanguageBox.Items.Add('Portugu' + #$00EA + 's (Portugal)');
   LanguageBox.Items.Add('Svenska');
   LanguageBox.Items.Add(#$05E2 + #$05D1 + #$05E8 + #$05D9 + #$05EA);
+  LanguageBox.Items.Add('Fran' + #$00E7 + 'ais');
   LanguageBox.ItemIndex := 0;
   Caption.FocusControl := LanguageBox;
 end;

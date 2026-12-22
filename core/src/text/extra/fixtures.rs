@@ -65,6 +65,7 @@ fn characters(lang: Language) -> BTreeSet<char> {
         Language::ZhTw => "陳怡君年月日星期一二三四五六",
         Language::Es | Language::PtBr | Language::PtPt => "áéíóúñü¿¡ãõâêôçàÁÉÍÓÚÑÜÃÕÂÊÔÇÀ",
         Language::Sv => "ÅÄÖåäö",
+        Language::Fr => "éèêëàâçîïôùûüœÉÈÊËÀÂÇÎÏÔÙÛÜŒ’«»",
         _ => "",
     };
     language::phrases(lang)
@@ -85,7 +86,8 @@ pub fn write_metrics(source: &dyn Source) {
         language::with_language(lang, || {
             let chars = characters(lang);
             let mut seen = BTreeSet::new();
-            for font in &fonts {
+            // The French search category Vidéos needs é at 150%.
+            for font in fonts.iter().chain((lang == Language::Fr).then(|| text::segoe_search_heading(23))) {
                 let want = font.want();
                 let key = tag(&want);
                 if !seen.insert(key.clone()) {

@@ -178,6 +178,13 @@ impl Geo {
                 }
             }
             if !menu.vista {
+                if current() == Language::Fr {
+                    // The French hint reaches the lens. Keep the same 9 px inset,
+                    // 20 px for the lens and a gap, also in the search results.
+                    let pane = 28 + 9 + word_width(&menu.search_hint, true) + 3 + 20;
+                    self.left_w += (pane - self.pane_w).max(0);
+                    self.pane_w = self.pane_w.max(pane);
+                }
                 shut = shut.max(8 + label_width(&menu.shut_down) + 8);
                 self.right_w = self.right_w.max(5 + shut + arrow + 6);
             }
@@ -192,10 +199,14 @@ impl Geo {
 /// first ink stays at its 1x place. Keep the farther of the last ink and the
 /// last advance, rounded out, plus one for snapping the two edges separately.
 pub(crate) fn label_width(label: &str) -> i32 {
-    let start = super::ink(crate::text::segoe(12, false), label).0;
+    word_width(label, false)
+}
+
+fn word_width(label: &str, italic: bool) -> i32 {
+    let start = super::ink(crate::text::segoe(12, italic), label).0;
     let mut width = 0;
     for px in [12, 15, 18, 21, 24] {
-        let font = crate::text::segoe(px, false);
+        let font = crate::text::segoe(px, italic);
         let (left, ink) = super::ink(font, label);
         let span = ink.max(font.measure(label) - left);
         width = width.max(start + (span * 12 + px - 1) / px);
