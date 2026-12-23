@@ -41,6 +41,7 @@ use bevel_core::disk_box::{DiskBox, Part as DiskPart};
 use bevel_core::folder::pane::{self, NodeKind, NodeSpec};
 use bevel_core::folder::options::{Choice, FolderOptions, Part as OptionsPart};
 use bevel_core::folder::web::{Guard, Kind as WebKind, Link, WebFonts};
+use bevel_core::folder::typed::{self, Known, Typed};
 use bevel_core::folder::{FolderWindow, History, ListRow, Part, Place, Space, Step, Tool, address, status, tabs, tree_art};
 use bevel_core::kit::Form;
 use bevel_core::paint::{MenuEntry, MenuStyle};
@@ -5818,12 +5819,16 @@ fn go_typed(hwnd: HWND) {
         Shows::MyComputer | Shows::RecycleBin => None,
     })
     .flatten();
-    let place = address::typed_place(&text, &drives, shown.as_deref().map(|p| p.to_str().unwrap_or_default()));
-    let shows = place.as_ref().map(Shows::of_place).filter(|s| match s {
-        Shows::Folder(p) => p.is_absolute() && p.is_dir(),
-        _ => true,
-    });
-    let opening = shows.is_none() && !text.trim().is_empty();
+    // A folder however it is written (a path, a name in the folder shown, "Downloads",
+    // %USERPROFILE%) is shown here; a file found in the folder shown goes to Windows by its whole
+    // path, anything else as typed (a program on the PATH, an address).
+    let typed = typed::resolve(&text, &drives, shown.as_deref().map(|p| p.to_str().unwrap_or_default()), &ThisPc);
+    let (shows, open_target) = match typed {
+        Typed::Place(p) => (Some(Shows::of_place(&p)), None),
+        Typed::Open(target) => (None, Some(target)),
+        Typed::Nothing => (None, None),
+    };
+    let opening = open_target.is_some();
     kit::update::<FolderHost>(|h| {
         h.form.set_list(None);
         if let Some(p) = shows.as_ref() {
@@ -5836,16 +5841,10 @@ fn go_typed(hwnd: HWND) {
             h.form.field.blur();
         }
     });
-    match shows {
-        Some(s) => navigate(hwnd, Some(s), Go::New),
-        None if opening => {
-            // A file found in the folder shown goes whole; anything else as typed (a program on
-            // the PATH, an address), started in the folder shown (else the person's own folder).
-            let found = match &place {
-                Some(Place::Folder(p)) if Path::new(p).is_absolute() && Path::new(p).exists() => Some(p.clone()),
-                _ => None,
-            };
-            let target = found.unwrap_or_else(|| text.trim().to_string());
+    match (shows, open_target) {
+        (Some(s), _) => navigate(hwnd, Some(s), Go::New),
+        (None, Some(target)) => {
+            // Started in the folder shown (else the person's own folder).
             let start_in = shown.or_else(bevel_winkit::shell::profile_folder).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
             let owner = hwnd as isize;
             // The tab that typed it: its message's OK acts only there (the second review's N2).
@@ -5876,7 +5875,42 @@ fn go_typed(hwnd: HWND) {
                 log(&format!("folders: could not start opening an address: {e}"));
             }
         }
-        None => {}
+        (None, None) => {}
+    }
+}
+
+/// This PC, as the typed address asks about it (`typed::resolve`).
+struct ThisPc;
+
+impl typed::World for ThisPc {
+    fn is_folder(&self, path: &str) -> bool {
+        Path::new(path).is_dir()
+    }
+    fn exists(&self, path: &str) -> bool {
+        Path::new(path).exists()
+    }
+    fn known(&self, folder: Known) -> Option<String> {
+        use windows_sys::Win32::UI::Shell::{
+            FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Favorites, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos,
+        };
+        let id = match folder {
+            Known::Downloads => FOLDERID_Downloads,
+            Known::Documents => FOLDERID_Documents,
+            Known::Pictures => FOLDERID_Pictures,
+            Known::Music => FOLDERID_Music,
+            Known::Videos => FOLDERID_Videos,
+            Known::Favorites => FOLDERID_Favorites,
+        };
+        shell::known_folder(&id).map(|p| p.to_string_lossy().into_owned())
+    }
+    fn shown_name(&self, folder: Known) -> Option<String> {
+        shell::display_name(&self.known(folder)?)
+    }
+    fn variable(&self, name: &str) -> Option<String> {
+        std::env::var(name).ok()
+    }
+    fn profile(&self) -> Option<String> {
+        shell::profile_folder().map(|p| p.to_string_lossy().into_owned())
     }
 }
 

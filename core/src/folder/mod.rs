@@ -36,6 +36,7 @@ pub mod shortcut;
 pub mod status;
 pub mod tabs;
 pub mod tree_art;
+pub mod typed;
 pub mod web;
 pub mod xp_bar;
 pub mod xp_files;

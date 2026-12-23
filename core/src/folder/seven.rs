@@ -622,6 +622,12 @@ impl FolderWindow {
                 Key::Enter if m.selected.is_some() => {
                     return Some(vec![Effect::Activate(Part::Seven(Hit::Row(m.selected?)))]);
                 }
+                // The list F4 opened, and an address typed under it: Enter goes there (it only
+                // closed the list, and a second Enter was needed; GitHub issue 101).
+                Key::Enter if self.field.focused => {
+                    s.menu = None;
+                    return Some(vec![Effect::Activate(Part::Go)]);
+                }
                 _ => s.menu = None,
             }
             return Some(Vec::new());

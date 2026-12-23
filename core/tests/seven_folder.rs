@@ -454,6 +454,38 @@ fn typed_places_breadcrumb_children_and_history_keep_their_destinations() {
     assert!(matches!(f.seven_destination(Hit::Row(0),&h),Some(Destination::Place(p)) if p==home));
 }
 
+/// GitHub issue 101: F4 (its list of typed places open or empty), a click on the address or Ctrl+L,
+/// a name typed, Enter: the window is asked to go there by the first Enter, the typed name in the field.
+#[test]
+fn enter_goes_to_the_typed_address_also_with_the_list_open() {
+    let h = History::new(Place::Folder(DIRECTORY.into()));
+    for earlier in [None, Some(Place::Folder(r"D:\Home".into()))] {
+        for how in ["F4", "click", "Ctrl+L"] {
+            let mut f = folder(false);
+            if let Some(p) = earlier.clone() {
+                f.seven_typed(p);
+            }
+            match how {
+                "F4" => {
+                    assert_eq!(f.key(Key::F4, Mods::default()), Some(vec![Effect::Activate(Part::Seven(Hit::Typed))]));
+                    f.seven_destination(Hit::Typed, &h);
+                }
+                "click" => {
+                    f.press(f.hit(450, 45), 450, 45);
+                }
+                _ => {
+                    f.key(Key::Other(0x4c), Mods { ctrl: true, shift: false });
+                }
+            }
+            for c in "Downloads".chars() {
+                f.typed(c);
+            }
+            assert_eq!(f.field.text, "Downloads", "{how}");
+            assert_eq!(f.key(Key::Enter, Mods::default()), Some(vec![Effect::Activate(Part::Go)]), "{how}, earlier places: {earlier:?}");
+        }
+    }
+}
+
 use bevel_core::desktop::DesktopCommand as D;
 use bevel_core::folder::{
     Command,
