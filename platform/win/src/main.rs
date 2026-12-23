@@ -37,6 +37,7 @@ mod desktop;
 mod desktop_items;
 mod dialogs;
 mod explorer;
+mod explorer_away;
 mod explorer_place;
 mod failsafe;
 mod file_ops;

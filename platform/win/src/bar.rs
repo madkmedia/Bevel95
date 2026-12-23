@@ -356,6 +356,7 @@ fn register_messages() {
     crate::pictures::WM_PICTURE.id();
     crate::pictures::WM_PICTURE_AGAIN.id();
     crate::wallpaper_browse::WM_BROWSED.id();
+    crate::explorer_away::WM_EXPLORER_GONE.id();
     WM_TEST_LONG_MENU.id();
     WM_BAR_MONITOR_LINES.id();
     WM_TEST_MONITOR_LINES.id();
@@ -1966,6 +1967,10 @@ fn show_ours(bar: HWND) {
     own_icon::hide(bar);
     // A setting a switch left owed is the hide's to settle now (its record is kept as it was).
     OWED.with(|o| o.set(Owed::default()));
+    // Whose place this is, watched from now on (GitHub issue 99); with no taskbar there the calls
+    // below leave Windows alone until one has settled (`explorer_away::away`).
+    PLACE_OWED.with(|p| p.set(false));
+    crate::explorer_away::begin(bar);
     hide_windows_taskbar();
     appbar::register(bar, WM_APPBAR.id());
     with_app(|app| app.ours = true);
@@ -1999,10 +2004,88 @@ fn show_ours(bar: HWND) {
     }
 }
 
+thread_local! {
+    /// The place of a settled Explorer is still to be taken (`follow_explorer` was cut short).
+    static PLACE_OWED: Cell<bool> = const { Cell::new(false) };
+    /// It is being taken just now.
+    static TAKING: Cell<bool> = const { Cell::new(false) };
+    /// When it was last taken again: 3.1's judge gives its desktop a moment to come up.
+    static PLACE_TAKEN: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// One look at Explorer (`explorer_away::look`; GitHub issue 99), its answer carried out. Gone or
+/// replaced: out of its way at once. Settled again: its place taken as at the bar's own start. Nothing
+/// while the session ends or after a panic (Windows' taskbar is being given back then).
+fn follow_explorer(bar: HWND) {
+    use bevel_core::explorer_watch::Act;
+    if !in_charge_now() {
+        return;
+    }
+    let mut act = crate::explorer_away::look(bar);
+    if act == Act::Nothing && PLACE_OWED.with(Cell::get) {
+        act = Act::TakePlace;
+    }
+    match act {
+        Act::Nothing => {}
+        Act::StepOut => {
+            PLACE_OWED.with(|p| p.set(false));
+            // The stand-in first: it is what a starting Explorer would find. The icons shown stay.
+            tray::take_down();
+            with_app(|app| app.stand_in = None);
+            // Released from an owner that is gone or going (Windows takes an owned window with it).
+            sync_desktop();
+            // The strip went with Explorer; the bar stays where it is.
+            reposition(bar);
+        }
+        // (A message let in while it is being taken does not begin it again.)
+        Act::TakePlace if TAKING.with(|t| t.replace(true)) => {}
+        Act::TakePlace => {
+            let done = take_settled_place(bar);
+            TAKING.with(|t| t.set(false));
+            // Cut short by a session that may end: owed, if it goes on after all.
+            PLACE_OWED.with(|p| p.set(!done));
+        }
+    }
+}
+
+/// The place of a new, settled Explorer's taskbar taken, in the steps of the bar's own start. Each
+/// call that asks Explorer something lets sent messages in, the session's end or the bar's own among
+/// them: who is in charge is asked again after each, so nothing is taken once Windows' taskbar was
+/// given back. False when it was cut short so.
+fn take_settled_place(bar: HWND) -> bool {
+    if !in_charge_now() {
+        return false;
+    }
+    hide_windows_taskbar();
+    if !in_charge_now() {
+        return false;
+    }
+    appbar::register(bar, WM_APPBAR.id());
+    if !in_charge_now() {
+        return false;
+    }
+    reposition_anew(bar);
+    if !in_charge_now() {
+        return false;
+    }
+    PLACE_TAKEN.with(|p| p.set(Some(Instant::now())));
+    refresh(bar);
+    // The icons kept meanwhile are asked for afresh, as at the start.
+    tray::stop();
+    with_app(|app| app.stand_in = None);
+    if let Some(placed) = with_app(|app| app.placed) {
+        tray::start(bar, placed);
+    }
+    sync_desktop();
+    sync_lines();
+    repaint();
+    true
+}
+
 /// Whether the classic desktop shows (switched on, and the bar is Bevel95's): `sync_desktop`'s
 /// test.
 pub fn classic_desktop_shows() -> bool {
-    with_app(|app| app.ours && desktop_wanted(app)).unwrap_or(false)
+    !crate::explorer_away::away() && with_app(|app| app.ours && desktop_wanted(app)).unwrap_or(false)
 }
 
 /// Whether the classic desktop is wanted: switched on (not under 7 and Vista), or always under
@@ -2015,10 +2098,12 @@ fn desktop_wanted(app: &App) -> bool {
 /// Bevel95's own desktop shows while it is switched on and our bar is showing, in the color of
 /// the look in use; otherwise it is taken away (Windows' own desktop shows). Under XP's bar style
 /// it is the XP desktop (2026-11-29: Bliss and XP's icons; the same `desktop` setting, so a person
-/// whose setting says yes sees it at once); never under 7's (brief 114: "no apps etc").
+/// whose setting says yes sees it at once); never under 7's (brief 114: "no apps etc"). Not while
+/// Explorer is gone or starting (`explorer_away`): it belongs to Windows' desktop window.
 pub fn sync_desktop() {
+    let away = crate::explorer_away::away();
     let Some(look) = with_app(|app| {
-        (app.ours && desktop_wanted(app)).then(|| desktop::Look {
+        (app.ours && !away && desktop_wanted(app)).then(|| desktop::Look {
             era: app.era,
             theme: app.theme,
             font: app.regular.clone(),
@@ -4133,6 +4218,8 @@ fn show_windows_taskbar(bar: HWND) {
         app.ours = false;
         app.stand_in = None;
     });
+    // Explorer is no longer watched, and nothing below is held back from it.
+    crate::explorer_away::end();
     // The Monitor Lines go with the bar, and the look's mouse pointers (back with the bar: `tick`).
     crate::monitor_lines::set(None);
     crate::pointers::give_back("switched to Windows' taskbar");
@@ -5125,6 +5212,10 @@ fn tick(bar: HWND) {
         let in_charge = with_app(|app| app.ours && app.bar_style.is_bar_less()).unwrap_or(false);
         crate::notify_group::tick(bar, in_charge && !ending);
     }
+    // Explorer first: gone, starting or settled again (GitHub issue 99). Everything below that would
+    // reach it asks `away`.
+    follow_explorer(bar);
+    let away = crate::explorer_away::away();
     // What a call skipped for want of an answer left owed to Windows' taskbar, in charge or
     // switched (fifth round, item 4); never while the session ends or after a panic.
     if ticks % REFRESH_TICKS == 0 && !ending && !bevel_winkit::panic::happened() {
@@ -5160,7 +5251,9 @@ fn tick(bar: HWND) {
     // until it is judged (`win31::check`, `session::judge`).
     // A fallback's message box ran a loop of its own: the rest of this tick waits for the next one,
     // which looks afresh at who is in charge (an outside review of 2026-12-12, finding 4).
-    if ticks % REFRESH_TICKS == 0 && with_app(|app| app.ours && app.bar_style.is_bar_less()).unwrap_or(false) && win31_check(bar) {
+    // (Not judged while its desktop is away with Explorer, nor in the 5 s after it came back.)
+    let just_back = PLACE_TAKEN.with(Cell::get).is_some_and(|at| at.elapsed().as_secs() < 5);
+    if ticks % REFRESH_TICKS == 0 && !away && !just_back && with_app(|app| app.ours && app.bar_style.is_bar_less()).unwrap_or(false) && win31_check(bar) {
         return;
     }
     check_activated();
@@ -5182,7 +5275,10 @@ fn tick(bar: HWND) {
     desktop::tick();
     // The Windows taskbar likes to pop back up (Win key, mouse at the screen edge, ...). Who is in
     // charge is asked again here (`in_charge_now`): never hidden after a switch to it.
-    if explorer::any_visible() && in_charge_now() {
+    if away {
+        // A starting Explorer's taskbar, or one Bevel95 stays out of the way of, is left as it is; the
+        // bar alone is kept in front of it (below).
+    } else if explorer::any_visible() && in_charge_now() {
         let n = with_app(|app| {
             app.rehides += 1;
             app.rehides
@@ -5225,6 +5321,12 @@ fn tick(bar: HWND) {
         // The Monitor Lines go and come back with the bar, at the same moment.
         sync_lines();
     }
+    // Out of Explorer's way, its taskbar may show in the bar's place: the bar's own window goes in
+    // front again (nothing is done to Explorer's), so it stays usable.
+    if away && !fullscreen && ticks % REFRESH_TICKS == 0 && with_app(|app| !app.bar_style.is_bar_less()).unwrap_or(false) && explorer::any_visible() {
+        // SAFETY: our own window.
+        unsafe { SetWindowPos(bar, z_order(false, options), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+    }
     if options.auto_hide && !fullscreen {
         auto_hide_tick(bar);
     }
@@ -5239,7 +5341,7 @@ fn tick(bar: HWND) {
     crate::glass::may_read(whole && !fullscreen && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(bar) } != 0);
     // The screen's work area against the bar's strip: half a second after every change of the
     // bar's place, else every 3 s (`bevel_core::bar_place`).
-    if with_app(|app| app.place_watch.due()).unwrap_or(false) {
+    if with_app(|app| app.place_watch.due()).unwrap_or(false) && !away {
         check_place(bar, fullscreen, options);
     }
     // A window come above the Monitor Lines goes back under them (`monitor_lines::keep_on_top`).
@@ -7100,6 +7202,8 @@ fn on_destroy(bar: HWND) {
     // Bevel95's own notification icon (there while switched to Windows' taskbar) goes too.
     own_icon::hide(bar);
     with_app(|app| app.ours = false);
+    // Nothing of the give-back is held back from an Explorer that is starting.
+    crate::explorer_away::end();
     // Windows' taskbar is asked to show FIRST (posted calls: nothing waits), before any call that
     // waits on Explorer (a review of round 2 of the repairs after an outside review of 2026-12-12).
     // The strip is given back only by a taskbar that answers (ABM_REMOVE waits on it without a
@@ -8248,11 +8352,19 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             if tray::own_broadcast() {
                 return 0;
             }
-            // Explorer restarted: it forgot our reserved space and shows its taskbar again.
-            // Programs have just sent their icons to whichever "Shell_TrayWnd" came first, maybe
-            // Explorer's new one: ours goes in front again and asks once more.
+            // A new Explorer says it is there: Bevel95 is out of its way (now, if the tick had not
+            // seen the old one go) and takes its place once it has settled (`follow_explorer`; GitHub
+            // issue 99: it was hidden and asked for the bar's strip here, in the middle of its start).
             if ours() {
-                log("Explorer restarted: hiding its taskbar and reserving our space again");
+                follow_explorer(bar);
+            }
+            // The Explorer whose place is taken made its taskbar anew (the screen's scale changed): it
+            // forgot our reserved space and shows its taskbar again. Programs have just sent their
+            // icons to whichever "Shell_TrayWnd" came first, maybe Explorer's: ours goes in front
+            // again and asks once more.
+            // (Not while the session ends: the taskbar was given back.)
+            if in_charge_now() && crate::explorer_away::created() {
+                log("Explorer made its taskbar anew: hiding it and reserving our space again");
                 hide_windows_taskbar();
                 appbar::register(bar, WM_APPBAR.id());
                 reposition_anew(bar);
@@ -8265,6 +8377,11 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let dpi = with_app(|app| app.dpi).unwrap_or(96);
                 own_icon::show(bar, dpi);
             }
+            return 0;
+        }
+        // Explorer's process ended (`explorer_away`'s wait on it): looked at now, not at the next tick.
+        m if m == crate::explorer_away::WM_EXPLORER_GONE.id() => {
+            follow_explorer(bar);
             return 0;
         }
         m if m == own_icon::WM_OWN_ICON.id() => {

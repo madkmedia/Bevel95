@@ -29,6 +29,7 @@ pub mod delete_confirm;
 pub mod desktop;
 pub mod edit;
 pub mod elevate;
+pub mod explorer_watch;
 pub mod desktop_art;
 pub mod desktop_icons;
 pub mod dialog;

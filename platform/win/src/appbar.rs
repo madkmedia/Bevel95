@@ -178,6 +178,18 @@ fn say_skipped(what: &str, owes: bool) {
     }
 }
 
+/// Explorer is gone or starting again (`explorer_away`, GitHub issue 99): nothing is asked of it. The
+/// strip and the registration went with the old one, so nothing is owed either; the bar's placing goes
+/// on with the strip it would ask for, and all of it is asked afresh when the place is taken again.
+/// (`remove_proven`, the ways back's own call, never asks this.)
+fn left_alone() -> bool {
+    let away = crate::explorer_away::away();
+    if away {
+        given_back();
+    }
+    away
+}
+
 /// `calls` made with the notification area's stand-in behind Explorer's taskbar window, so that the
 /// bar's reservation reaches Explorer itself (`tray::step_aside`: passed on by the stand-in, a
 /// reservation made in Bevel95's own process never took, 2026-12-15); the stand-in first again
@@ -190,6 +202,9 @@ fn say_skipped(what: &str, owes: bool) {
 /// stop and restart the stand-in for it, clearing the icons, at every placing meanwhile); Explorer's
 /// TaskbarCreated makes the reservation once it is back (item 3).
 fn to_explorer<R>(shell: Shell, calls: impl FnOnce() -> R) -> Option<R> {
+    if left_alone() {
+        return None;
+    }
     match (shell.explorer)(RESTORE_WAITS) {
         Some(true) => {}
         Some(false) => {
@@ -224,6 +239,9 @@ fn to_explorer<R>(shell: Shell, calls: impl FnOnce() -> R) -> Option<R> {
 /// given) when it did not. An owed call is proven with the restore's waits, a move's with a look's
 /// (see the top of this file).
 fn send(message: u32, abd: &mut APPBARDATA, what: &str, owes: Option<Owed>) -> Option<usize> {
+    if left_alone() {
+        return None;
+    }
     let shell = SHELL.with(std::cell::Cell::get);
     if !(shell.answers)(if owes.is_some() { RESTORE_WAITS } else { LOOK_WAITS }) {
         if let Some(owed) = owes {
@@ -501,6 +519,39 @@ mod tests {
 
     const FAKE: Shell = Shell { answers: fake_answers, explorer: fake_explorer, send: fake_send, aside: fake_aside, back: fake_back };
     const NOTING: Shell = Shell { answers: noting_answers, explorer: fake_explorer, send: noting_send, aside: fake_aside, back: fake_back };
+
+    /// GitHub issue 99: while Explorer is gone or starting nothing is asked of it, not even whether it
+    /// answers; the bar is still given its strip, nothing is owed, and once its place is taken again the
+    /// registration and the strip are asked for afresh. The ways back's own call goes out whatever.
+    #[test]
+    fn a_starting_explorer_is_asked_nothing_and_the_bar_keeps_its_strip() {
+        let _turn = turn();
+        SHELL.with(|s| s.set(NOTING));
+        ANSWERS.with(|a| a.set(true));
+        ASIDE_OK.with(|a| a.set(true));
+        clear_owed();
+        let bar = std::ptr::dangling_mut::<std::ffi::c_void>();
+        let monitor = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
+        reserve(bar, 0x8000, monitor, 60, false);
+        let _ = events();
+        crate::explorer_away::set_away(true);
+        for afresh in [false, true] {
+            let rc = reserve(bar, 0x8000, monitor, 60, afresh);
+            assert_eq!((rc.top, rc.bottom), (1380, 1440), "the bar's own place all the same");
+        }
+        assert!(!register(bar, 0x8000) && !remove(bar));
+        window_pos_changed(bar);
+        assert!(events().is_empty(), "nothing asked, nothing stepped aside");
+        assert!(!owed());
+        remove_proven(bar);
+        assert_eq!(events(), ["REMOVE"], "giving the strip back is never held up");
+        crate::explorer_away::set_away(false);
+        reserve(bar, 0x8000, monitor, 60, false);
+        assert_eq!(events(), ["proof", "aside", "NEW", "back", "proof", "aside", "QUERYPOS", "SETPOS", "back"], "afresh, as at the start");
+        let _ = sent();
+        let _ = WAITS.with(|w| std::mem::take(&mut *w.borrow_mut()));
+        SHELL.with(|s| s.set(WINDOWS));
+    }
 
     /// The person's report of 2026-12-15 ("Something is wrong with 7"): a change of the bar's height
     /// (the classic bar 56 rows at size 2, 7's 72, size 3's 84 on a 2560x1440 screen) is ONE step:

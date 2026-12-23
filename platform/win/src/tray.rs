@@ -405,7 +405,8 @@ pub fn prune() -> bool {
 /// Windows' taskbar window and asks every program for its icons. `bar` gets repainted when they
 /// change.
 pub fn start(bar: HWND, bar_rect: RECT) {
-    if TRAY.load(Ordering::SeqCst) != 0 {
+    // No "Shell_TrayWnd" of ours while Explorer is gone or starting (GitHub issue 99).
+    if TRAY.load(Ordering::SeqCst) != 0 || crate::explorer_away::away() {
         return;
     }
     ON_CHANGE.store(bar as usize, Ordering::SeqCst);
@@ -484,6 +485,16 @@ thread_local! {
 /// Destroys the stand-in windows (programs then find Windows' taskbar again) and forgets the
 /// icons. The caller broadcasts "TaskbarCreated" once Windows' taskbar is back.
 pub fn stop() {
+    take_down();
+    ICONS.with(|icons| icons.borrow_mut().clear());
+    changed();
+}
+
+/// Destroys the stand-in windows and keeps the icons: Explorer is gone or starting again (GitHub
+/// issue 99). A click on an icon goes straight to its program, so those shown stay usable (icons of a
+/// program that ended go as always, `prune`; Explorer's own went with it); new ones come once the
+/// stand-in is up again.
+pub fn take_down() {
     let tray = TRAY.swap(0, Ordering::SeqCst);
     NOTIFY.store(0, Ordering::SeqCst);
     if tray != 0 {
@@ -495,8 +506,6 @@ pub fn stop() {
             DestroyWindow(tray as HWND);
         }
     }
-    ICONS.with(|icons| icons.borrow_mut().clear());
-    changed();
 }
 
 /// The window the stand-in's "TaskbandHWND" names now (0: none: no stand-in).
@@ -594,7 +603,8 @@ pub fn refresh_taskband() {
 pub fn explorer_band() -> HWND {
     use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetPropW, GetWindowThreadProcessId};
     let explorer = explorer::explorer_tray();
-    if explorer.is_null() {
+    // (A new Explorer's taskbar, still being made, is not named and gets nothing: GitHub issue 99.)
+    if explorer.is_null() || crate::explorer_away::away() || !crate::explorer_away::serves(explorer) {
         return null_mut();
     }
     let (prop, rebar, band) = (wide(crate::progress::PROP), wide("ReBarWindow32"), wide("MSTaskSwWClass"));
@@ -984,7 +994,9 @@ pub fn not_taken() -> usize {
 /// Passes a message on to Windows' taskbar window and returns its answer.
 fn forward(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let windows = explorer::main_tray();
-    if windows.is_null() {
+    // Only to the Explorer whose place was taken: in the moment before the stand-in goes, a new one's
+    // half-made taskbar is handed nothing (GitHub issue 99).
+    if windows.is_null() || !crate::explorer_away::serves(windows) {
         // SAFETY: default handling.
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
@@ -1053,7 +1065,9 @@ fn forward_later(wparam: WPARAM, kind: usize, data: &[u8]) {
 /// Sends a WM_COPYDATA with `data` to Windows' taskbar window (any thread).
 fn send_copydata(wparam: WPARAM, kind: usize, data: &[u8]) {
     let windows = explorer::main_tray();
-    if windows.is_null() {
+    // (What waited for an Explorer that ended is dropped, never handed to the one starting: every
+    // program sends its icons to the new one itself. GitHub issue 99.)
+    if windows.is_null() || crate::explorer_away::away() || !crate::explorer_away::serves(windows) {
         return;
     }
     let cds = COPYDATASTRUCT { dwData: kind, cbData: data.len() as u32, lpData: data.as_ptr() as *mut c_void };

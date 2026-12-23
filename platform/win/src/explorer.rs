@@ -250,6 +250,11 @@ pub fn hide() -> bool {
     if bevel_winkit::panic::happened() {
         return false;
     }
+    // Explorer gone, or a new one starting: its taskbar is left alone until it has settled (GitHub
+    // issue 99: the setting changed and the window hidden ten times a second while it was made).
+    if crate::explorer_away::away() {
+        return false;
+    }
     let Some(_held) = hold(RECORD_LOCK, RECORD_WAIT) else {
         log("hide: the restore of the Windows taskbar did not finish within a second; not hidden this time");
         return false;
