@@ -944,13 +944,24 @@ pub const WINXP: Theme = Theme {
 /// text 20 from the menu's left, the selection a 316AC5 box 3 in from each side, a separator's
 /// 1-pixel ACA899 line from 4 to w - 5 on the 4th of its 9 rows, greyed entries ACA899, the check
 /// mark's left at x + 7 and 6 rows down its entry: measured 2026-12-04 on Paint's View menu and
-/// Minesweeper's Game menu, where x + 8 had been assumed). Not the bar's own right-click menus (they
-/// keep `WINXP`, the 2000 look's).
+/// Minesweeper's Game menu, where x + 8 had been assumed). The bar's own right-click menus and the
+/// desktop's wear it too since 2026-12-22 (GitHub issue 104; `Theme::for_menu`).
 pub const WINXP_MENUS: Theme = Theme {
     colors: Colors { menu_highlight: rgb(0x316AC5), menu_highlight_text: rgb(0xFFFFFF), ..WINXP.colors },
     popup: PopupMetrics { flat: true, check_x: 4, etched_disabled: false, dotted_disabled_keys: false, ..WIN2000.popup },
     ..WINXP
 };
+
+impl Theme {
+    /// The theme the bar draws a menu of `style` with: XP's white menus under the XP style for every
+    /// menu of the classic kinds (the taskbar's, a task button's, the notification area's, Quick
+    /// Launch's, the desktop's; GitHub issue 104: they were the 2000 look's grey), the bar's own theme
+    /// for everything else and in every other look.
+    pub fn for_menu(&self, style: crate::paint::MenuStyle) -> &Theme {
+        use crate::paint::MenuStyle;
+        if self.bar_style == BarStyle::Xp && matches!(style, MenuStyle::Popup | MenuStyle::Cascade) { &WINXP_MENUS } else { self }
+    }
+}
 
 /// XP's folder window's file area (XP folder windows): the selection 316AC5 with white letters,
 /// behind (the window without the keyboard) Luna's face ECE9D8 with black (the survey, section 6).

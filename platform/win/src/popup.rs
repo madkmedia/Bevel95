@@ -786,8 +786,12 @@ fn seven_sharp(app: &crate::bar::App, style: MenuStyle) -> bool {
 
 /// Under the 7 style (brief 120): Windows' own popup menus in Windows 7's look, and a stack's list
 /// of windows as Windows 7 Basic's dark list, both at the scale in the screen's own pixels. Every
-/// other menu, and every menu under the other styles, keeps its style.
+/// other menu, and every menu under the other styles, keeps its style; but XP's list of a grouped
+/// button's windows is XP's own blue one (its other menus' white dress is `Theme::for_menu`'s).
 fn seven_look(kind: &Kind, style: MenuStyle, menu: &mut Menu) -> MenuStyle {
+    if matches!(kind, Kind::Windows(_)) && with_app(|app| app.bar_style == bevel_core::theme::BarStyle::Xp).unwrap_or(false) {
+        return MenuStyle::XpList;
+    }
     // Under the Vista style (2026-12-09) the same menus at 100% in Vista's pictures.
     let vista = with_app(|app| app.vista()).unwrap_or(false);
     if !(vista || with_app(|app| app.seven_style()).unwrap_or(false)) {
@@ -833,7 +837,7 @@ fn open_root_from(bar: HWND, kind: Kind, menu: Menu, style: MenuStyle, at: At, i
             At::StartButton(button) => {
                 start::place_start(&app.theme, &app.fonts(), app.era, &menu, style, long, offset, scale, screen, button).0
             }
-            _ => start::layout_root(&app.theme, &app.fonts(), app.era, &menu, style, long, offset, scale, room),
+            _ => start::layout_root(app.theme.for_menu(style), &app.fonts(), app.era, &menu, style, long, offset, scale, room),
         };
         let scale = if style == MenuStyle::SevenStart {
             bevel_core::seven_start::fitted_scale(scale, layout.width, room.w)
@@ -1015,7 +1019,7 @@ pub fn open_test_long_menu(bar: HWND, n: usize) {
         let programs = start::entries(era, opts).iter().position(|e| *e == Some(StartEntry::Programs))?;
         let r = s.rect(start_layout.shown_rect(programs)?);
         let entry = Rect::new(x + r.x, y + r.y, r.w, r.h);
-        let (layout, left, top) = start::place_cascade(&app.theme, &app.fonts(), era, &menu, MenuStyle::Cascade, long, 0, s, screen, parent, entry, false);
+        let (layout, left, top) = start::place_cascade(app.theme.for_menu(MenuStyle::Cascade), &app.fonts(), era, &menu, MenuStyle::Cascade, long, 0, s, screen, parent, entry, false);
         let rect = Rect::new(left, top, s.len(layout.width), s.len(layout.height));
         Some((layout, rect, s))
     })
@@ -1550,7 +1554,7 @@ fn open_child(level: usize, index: usize, highlight_first: bool) {
             return (layout, x, y, scale);
         }
         let (layout, x, y) =
-            start::place_cascade(&app.theme, &app.fonts(), app.era, &menu, style, long, offset, scale, screen, parent_rect, entry_rect, in_columns);
+            start::place_cascade(app.theme.for_menu(style), &app.fonts(), app.era, &menu, style, long, offset, scale, screen, parent_rect, entry_rect, in_columns);
         // The Start menu's power menus (7's Shut down options, Vista's) open upward from the arrow:
         // their foot one row below the arrow's (the Reference PCs: 7's menu 573..708 over its arrow
         // 688..707, Vista's 394..563 over 541..562).
@@ -3230,7 +3234,7 @@ fn render(app: &crate::bar::App, popup: &Popup, back: u32) -> Framebuffer {
     let scale = popup_scale(app, popup.style);
     // XP's Start menu above size 1 upscaled (brief 121): its parts with masters drawn again.
     let upscaled = popup.style == MenuStyle::XpStart && app.xp_upscaled && scale.quarters() > 4;
-    let ((), ops) = bevel_core::xp4::record(|| paint::paint_menu(&mut fb, &app.theme, &app.fonts(), &popup.menu, popup.style, &popup.layout));
+    let ((), ops) = bevel_core::xp4::record(|| paint::paint_menu(&mut fb, app.theme.for_menu(popup.style), &app.fonts(), &popup.menu, popup.style, &popup.layout));
     // Windows 7's menus: the pictures at the measured size, enlarged with the menu (2026-12-08;
     // up to 2 the factor is 1, so nothing changes there).
     let finals_scale = finals_scale(app, popup.style);

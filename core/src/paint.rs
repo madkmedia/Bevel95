@@ -621,7 +621,7 @@ impl MenuEntry {
         }
     }
 
-    fn font<'a>(&self, fonts: &Fonts<'a>) -> &'a Font {
+    pub(crate) fn font<'a>(&self, fonts: &Fonts<'a>) -> &'a Font {
         if self.bold { fonts.bold } else { fonts.regular }
     }
 }
@@ -779,6 +779,9 @@ pub enum MenuStyle {
     /// Windows XP's Start menu fold-outs (All Programs, its folders, My Recent Documents;
     /// 2026-12-09): laid out and painted by `xp_cascade`.
     XpCascade,
+    /// Windows XP's list of the windows behind a grouped task button (2026-12-22): laid out and
+    /// painted by `xp_list`.
+    XpList,
     /// Windows 3.1's menus (2026-12-10): a window's system menu on the desktop's icons, laid out and
     /// painted by `win31::menu` (a label's shortcut after a tab, as the other popups have it).
     Win31,
@@ -851,6 +854,7 @@ fn frame_of(theme: &Theme, style: MenuStyle) -> i32 {
         MenuStyle::Start | MenuStyle::StartSmall | MenuStyle::Cascade => theme.start_menu.frame,
         MenuStyle::XpStart | MenuStyle::SevenStart | MenuStyle::SevenList | MenuStyle::XpCascade => 0,
         MenuStyle::SevenPopup => 3,
+        MenuStyle::XpList => 2,
         MenuStyle::Win31 => 1,
     }
 }
@@ -923,6 +927,7 @@ fn item_width(theme: &Theme, fonts: &Fonts, menu: &Menu, style: MenuStyle) -> i3
         MenuStyle::SevenPopup => crate::seven::popup::layout(menu, menu.seven_dpi.unwrap_or_default()).width,
         MenuStyle::SevenList => crate::seven::popup::list_layout(menu, menu.seven_dpi.unwrap_or_default()).width,
         MenuStyle::XpCascade => crate::xp_cascade::column_width(fonts, menu),
+        MenuStyle::XpList => crate::xp_list::column_width(fonts, menu),
         MenuStyle::Win31 => win31_layout(menu).width,
     }
 }
@@ -940,6 +945,9 @@ fn layout_menu_with(theme: &Theme, fonts: &Fonts, menu: &Menu, style: MenuStyle,
     if style == MenuStyle::XpCascade {
         // (`max_height` the screen's: XP's columns break a row and a pixel short of it)
         return crate::xp_cascade::layout(fonts, menu, crate::xp_cascade::max_height(max_height));
+    }
+    if style == MenuStyle::XpList {
+        return crate::xp_list::layout(fonts, menu, max_height);
     }
     let m = &theme.start_menu;
     let frame = frame_of(theme, style);
@@ -1141,8 +1149,8 @@ impl MenuLayout {
 pub fn layout_long_menu(theme: &Theme, fonts: &Fonts, menu: &Menu, style: MenuStyle, screen_h: i32, long: Long, offset: i32) -> MenuLayout {
     menu_fonts(fonts, menu, |fonts| {
         let base = layout_menu_with(theme, fonts, menu, style, screen_h);
-        // (XP's fold-outs always go on in their own columns)
-        if base.columns.len() <= 1 || style == MenuStyle::XpCascade {
+        // (XP's fold-outs and its list of windows always go on in their own columns)
+        if base.columns.len() <= 1 || matches!(style, MenuStyle::XpCascade | MenuStyle::XpList) {
             return base;
         }
         match long {
@@ -1440,12 +1448,17 @@ fn paint_menu_with(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, menu: &Me
         crate::xp_cascade::paint(fb, fonts, menu, layout);
         return;
     }
+    if style == MenuStyle::XpList {
+        crate::xp_list::paint(fb, fonts, menu, layout);
+        return;
+    }
     if let Some(scroll) = layout.scroll {
         paint_scrolled(fb, theme, fonts, menu, style, layout, scroll);
         return;
     }
     let (c, m, p) = (&theme.colors, &theme.start_menu, &theme.popup);
-    let flat = p.flat && style == MenuStyle::Popup;
+    // (`Cascade` in this dress: Quick Launch's list of the icons left out, white with its pictures.)
+    let flat = p.flat && matches!(style, MenuStyle::Popup | MenuStyle::Cascade);
     if flat {
         // XP's flat menu (`theme::WINXP_MENUS`): white in a 1-pixel ACA899 border.
         fb.fill(Rect::new(0, 0, fb.width, fb.height), XP_MENU_WHITE);
@@ -1504,14 +1517,18 @@ fn paint_menu_with(fb: &mut Framebuffer, theme: &Theme, fonts: &Fonts, menu: &Me
                 if matches!(ink, Ink::Etched) {
                     menu_glyph(fb, g, gx + 1, gy + 1, c.etch);
                 }
-                let glyph_color = if e.disabled { c.shadow } else { color };
+                let glyph_color = match (e.disabled, flat) {
+                    (true, true) => XP_MENU_LINE,
+                    (true, false) => c.shadow,
+                    (false, _) => color,
+                };
                 menu_glyph(fb, g, gx, gy, glyph_color);
             }
             let (text, shortcut) = e.parts();
             let y = r.y + p.text_y + (r.h - p.item_h + 1) / 2;
             let overstrike = menu.system_bitmaps && e.bold;
             let font = if overstrike { fonts.regular } else { font };
-            menu_label(fb, font, (r.x + popup_text_x, y), text, i32::MAX, ink, menu.show_keys, c, overstrike, menu.dotted_disabled_keys);
+            menu_label(fb, font, (r.x + popup_text_x, y), text, i32::MAX, ink, menu.show_keys, c, overstrike, menu.dotted_disabled_keys && !flat);
             if let Some(shortcut) = shortcut {
                 // Shortcut texts have no access keys: "&" is shown as it is.
                 menu_label(fb, font, (r.x + layout.shortcut_x, y), &shortcut.replace('&', "&&"), i32::MAX, ink, false, c, overstrike, false);

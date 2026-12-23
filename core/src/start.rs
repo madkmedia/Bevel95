@@ -412,7 +412,7 @@ pub fn layout_root(
     if style == MenuStyle::SevenList {
         return crate::seven::popup::list_layout(menu, menu.seven_dpi.unwrap_or_default());
     }
-    if matches!(style, MenuStyle::Popup | MenuStyle::XpCascade) {
+    if matches!(style, MenuStyle::Popup | MenuStyle::XpCascade | MenuStyle::XpList) {
         return paint::layout_menu(theme, fonts, menu, style, screen_h);
     }
     let layout = paint::layout_long_menu(theme, fonts, menu, style, screen_h, long, offset);

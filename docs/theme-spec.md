@@ -2203,6 +2203,19 @@ Drawn by `core::folder::xp_bar`; window rows (XP's, the frame's 30 included), 80
   Minesweeper's Game menu); a greyed entry's check ACA899. The option bullet (6 x 6) stays centred: rows 5..10 of
   the entry (Calculator's View menu).
 
+## The taskbar's and the desktop's menus under XP (measured 2026-12-22 on the existing captures; `core/tests/xp_menus.rs`)
+
+- Every right-click menu of the bar, its icons and the desktop: XP's flat menu (the table above), submenus 6 over their
+  parent's edge, their top edges level for the first entry. By XP's own words against its own screens: the desktop's
+  menu 127 x 135, 2 of 16,670 pixels differ; the taskbar's with Toolbars open, 14 of 36,495.
+- The list of a grouped button's windows (`xp_list`; 169 x 234 for nine short titles): the bar's blue 2157D5, its left
+  three columns 1E4FC3 3A97F3 2560DE, its right two 2053CA 1D4AB5, two orange rows on top (E68B2C, FFC73C), two darker
+  rows at the foot; rows 22 high every 26, the first on row 2; the picture 10 in and 3 down; the title in white Tahoma 8
+  from x 35, capitals 7 down; the row under the pointer 4F96FF over the whole width (4C97FF 6EAEFF 5AA0FF at its left).
+  0 of 36,378 pixels differ (the little pictures left out).
+- PROVISIONAL: the list's width for longer titles (12 after the longest, titles cut at 300), further columns when the
+  windows do not fit the screen; Quick Launch's list of icons left out as a white menu with pictures (not captured).
+
 ## Calculator, Minesweeper and Solitaire under XP (measured 2026-12-04, `winxp-truecolor-{calc,mine,sol}-*`; `core/tests/xp_programs.rs`)
 
 - Solitaire's status line: MS Sans Serif 8 bold, black, at the white strip's top, its right end 4 pixels from the
