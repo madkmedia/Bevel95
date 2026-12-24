@@ -143,9 +143,57 @@ pub enum Entry {
     Command(DesktopCommand),
 }
 
+/// Whose words the desktop's own menu has: a classic look's, or Windows XP's (which runs over the 2000
+/// look).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Words {
+    Classic(Era),
+    Xp,
+}
+
+impl Words {
+    pub fn of(era: Era, style: crate::theme::BarStyle) -> Words {
+        if style == crate::theme::BarStyle::Xp { Words::Xp } else { Words::Classic(era) }
+    }
+
+    fn era(self) -> Era {
+        match self {
+            Words::Classic(era) => era,
+            Words::Xp => Era::Win2000,
+        }
+    }
+}
+
+impl From<Era> for Words {
+    fn from(era: Era) -> Words {
+        Words::Classic(era)
+    }
+}
+
 /// `None` is a separator.
-fn entries(era: Era) -> Vec<Option<(&'static str, Entry)>> {
+fn entries(words: Words) -> Vec<Option<(&'static str, Entry)>> {
     use DesktopCommand::*;
+    // Windows XP (`winxp-truecolor-display-desktop-menu`; it shows no access keys: PROVISIONAL): no
+    // Line Up Icons, which was Align to Grid, a lasting switch, inside Arrange Icons By (left out:
+    // Bevel95 has only the one-time lining up).
+    let era = match words {
+        Words::Xp => {
+            return vec![
+                Some(("Arrange &Icons By", Entry::ArrangeIcons)),
+                Some(("R&efresh", Entry::Command(Refresh))),
+                None,
+                Some(("&Paste", Entry::Command(Paste))),
+                Some(("Paste &Shortcut", Entry::Command(PasteShortcut))),
+                None,
+                Some(("Ne&w", Entry::New)),
+                None,
+                Some(("P&roperties", Entry::Command(Properties))),
+                None,
+                Some(("Bevel95", Entry::Bevel95)),
+            ];
+        }
+        Words::Classic(era) => era,
+    };
     let arrange = Some(("Arrange &Icons", Entry::ArrangeIcons));
     let refresh = Some(("Re&fresh", Entry::Command(Refresh)));
     let properties = Some(("P&roperties", Entry::Command(Properties)));
@@ -255,8 +303,8 @@ pub fn own_entry_for(index: usize, newer: bool) -> Option<OwnEntry> {
 
 /// The desktop's right-click menu in `era`, nothing highlighted. Paste and Paste Shortcut are
 /// grayed unless `can_paste` (the clipboard holds files).
-pub fn menu(era: Era, can_paste: bool) -> Menu {
-    let entries = entries(era)
+pub fn menu(words: impl Into<Words>, can_paste: bool) -> Menu {
+    let entries = entries(words.into())
         .into_iter()
         .map(|e| match e {
             Some((label, Entry::ArrangeIcons | Entry::New | Entry::Bevel95)) => MenuEntry::submenu(label, None),
@@ -516,32 +564,34 @@ pub fn shortcut(key: ShortcutKey, ctrl: bool, shift: bool, alt: bool) -> Option<
 }
 
 /// What entry `index` of `menu(era)` is (`None` for a separator).
-pub fn entry_at(era: Era, index: usize) -> Option<Entry> {
-    entries(era).get(index).copied().flatten().map(|(_, e)| e)
+pub fn entry_at(words: impl Into<Words>, index: usize) -> Option<Entry> {
+    entries(words.into()).get(index).copied().flatten().map(|(_, e)| e)
 }
 
 /// Where Undo goes in the desktop's menu: right after Paste Shortcut (the Reference PCs,
 /// `<era>-truecolor-drag-desktop-menu-undo`: "Undo Delete" above New's line).
-fn undo_index(era: Era) -> usize {
-    entries(era).iter().position(|e| matches!(e, Some((_, Entry::Command(DesktopCommand::PasteShortcut))))).map_or(0, |i| i + 1)
+fn undo_index(words: Words) -> usize {
+    entries(words).iter().position(|e| matches!(e, Some((_, Entry::Command(DesktopCommand::PasteShortcut))))).map_or(0, |i| i + 1)
 }
 
 /// The desktop's menu with Undo for `undo` (what it would take back) when there is one.
-pub fn menu_with_undo(era: Era, can_paste: bool, undo: Option<&crate::drag::Step>) -> Menu {
-    let mut m = menu(era, can_paste);
+pub fn menu_with_undo(words: impl Into<Words>, can_paste: bool, undo: Option<&crate::drag::Step>) -> Menu {
+    let words = words.into();
+    let mut m = menu(words, can_paste);
     if let Some(step) = undo {
-        m.entries.insert(undo_index(era), MenuEntry::item(&step.label(era), None));
+        m.entries.insert(undo_index(words), MenuEntry::item(&step.label(words.era()), None));
     }
     m
 }
 
 /// What entry `index` of `menu_with_undo` is (`undo`: it held Undo).
-pub fn entry_at_with_undo(era: Era, undo: bool, index: usize) -> Option<Entry> {
-    let at = undo_index(era);
+pub fn entry_at_with_undo(words: impl Into<Words>, undo: bool, index: usize) -> Option<Entry> {
+    let words = words.into();
+    let at = undo_index(words);
     match index {
         i if undo && i == at => Some(Entry::Command(DesktopCommand::Undo)),
-        i if undo && i > at => entry_at(era, i - 1),
-        i => entry_at(era, i),
+        i if undo && i > at => entry_at(words, i - 1),
+        i => entry_at(words, i),
     }
 }
 
@@ -550,10 +600,20 @@ pub fn entry_at_with_undo(era: Era, undo: bool, index: usize) -> Option<Entry> {
 const ARRANGE: [(&str, Arrange); 4] =
     [("by &Name", Arrange::Name), ("by &Type", Arrange::Type), ("by Si&ze", Arrange::Size), ("by &Date", Arrange::Date)];
 
+/// Windows XP's Arrange Icons By: its words and order (PROVISIONAL: from the general knowledge of XP,
+/// not captured; Show in Groups, Align to Grid, Show Desktop Icons, Lock Web Items and the Desktop
+/// Cleanup Wizard are left out, as Bevel95's desktop has none of them).
+const ARRANGE_XP: [(&str, Arrange); 4] =
+    [("&Name", Arrange::Name), ("&Size", Arrange::Size), ("&Type", Arrange::Type), ("&Modified", Arrange::Date)];
+
+fn arrange_list(words: Words) -> &'static [(&'static str, Arrange); 4] {
+    if words == Words::Xp { &ARRANGE_XP } else { &ARRANGE }
+}
+
 /// The Arrange Icons submenu; Auto Arrange has a tick while it is on (all three Windows drew a
 /// check mark there: `*-truecolor-move-menu-auto-on`).
-pub fn arrange_menu(auto_arrange: bool) -> Menu {
-    let mut entries: Vec<MenuEntry> = ARRANGE.iter().map(|(label, _)| MenuEntry::item(label, None)).collect();
+pub fn arrange_menu(words: Words, auto_arrange: bool) -> Menu {
+    let mut entries: Vec<MenuEntry> = arrange_list(words).iter().map(|(label, _)| MenuEntry::item(label, None)).collect();
     entries.push(MenuEntry::separator());
     let mut auto = MenuEntry::item("&Auto Arrange", None);
     auto.mark = auto_arrange.then_some(Mark::Check);
@@ -561,11 +621,11 @@ pub fn arrange_menu(auto_arrange: bool) -> Menu {
     Menu::new(entries)
 }
 
-pub fn arrange_at(index: usize) -> Option<DesktopCommand> {
+pub fn arrange_at(words: Words, index: usize) -> Option<DesktopCommand> {
     match index {
         4 => None,
         5 => Some(DesktopCommand::AutoArrange),
-        _ => ARRANGE.get(index).map(|&(_, by)| DesktopCommand::Arrange(by)),
+        _ => arrange_list(words).get(index).map(|&(_, by)| DesktopCommand::Arrange(by)),
     }
 }
 
@@ -631,12 +691,21 @@ mod tests {
             assert_eq!(refresh, era != Era::Win95, "Refresh came with Windows 98");
             assert_eq!(entry_at(era, 99), None);
         }
-        assert_eq!(arrange_menu(false).entries.len(), 6);
-        assert_eq!(arrange_menu(false).entries[5].mark, None);
-        assert_eq!(arrange_menu(true).entries[5].mark, Some(Mark::Check));
-        assert_eq!(arrange_at(2), Some(DesktopCommand::Arrange(Arrange::Size)));
-        assert_eq!(arrange_at(4), None);
-        assert_eq!(arrange_at(5), Some(DesktopCommand::AutoArrange));
+        for (words, size) in [(Words::Classic(Era::Win98), 2), (Words::Xp, 1)] {
+            assert_eq!(arrange_menu(words, false).entries.len(), 6);
+            assert_eq!(arrange_menu(words, false).entries[5].mark, None);
+            assert_eq!(arrange_menu(words, true).entries[5].mark, Some(Mark::Check));
+            assert_eq!(arrange_at(words, size), Some(DesktopCommand::Arrange(Arrange::Size)));
+            assert_eq!(arrange_at(words, 4), None);
+            assert_eq!(arrange_at(words, 5), Some(DesktopCommand::AutoArrange));
+        }
+        // Windows XP's own words, and nothing of 2000's (2026-12-23).
+        let xp = menu(Words::Xp, true);
+        let said: Vec<&str> = xp.entries.iter().map(|e| if e.label.is_empty() { "-" } else { e.label.as_str() }).collect();
+        assert_eq!(said, ["Arrange &Icons By", "R&efresh", "-", "&Paste", "Paste &Shortcut", "-", "Ne&w", "-", "P&roperties", "-", "Bevel95"]);
+        assert_eq!(entry_at(Words::Xp, 1), Some(Entry::Command(DesktopCommand::Refresh)));
+        assert_eq!(entry_at_with_undo(Words::Xp, true, 5), Some(Entry::Command(DesktopCommand::Undo)));
+        assert_eq!(entry_at_with_undo(Words::Xp, true, 7), Some(Entry::New));
         for era in Era::ALL {
             let line_up = (0..12).find(|&i| entry_at(era, i) == Some(Entry::Command(DesktopCommand::LineUp)));
             assert_eq!(line_up, Some(1), "{era:?}: right below Arrange Icons");

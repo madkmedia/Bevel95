@@ -271,3 +271,8 @@ Open Volume &Mixer = 開啟音量混音程式(&M)
 &Recording devices = 錄音裝置(&R)
 &Sounds = 音效(&S)
 &Volume control options = 音量控制選項(&V)
+
+# The bar's menu (95 to XP)
+&Minimize All Windows = 將所有視窗最小化(&M)
+&Undo Minimize All = 復原全部最小化(&U)
+&Undo Tile = 復原並排視窗(&U)

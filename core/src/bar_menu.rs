@@ -9,7 +9,7 @@ use crate::language::tr;
 use crate::monitor_lines::Strength;
 use crate::paint::{Mark, Menu, MenuEntry};
 use crate::scale::Scale;
-use crate::theme::{Depth, Era};
+use crate::theme::{BarStyle, Depth, Era};
 
 /// What a bar menu entry does. The platform layer carries it out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,8 +68,8 @@ pub enum BarCommand {
     /// Windows 3.1's Task List (Program Manager's system menu's Switch To...; under the 3.1 style
     /// only: nothing under the others).
     TaskList,
-    /// Windows 7's bar menu (`seven_menu`): its windows arranged (`Arrange`), and the last
-    /// arrangement put back (Undo).
+    /// The bar's menu (`BarMenu`): its windows arranged (`Arrange`; 95 to XP call the two rows and
+    /// columns Tile Horizontally and Tile Vertically), and what was last done put back (Undo).
     Cascade,
     ShowStacked,
     ShowSideBySide,
@@ -86,12 +86,14 @@ pub enum BarCommand {
     StartMenuProperties,
     /// Show desktop's 7 menu: Peek at desktop switched (`config::Config::seven_peek`).
     PeekAtDesktop,
+    /// Every window on the bar minimized (95, 98 and 2000), which Undo brings back.
+    MinimizeAll,
 }
 
 impl BarCommand {
     /// In the order of their codes: new commands join the end, so the codes that scripts and
     /// tests send to the bar stay what they were.
-    const ALL: [BarCommand; 34] = [
+    const ALL: [BarCommand; 35] = [
         BarCommand::SwitchToWindowsTaskbar,
         BarCommand::Properties,
         BarCommand::Restart,
@@ -126,6 +128,7 @@ impl BarCommand {
         BarCommand::OpenWindowsExplorer,
         BarCommand::StartMenuProperties,
         BarCommand::PeekAtDesktop,
+        BarCommand::MinimizeAll,
     ];
 
     /// A number standing for the command in a window message (`from_code` reads it back).
@@ -180,10 +183,6 @@ pub enum BarEntry {
 }
 
 type Entry = Option<(&'static str, BarEntry)>;
-
-/// `None` is a separator. Bevel95's one entry stands where its settings stood, right above
-/// Windows' own Properties, which stays the last entry, as it was in Windows' taskbar menu.
-const ENTRIES: [Entry; 2] = [Some(("Bevel95", BarEntry::Bevel95)), Some(("Properties", BarEntry::Command(BarCommand::Properties)))];
 
 /// The key that switches Bevel95's classic desktop on and off, as Ctrl+Win+T switches the bar
 /// (the bar registers it; `DESKTOP_KEY_LETTER` is its letter). Chosen 2026-11-17 among the
@@ -252,7 +251,7 @@ fn menu_of<'a>(entries: impl Iterator<Item = &'a Entry>) -> Menu {
             let mut row = match action {
                 BarEntry::Bevel95 => MenuEntry::submenu(name, None),
                 BarEntry::Theme | BarEntry::Colors | BarEntry::Size | BarEntry::MonitorLines | BarEntry::Toolbars => MenuEntry::submenu(tr(name), None),
-                _ => MenuEntry::item(tr(name), None),
+                _ => MenuEntry::item(words_of(name), None),
             };
             if !shortcut.is_empty() {
                 row.label.push('\t');
@@ -308,12 +307,8 @@ pub fn own_index_of(own: Own, entry: BarEntry) -> Option<usize> {
     own_entries(own).iter().position(|e| e.is_some_and(|(_, e)| e == entry))
 }
 
-/// Right-clicked on the clock, Windows 95, 98 and 2000 put this first, then a separator.
-const CLOCK_ENTRIES: [Entry; 2] = [Some(("Adjust Date/Time", BarEntry::Command(BarCommand::AdjustDateTime))), None];
-
-/// Windows 98's and 2000's menus begin with Toolbars and a line (the Reference PCs, mouse and
-/// keyboard alike); a right-click on the clock puts Adjust Date/Time after them. Windows 95 had no
-/// toolbars on its bar.
+/// The menus of Windows 98 and later begin with Toolbars and a line (the Reference PCs, mouse and
+/// keyboard alike). Windows 95 had no toolbars on its bar.
 const TOOLBARS_ENTRIES: [Entry; 2] = [Some(("&Toolbars", BarEntry::Toolbars)), None];
 
 /// While a newer version is known (brief 125): the menu's FIRST entry, "Updated version
@@ -321,114 +316,222 @@ const TOOLBARS_ENTRIES: [Entry; 2] = [Some(("&Toolbars", BarEntry::Toolbars)), N
 /// separator.
 const UPDATE_ENTRIES: [Entry; 2] = [Some((crate::update::ENTRY, BarEntry::Command(BarCommand::CheckForUpdates))), None];
 
-/// The entries of `era`'s menu, for a right-click on the clock (`clock`) or elsewhere on the bar;
-/// `newer`: a newer version is known.
-fn entries(era: Era, clock: bool, newer: bool) -> impl Iterator<Item = &'static Entry> {
-    let update: &'static [Entry] = if newer { &UPDATE_ENTRIES } else { &[] };
-    let toolbars: &'static [Entry] = if era == Era::Win95 { &[] } else { &TOOLBARS_ENTRIES };
-    let first: &'static [Entry] = if clock { &CLOCK_ENTRIES } else { &[] };
-    update.iter().chain(toolbars.iter()).chain(first.iter()).chain(ENTRIES.iter())
-}
-
-/// The right-click menu of the bar in `era` (`clock`: right-clicked on the clock), nothing
-/// highlighted.
+/// The right-click menu of the bar in the classic look `era` (`clock`: right-clicked on the clock),
+/// nothing highlighted.
 pub fn menu(era: Era, clock: bool) -> Menu {
     menu_for(era, clock, false)
 }
 
 /// The same with `newer`: a newer version is known, its entry first and bold (the looks drew a
-/// menu's default entry bold; the XP and 7 styles draw the bar's menu as the classic ones do).
+/// menu's default entry bold).
 pub fn menu_for(era: Era, clock: bool, newer: bool) -> Menu {
-    let mut m = menu_of(entries(era, clock, newer));
-    if newer {
-        m.entries[0].bold = true;
-    }
-    m
+    BarMenu { clock, newer, ..BarMenu::of(era, BarStyle::Classic) }.menu()
 }
 
-/// Windows 7's arrangements of the bar's windows (its menu's Cascade windows, Show windows stacked,
-/// Show windows side by side), which its Undo names.
+/// What can be done to all the bar's windows at once, which each look's Undo names: cascaded, in rows
+/// (95 to XP: tiled horizontally; Vista and 7: stacked), in columns (tiled vertically; side by side),
+/// all minimized (95, 98 and 2000).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Arrange {
     Cascade,
     Stacked,
     SideBySide,
+    MinimizeAll,
 }
 
-/// What Windows 7's bar menu shows that changes, as it was when the menu opened.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Seven {
-    /// The last arrangement, which Undo (after Show the desktop) puts back.
+/// The bar's right-click menu as it was when it opened: the look, where the click was and what was
+/// then so. Its entries and what each does come from it alone, so a change meanwhile never shifts what
+/// an entry does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BarMenu {
+    pub era: Era,
+    pub style: BarStyle,
+    /// Right-clicked on the clock.
+    pub clock: bool,
+    /// A newer version is known.
+    pub newer: bool,
+    /// What was last done to all the windows, which Undo puts back.
     pub undo: Option<Arrange>,
-    /// Every window on the bar is minimized: Show the desktop reads Show open windows.
+    /// Every window on the bar is minimized: Show the Desktop reads Show Open Windows (XP and later).
     pub desktop_shown: bool,
+    /// No window on the bar is open (there is none, or all are minimized): what arranges or minimizes
+    /// them is grayed (98, 2000 and Vista, captured with no window).
+    pub none_open: bool,
 }
 
-/// The entries of Windows 7's bar menu (its explorer.exe.mui, menu 205, the Toolbars submenu
-/// before it and the clock's two entries only on the clock or the notification area, as Windows 7
-/// shows them), Bevel95's entry right above Properties.
-fn seven_entries(clock: bool, newer: bool, seven: Seven) -> Vec<Entry> {
-    use BarCommand::*;
-    let command = |label, c| Some((label, BarEntry::Command(c)));
-    let mut e = Vec::new();
-    if newer {
-        e.extend(UPDATE_ENTRIES);
-    }
-    e.extend(TOOLBARS_ENTRIES);
-    if clock {
-        e.extend([command("&Adjust date/time", AdjustDateTime), command("&Customize notification icons", CustomizeIcons), None]);
-    }
-    e.extend([
-        command("Casca&de windows", Cascade),
-        command("Show windows s&tacked", ShowStacked),
-        command("Show windows s&ide by side", ShowSideBySide),
-        command(if seven.desktop_shown { "&Show open windows" } else { "&Show the desktop" }, ShowDesktop),
-    ]);
-    // ("&Undo %s", 534, with 535, 538 and 536)
-    if let Some(arranged) = seven.undo {
-        let label = match arranged {
-            Arrange::Cascade => "&Undo Cascade",
-            Arrange::Stacked => "&Undo Show stacked",
-            Arrange::SideBySide => "&Undo Show side by side",
-        };
-        e.push(command(label, UndoArrange));
-    }
-    e.extend([
-        None,
-        command("Start Tas&k Manager", TaskManager),
-        None,
-        Some(("&Lock the taskbar", BarEntry::LockTaskbar)),
-        Some(("Bevel95", BarEntry::Bevel95)),
-        command("P&roperties", Properties),
-    ]);
-    e
+/// The words of what a look's menu does to all the windows (`BarMenu::entries`): cascade, rows,
+/// columns, and Undo's name for each (all minimized last, "" where the look has no such entry).
+struct Words {
+    cascade: &'static str,
+    rows: &'static str,
+    columns: &'static str,
+    undo: [&'static str; 4],
 }
 
-/// The bar's menu: `menu_for`'s under the classic looks and XP (`seven` None), Windows 7's under
-/// its style, as it was when the menu opened.
-pub fn menu_in(era: Era, clock: bool, newer: bool, seven: Option<Seven>) -> Menu {
-    let Some(seven) = seven else {
-        return menu_for(era, clock, newer);
-    };
-    let entries = seven_entries(clock, newer, seven);
-    let mut m = menu_of(entries.iter());
-    for (entry, e) in entries.iter().zip(m.entries.iter_mut()) {
-        if matches!(entry, Some((_, BarEntry::LockTaskbar))) {
-            e.mark = Some(Mark::Check);
-            e.disabled = true;
+/// Windows 95 (win95-taskbar-contextmenu, with Undo Tile); Undo's other names after its pattern.
+const WORDS_95: Words = Words {
+    cascade: "&Cascade",
+    rows: "Tile &Horizontally",
+    columns: "Tile &Vertically",
+    undo: ["&Undo Cascade", "&Undo Tile", "&Undo Tile", "&Undo Minimize All"],
+};
+/// Windows 98 and 2000 (win98- and win2000-truecolor-ql-barmenu-*); Undo as in 95 (PROVISIONAL: not
+/// captured there).
+const WORDS_98: Words = Words { cascade: "Ca&scade Windows", rows: "Tile Windows &Horizontally", columns: "Tile Windows V&ertically", ..WORDS_95 };
+/// Windows XP (winxp-truecolor-taskbar-menu, which shows no access keys: they and Undo PROVISIONAL).
+const WORDS_XP: Words = Words { cascade: "Casca&de Windows", undo: ["&Undo Cascade", "&Undo Tile", "&Undo Tile", ""], ..WORDS_98 };
+/// Windows Vista (vista-basic-bar-menu-*; the access keys and Undo PROVISIONAL, as 7's).
+const WORDS_VISTA: Words = Words {
+    cascade: "Casca&de Windows",
+    rows: "Show Windows S&tacked",
+    columns: "Show Windows S&ide by Side",
+    undo: ["&Undo Cascade", "&Undo Show Stacked", "&Undo Show Side by Side", ""],
+};
+/// Windows 7 (its explorer.exe.mui, menu 205; "&Undo %s", 534, with 535, 538 and 536).
+const WORDS_7: Words = Words {
+    cascade: "Casca&de windows",
+    rows: "Show windows s&tacked",
+    columns: "Show windows s&ide by side",
+    undo: ["&Undo Cascade", "&Undo Show stacked", "&Undo Show side by side", ""],
+};
+
+/// Entries whose words another look has with the same meaning: the languages files hold one of the two,
+/// and in another language the entry shows that one's translation (PROVISIONAL: the one Windows'
+/// words, not each Windows' own).
+const SAME_MEANING: [(&str, &str); 16] = [
+    ("&Adjust Date/Time", "Adjust Date/Time"),
+    ("&Cascade", "Casca&de windows"),
+    ("Ca&scade Windows", "Casca&de windows"),
+    ("Casca&de Windows", "Casca&de windows"),
+    ("Tile &Horizontally", "Show windows s&tacked"),
+    ("Tile Windows &Horizontally", "Show windows s&tacked"),
+    ("Show Windows S&tacked", "Show windows s&tacked"),
+    ("Tile &Vertically", "Show windows s&ide by side"),
+    ("Tile Windows V&ertically", "Show windows s&ide by side"),
+    ("Show Windows S&ide by Side", "Show windows s&ide by side"),
+    ("&Show the Desktop", "&Show the desktop"),
+    ("&Show Open Windows", "&Show open windows"),
+    ("Tas&k Manager...", "Start Tas&k Manager"),
+    ("Tas&k Manager", "Start Tas&k Manager"),
+    ("&Undo Show Stacked", "&Undo Show stacked"),
+    ("&Undo Show Side by Side", "&Undo Show side by side"),
+];
+
+/// `label` in the interface's language (`SAME_MEANING`); its own English words otherwise.
+fn words_of(label: &'static str) -> &'static str {
+    match SAME_MEANING.iter().find(|(own, _)| *own == label) {
+        Some(&(_, listed)) => {
+            let word = tr(listed);
+            if word == listed { label } else { word }
         }
+        None => tr(label),
     }
-    if newer {
-        m.entries[0].bold = true;
-    }
-    m
 }
 
-/// What entry `index` of `menu_in(era, clock, newer, seven)` does.
-pub fn entry_in(era: Era, clock: bool, newer: bool, seven: Option<Seven>, index: usize) -> Option<BarEntry> {
-    match seven {
-        Some(seven) => seven_entries(clock, newer, seven).get(index).copied().flatten().map(|(_, entry)| entry),
-        None => entry_for(era, clock, newer, index),
+impl BarMenu {
+    /// The menu of a look on an empty part of the bar, nothing done yet.
+    pub fn of(era: Era, style: BarStyle) -> BarMenu {
+        BarMenu { era, style, clock: false, newer: false, undo: None, desktop_shown: false, none_open: false }
+    }
+
+    /// Its entries, each look's own words in its own order (Windows 3.1 has no bar: 95's), and
+    /// Bevel95's one entry right above Properties. Left out: Lock the Taskbar in XP and Vista (Bevel95's
+    /// bar has nothing there that locking would change).
+    fn entries(&self) -> Vec<Entry> {
+        use BarCommand::*;
+        let command = |label, c| Some((label, BarEntry::Command(c)));
+        let xp = self.style == BarStyle::Xp;
+        let words = match (self.style, self.era) {
+            (BarStyle::Xp, _) => WORDS_XP,
+            (BarStyle::Vista, _) => WORDS_VISTA,
+            (BarStyle::Seven, _) => WORDS_7,
+            (_, Era::Win95) => WORDS_95,
+            _ => WORDS_98,
+        };
+        let mut e = Vec::new();
+        if self.newer {
+            e.extend(UPDATE_ENTRIES);
+        }
+        if self.era != Era::Win95 {
+            e.extend(TOOLBARS_ENTRIES);
+        }
+        if self.clock {
+            // 98 and 2000: first of the same group (win98- and win2000-truecolor-ql-barmenu-keyboard);
+            // 95, XP and Vista the same (PROVISIONAL: not captured). 7: its own two and a line.
+            if self.style == BarStyle::Seven {
+                e.extend([command("&Adjust date/time", AdjustDateTime), command("&Customize notification icons", CustomizeIcons), None]);
+            } else {
+                e.push(command("&Adjust Date/Time", AdjustDateTime));
+            }
+        }
+        e.extend([command(words.cascade, Cascade), command(words.rows, ShowStacked), command(words.columns, ShowSideBySide)]);
+        if self.style.is_later() {
+            e.push(match (self.style, self.desktop_shown) {
+                (BarStyle::Seven, false) => command("&Show the desktop", ShowDesktop),
+                (BarStyle::Seven, true) => command("&Show open windows", ShowDesktop),
+                (_, false) => command("&Show the Desktop", ShowDesktop),
+                (_, true) => command("&Show Open Windows", ShowDesktop),
+            });
+        } else {
+            e.extend([None, command("&Minimize All Windows", MinimizeAll)]);
+        }
+        // Undo last in that group (Windows 95's capture; 7).
+        let undo = self.undo.map_or("", |a| words.undo[a as usize]);
+        if !undo.is_empty() {
+            e.push(command(undo, UndoArrange));
+        }
+        e.push(None);
+        let task_manager = match self.style {
+            BarStyle::Seven => "Start Tas&k Manager",
+            _ if xp || self.style == BarStyle::Vista => "Tas&k Manager",
+            _ if self.era == Era::Win2000 => "Tas&k Manager...",
+            // (95 and 98 had none in the menu.)
+            _ => "",
+        };
+        if !task_manager.is_empty() {
+            e.extend([command(task_manager, TaskManager), None]);
+        }
+        if self.style == BarStyle::Seven {
+            e.push(Some(("&Lock the taskbar", BarEntry::LockTaskbar)));
+        }
+        e.extend([Some(("Bevel95", BarEntry::Bevel95)), command("P&roperties", Properties)]);
+        e
+    }
+
+    /// The menu, nothing highlighted.
+    pub fn menu(&self) -> Menu {
+        let entries = self.entries();
+        let mut m = menu_of(entries.iter());
+        for (entry, e) in entries.iter().zip(m.entries.iter_mut()) {
+            match entry {
+                Some((_, BarEntry::LockTaskbar)) => {
+                    e.mark = Some(Mark::Check);
+                    e.disabled = true;
+                }
+                Some((_, BarEntry::Command(BarCommand::Cascade | BarCommand::ShowStacked | BarCommand::ShowSideBySide | BarCommand::MinimizeAll))) => {
+                    e.disabled = self.none_open;
+                }
+                // The clock's default entry, in bold (98 and 2000, captured; 7's is not).
+                Some((_, BarEntry::Command(BarCommand::AdjustDateTime))) => e.bold = self.style != BarStyle::Seven,
+                _ => {}
+            }
+        }
+        if self.newer {
+            m.entries[0].bold = true;
+        }
+        // Windows 2000 underlined a grayed entry's access key with every other pixel.
+        m.dotted_disabled_keys = self.era == Era::Win2000 && self.style == BarStyle::Classic;
+        m
+    }
+
+    /// What entry `index` of `menu` does (`None` for a separator).
+    pub fn entry(&self, index: usize) -> Option<BarEntry> {
+        self.entries().get(index).copied().flatten().map(|(_, entry)| entry)
+    }
+
+    /// Where `entry` is in `menu`.
+    pub fn index_of(&self, entry: BarEntry) -> Option<usize> {
+        self.entries().iter().position(|e| e.is_some_and(|(_, e)| e == entry))
     }
 }
 
@@ -467,19 +570,9 @@ pub fn seven_show_desktop_entry(index: usize) -> Option<BarCommand> {
     [BarCommand::ShowDesktop, BarCommand::PeekAtDesktop].get(index).copied()
 }
 
-/// What entry `index` of `menu(era, clock)` does (`None` for a separator).
-pub fn entry(era: Era, clock: bool, index: usize) -> Option<BarEntry> {
-    entry_for(era, clock, false, index)
-}
-
-/// What entry `index` of `menu_for(era, clock, newer)` does.
-pub fn entry_for(era: Era, clock: bool, newer: bool, index: usize) -> Option<BarEntry> {
-    entries(era, clock, newer).nth(index).copied().flatten().map(|(_, entry)| entry)
-}
-
 /// Where `entry` is in `menu(era, clock)`.
 pub fn index_of(era: Era, clock: bool, entry: BarEntry) -> Option<usize> {
-    entries(era, clock, false).position(|e| e.is_some_and(|(_, e)| e == entry))
+    BarMenu { clock, ..BarMenu::of(era, BarStyle::Classic) }.index_of(entry)
 }
 
 /// The Toolbars submenu (the Reference PCs' 98 and 2000 alike): Address, Links, Desktop, Quick
@@ -674,15 +767,74 @@ mod tests {
             .collect()
     }
 
+    fn entry(era: Era, clock: bool, index: usize) -> Option<BarEntry> {
+        entry_for(era, clock, false, index)
+    }
+    fn entry_for(era: Era, clock: bool, newer: bool, index: usize) -> Option<BarEntry> {
+        BarMenu { clock, newer, ..BarMenu::of(era, BarStyle::Classic) }.entry(index)
+    }
+
+    /// Each look's menu in its own words and order (2026-12-23), as the captures show them
+    /// (win95-taskbar-contextmenu, win98- and win2000-truecolor-ql-barmenu-*, winxp-truecolor-taskbar-menu,
+    /// vista-basic-bar-menu-locked), with Bevel95's one entry above Properties; no look has another's.
+    #[test]
+    fn each_looks_menu_is_its_own() {
+        let said = |of: BarMenu| labels(&of.menu());
+        let of = BarMenu::of;
+        assert_eq!(
+            said(BarMenu { undo: Some(Arrange::SideBySide), ..of(Era::Win95, BarStyle::Classic) }),
+            ["&Cascade", "Tile &Horizontally", "Tile &Vertically", "-", "&Minimize All Windows", "&Undo Tile", "-", "Bevel95>", "P&roperties"],
+            "95's capture, after Tile Vertically"
+        );
+        assert_eq!(
+            said(of(Era::Win98, BarStyle::Classic)),
+            ["&Toolbars>", "-", "Ca&scade Windows", "Tile Windows &Horizontally", "Tile Windows V&ertically", "-", "&Minimize All Windows", "-", "Bevel95>", "P&roperties"]
+        );
+        assert_eq!(
+            said(BarMenu { clock: true, ..of(Era::Win2000, BarStyle::Classic) }),
+            [
+                "&Toolbars>", "-", "&Adjust Date/Time", "Ca&scade Windows", "Tile Windows &Horizontally", "Tile Windows V&ertically", "-",
+                "&Minimize All Windows", "-", "Tas&k Manager...", "-", "Bevel95>", "P&roperties"
+            ]
+        );
+        assert_eq!(
+            said(of(Era::Win2000, BarStyle::Xp)),
+            [
+                "&Toolbars>", "-", "Casca&de Windows", "Tile Windows &Horizontally", "Tile Windows V&ertically", "&Show the Desktop", "-",
+                "Tas&k Manager", "-", "Bevel95>", "P&roperties"
+            ]
+        );
+        assert_eq!(
+            said(of(Era::Win2000, BarStyle::Vista)),
+            [
+                "&Toolbars>", "-", "Casca&de Windows", "Show Windows S&tacked", "Show Windows S&ide by Side", "&Show the Desktop", "-",
+                "Tas&k Manager", "-", "Bevel95>", "P&roperties"
+            ]
+        );
+        // After it was used, XP's says how to go back; Undo last in the group.
+        let xp = BarMenu { undo: Some(Arrange::Cascade), desktop_shown: true, ..of(Era::Win2000, BarStyle::Xp) };
+        assert_eq!(said(xp)[5..7], ["&Show Open Windows", "&Undo Cascade"]);
+        assert_eq!(xp.entry(6), Some(BarEntry::Command(BarCommand::UndoArrange)));
+        // What a look does not have it never offers back either (a change of look in between).
+        let after = BarMenu { undo: Some(Arrange::MinimizeAll), ..xp };
+        assert!(!said(after).iter().any(|l| l.contains("Undo")));
+        assert_eq!(said(BarMenu { undo: Some(Arrange::MinimizeAll), ..of(Era::Win98, BarStyle::Classic) })[7], "&Undo Minimize All");
+        // With no window open what needs one is grayed, and only that; the clock's entry is bold.
+        for &(era, style) in crate::theme::LOOKS {
+            let m = BarMenu { none_open: true, clock: true, ..of(era, style) };
+            let lock = usize::from(style == BarStyle::Seven);
+            let needing = if style.is_later() { 3 } else { 4 };
+            assert_eq!(m.menu().entries.iter().filter(|e| e.disabled).count(), needing + lock, "{style:?}");
+            assert_eq!(m.menu().entries.iter().filter(|e| e.bold).count(), usize::from(style != BarStyle::Seven), "{style:?}");
+            for (i, e) in m.menu().entries.iter().enumerate() {
+                assert_eq!(e.kind == EntryKind::Separator, m.entry(i).is_none(), "{style:?} {i}");
+            }
+        }
+    }
+
     #[test]
     fn the_menu_is_windows_own_plus_one_entry() {
-        // Windows 95, 98 and 2000 each had Properties last (the entries they had that Bevel95
-        // does not do are left out), and Bevel95's one entry; 98 and 2000 begin with Toolbars.
-        assert_eq!(labels(&menu(Era::Win95, false)), ["Bevel95>", "Properties"]);
-        assert_eq!(labels(&menu(Era::Win95, true)), ["Adjust Date/Time", "-", "Bevel95>", "Properties"]);
         for era in [Era::Win98, Era::Win2000] {
-            assert_eq!(labels(&menu(era, false)), ["&Toolbars>", "-", "Bevel95>", "Properties"]);
-            assert_eq!(labels(&menu(era, true)), ["&Toolbars>", "-", "Adjust Date/Time", "-", "Bevel95>", "Properties"]);
             assert_eq!(entry(era, false, 0), Some(BarEntry::Toolbars));
         }
         for era in Era::ALL {
@@ -704,7 +856,7 @@ mod tests {
             assert_eq!(index_of(era, false, BarEntry::Command(BarCommand::AdjustDateTime)), None);
         }
         assert_eq!(entry(Era::Win95, true, 0), Some(BarEntry::Command(BarCommand::AdjustDateTime)));
-        assert_eq!(entry(Era::Win95, true, 1), None, "then a separator");
+        assert_eq!(entry(Era::Win95, true, 1), Some(BarEntry::Command(BarCommand::Cascade)), "in the same group");
         assert_eq!(index_of(Era::Win95, false, BarEntry::Toolbars), None, "95's bar had no toolbars");
     }
 
@@ -733,7 +885,7 @@ mod tests {
                 assert!(m.entries[0].bold && m.entries[0].choosable());
                 assert_eq!(m.entries[1].kind, EntryKind::Separator);
                 assert_eq!(labels(&m)[2..], labels(&plain)[..], "the rest as without it");
-                assert!(m.entries[2..].iter().all(|e| !e.bold));
+                assert_eq!(m.entries[2..].iter().filter(|e| e.bold).count(), usize::from(clock), "but the clock's own");
                 assert_eq!(entry_for(era, clock, true, 0), Some(BarEntry::Command(BarCommand::CheckForUpdates)));
                 assert_eq!(entry_for(era, clock, true, 1), None);
                 for i in 0..plain.entries.len() {
@@ -1051,7 +1203,8 @@ mod tests {
     /// ticked and grayed, Bevel95's entry above Properties.
     #[test]
     fn windows_7s_menus_are_its_own() {
-        let bar = menu_in(Era::Win2000, false, false, Some(Seven::default()));
+        let plain = BarMenu::of(Era::Win2000, BarStyle::Seven);
+        let bar = plain.menu();
         assert_eq!(
             labels(&bar),
             [
@@ -1062,18 +1215,16 @@ mod tests {
         let lock = &bar.entries[9];
         assert!(lock.mark == Some(Mark::Check) && lock.disabled);
         assert_eq!(bar.entries.iter().filter(|e| e.disabled).count(), 1);
-        let seven = Some(Seven { undo: Some(Arrange::Stacked), desktop_shown: true });
-        let clock = menu_in(Era::Win2000, true, false, seven);
+        let after = BarMenu { clock: true, undo: Some(Arrange::Stacked), desktop_shown: true, ..plain };
+        let clock = after.menu();
         assert_eq!(labels(&clock)[2..5], ["&Adjust date/time", "&Customize notification icons", "-"]);
         assert_eq!(labels(&clock)[8..10], ["&Show open windows", "&Undo Show stacked"]);
-        let command = |clock, seven, i| entry_in(Era::Win2000, clock, false, seven, i);
-        assert_eq!(command(true, seven, 3), Some(BarEntry::Command(BarCommand::CustomizeIcons)));
-        assert_eq!(command(true, seven, 9), Some(BarEntry::Command(BarCommand::UndoArrange)));
-        assert_eq!(command(false, Some(Seven::default()), 0), Some(BarEntry::Toolbars));
-        assert_eq!(command(false, Some(Seven::default()), 10), Some(BarEntry::Bevel95));
-        assert_eq!(command(false, Some(Seven::default()), 11), Some(BarEntry::Command(BarCommand::Properties)));
-        assert_eq!(command(false, None, 0), entry(Era::Win2000, false, 0), "the classic menu without it");
-        let newer = menu_in(Era::Win2000, false, true, Some(Seven::default()));
+        assert_eq!(after.entry(3), Some(BarEntry::Command(BarCommand::CustomizeIcons)));
+        assert_eq!(after.entry(9), Some(BarEntry::Command(BarCommand::UndoArrange)));
+        assert_eq!(plain.entry(0), Some(BarEntry::Toolbars));
+        assert_eq!(plain.entry(10), Some(BarEntry::Bevel95));
+        assert_eq!(plain.entry(11), Some(BarEntry::Command(BarCommand::Properties)));
+        let newer = BarMenu { newer: true, ..plain }.menu();
         assert!(newer.entries[0].bold && labels(&newer)[2..] == labels(&bar)[..]);
         assert_eq!(labels(&seven_orb_menu()), ["P&roperties", "O&pen Windows Explorer"]);
         assert_eq!(seven_orb_entry(1), Some(BarCommand::OpenWindowsExplorer));

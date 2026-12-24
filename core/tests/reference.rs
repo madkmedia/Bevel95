@@ -4464,7 +4464,7 @@ fn desktop_menu_cases(out: &mut Vec<Case>, f95: &Fonts, f2k: &Fonts) {
         // Windows 2000 underlined no access keys in these captures (opened by the mouse, the
         // submenus by their access key).
         let keys = era.always_shows_keys();
-        let ours_menu = if arrange { desktop::arrange_menu(auto) } else { desktop::menu(era, false) };
+        let ours_menu = if arrange { desktop::arrange_menu(era.into(), auto) } else { desktop::menu(era, false) };
         let ours_menu = Menu { hover, show_keys: keys, ..ours_menu };
         let windows_menu = menu(windows_labels, hover, keys);
         let mut s = Screen::new(800, 600, theme.colors.desktop);

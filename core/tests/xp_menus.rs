@@ -10,7 +10,8 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
-use bevel_core::desktop::{self, ItemKind};
+use bevel_core::bar_menu::{Arrange, BarMenu};
+use bevel_core::desktop::{self, ItemKind, Words};
 use bevel_core::fb::{Framebuffer, Icon, Rect};
 use bevel_core::paint::{self, Mark, Menu, MenuEntry, MenuLayout, MenuStyle};
 use bevel_core::scale::Scale;
@@ -46,7 +47,10 @@ fn write_png(path: &Path, fb: &Framebuffer) {
 }
 
 fn fonts() -> (Font, Font) {
-    (bevel_core::text::stored("Tahoma", 11, false).unwrap(), bevel_core::text::stored("Tahoma", 11, true).unwrap())
+    // (With the old Windows' own letter shapes, as the bar takes them: without them the tail of every
+    // "y" stood a pixel off XP's, and off what the bar draws.)
+    let face = |bold| bevel_core::text::stored("Tahoma", 11, bold).unwrap().with_period_glyphs();
+    (face(false), face(true))
 }
 
 /// A menu as the bar draws it under the look of `theme` (`popup.rs`: the theme by `for_menu`).
@@ -109,12 +113,15 @@ fn goldens() -> Vec<(&'static str, Framebuffer)> {
         MenuEntry::item("Untitled - Notepad", Some(picture(0xFF80_C0FF))),
         MenuEntry::item("A list of everything there is to do before the end of the year, and then some - Notepad", Some(picture(0xFF80_C0FF))),
     ]);
+    let bar = BarMenu::of(e, BarStyle::Xp);
+    let after = BarMenu { undo: Some(Arrange::Stacked), desktop_shown: true, none_open: true, ..bar };
     let names = ["Address book", "Notes & letters"].map(String::from);
     let left_out = quick_launch::list_menu(vec![(names[0].clone(), Some(picture(0xFFFF_C040))), (names[1].clone(), Some(picture(0xFF60_C060)))], &names);
     vec![
-        ("winxp-menu-bar", xp(&bar_menu::menu_for(e, false, false), MenuStyle::Popup)),
-        ("winxp-menu-bar-clock-hot", xp(&hot(bar_menu::menu_for(e, true, false), 0), MenuStyle::Popup)),
-        ("winxp-menu-bar-toolbars", with_submenu(bar_menu::menu_for(e, false, false), 0, &bar_menu::toolbars_menu_in(true, BarStyle::Xp))),
+        ("winxp-menu-bar", xp(&bar.menu(), MenuStyle::Popup)),
+        ("winxp-menu-bar-after", xp(&after.menu(), MenuStyle::Popup)),
+        ("winxp-menu-bar-clock-hot", xp(&hot(BarMenu { clock: true, ..bar }.menu(), 0), MenuStyle::Popup)),
+        ("winxp-menu-bar-toolbars", with_submenu(bar.menu(), 0, &bar_menu::toolbars_menu_in(true, BarStyle::Xp))),
         ("winxp-menu-window", xp(&window_menu::menu(e, state), MenuStyle::Popup)),
         ("winxp-menu-window-hot", xp(&hot(window_menu::menu(e, state), 1), MenuStyle::Popup)),
         ("winxp-menu-group", xp(&window_menu::group_menu(), MenuStyle::Popup)),
@@ -123,7 +130,8 @@ fn goldens() -> Vec<(&'static str, Framebuffer)> {
         ("winxp-menu-power", xp(&status::power_menu(e, false), MenuStyle::Popup)),
         ("winxp-menu-quick-launch-icon", xp(&quick_launch::icon_menu(true), MenuStyle::Popup)),
         ("winxp-menu-quick-launch-left-out", xp(&hot(left_out, 1), MenuStyle::Cascade)),
-        ("winxp-menu-desktop", xp(&desktop::menu(e, false), MenuStyle::Popup)),
+        ("winxp-menu-desktop", xp(&desktop::menu(Words::Xp, false), MenuStyle::Popup)),
+        ("winxp-menu-desktop-arrange", with_submenu(desktop::menu(Words::Xp, false), 0, &desktop::arrange_menu(Words::Xp, true))),
         ("winxp-menu-desktop-icon", xp(&desktop::desktop_item_menu(e, &[ItemKind::File], false), MenuStyle::Popup)),
         ("winxp-menu-windows", xp(&windows, MenuStyle::XpList)),
         ("winxp-menu-windows-hot", xp(&hot(windows, 1), MenuStyle::XpList)),
@@ -162,7 +170,8 @@ fn write_xp_menu_goldens() {
 #[test]
 fn only_xps_menus_change_their_dress() {
     let grey = WIN2000.colors.face;
-    for (name, image) in goldens().into_iter().filter(|(n, _)| *n != "winxp-menu-bar-toolbars") {
+    // (Two menus side by side show the made-up desktop between them.)
+    for (name, image) in goldens().into_iter().filter(|(n, _)| !["winxp-menu-bar-toolbars", "winxp-menu-desktop-arrange"].contains(n)) {
         assert!(!image.pixels.contains(&grey), "{name} still has the 2000 look's face");
         assert_ne!(image.get(0, 0), WIN2000.colors.light, "{name}: no raised edge");
     }
@@ -201,6 +210,9 @@ fn count(ours: &Framebuffer, theirs: &Framebuffer, (x, y): (i32, i32), masks: &[
             let (p, q) = (ours.get(u, v), theirs.get(x + u, y + v));
             let d = [16, 8, 0].iter().map(|&k| (((p >> k) & 0xFF) as i32 - ((q >> k) & 0xFF) as i32).unsigned_abs()).max().unwrap();
             c.0 += 1;
+            if d > 0 && c.1 < 40 {
+                println!("  at {u},{v}: ours {:06X}, XP's {:06X}", p & 0xFF_FFFF, q & 0xFF_FFFF);
+            }
             c.1 += u32::from(d > 0);
             c.2 = c.2.max(d);
         }
@@ -246,12 +258,14 @@ fn xp_menus_match_the_owners_xp() {
     ]);
     let nine = || Menu::new((0..9).map(|_| i("Untitled")).collect());
     let pictures: Vec<Rect> = (0..9).map(|k| Rect::new(10, 2 + 26 * k, 16, 22)).collect();
-    let pointer = |x: i32, y: i32| Rect::new(x, y, 20, 26);
+    // XP's pointer and its soft shadow, which falls a pixel above its tip and a few below it.
+    let pointer = |x: i32, y: i32| Rect::new(x, y - 1, 20, 30);
     let mut hot_masks = pictures.clone();
     hot_masks.push(pointer(188 - 106, 424 - 336));
     let both = with_submenu(taskbar(), 0, &toolbars);
-    // Beside the two menus the desktop and the submenu's shadow show.
-    let beside = [Rect::new(165, 83, both.width - 165, both.height - 83), pointer(528 - 485, 427 - 416)];
+    // Beside the two menus the desktop and the submenu's soft shadow show, which also falls on five rows
+    // of the first menu's own right edge (Bevel95 draws none, as in the folder windows).
+    let beside = [Rect::new(165, 83, both.width - 165, both.height - 83), Rect::new(164, 83, 1, 5), pointer(528 - 485, 427 - 416)];
     let cases = [
         ("task-group-list", xp(&nine(), MenuStyle::XpList), (106, 336), pictures),
         ("task-group-list-hot", xp(&hot(nine(), 3), MenuStyle::XpList), (106, 336), hot_masks),
@@ -262,7 +276,7 @@ fn xp_menus_match_the_owners_xp() {
     for (name, ours, at, masks) in cases {
         let (compared, differing, most) = count(&ours, &capture(name), at, &masks);
         println!("{name}: {}x{}, {differing} of {compared} pixels differ (by {most} at most)", ours.width, ours.height);
-        if differing * 200 > compared {
+        if differing > 0 {
             wrong.push(name);
         }
     }

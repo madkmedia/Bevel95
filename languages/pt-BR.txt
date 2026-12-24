@@ -272,3 +272,8 @@ Open Volume &Mixer = Abrir o &Mixer de Volume
 &Recording devices = Dispositivos de &gravação
 &Sounds = &Sons
 &Volume control options = Opções de controle de &volume
+
+# The bar's menu (95 to XP)
+&Minimize All Windows = Mi&nimizar todas as janelas
+&Undo Minimize All = &Desfazer minimizar tudo
+&Undo Tile = &Desfazer lado a lado

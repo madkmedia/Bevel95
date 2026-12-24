@@ -1016,7 +1016,7 @@ fn quick_launch_menu_scene(theme: &Theme, era: Era, fonts: &Fonts, which: &str) 
         }
         "band" => {
             let open = (0..20).find(|&i| quick_launch::band_entry(era, i) == Some(quick_launch::BandEntry::Open));
-            let menu = Menu { hover: open, show_keys, ..quick_launch::band_menu(era) };
+            let menu = Menu { hover: open, show_keys, ..quick_launch::band_menu(era, false) };
             let (fb, _) = menu_image(theme, fonts, &menu, MenuStyle::Popup);
             let (x, y) = place_popup(band.grip + 1, bar_top + 14, fb.width, fb.height, screen_rect);
             screen.blit(&fb, x, y);

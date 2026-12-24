@@ -272,3 +272,8 @@ Open Volume &Mixer = Öppna &volymmixern
 &Recording devices = &Inspelningsenheter
 &Sounds = &Ljud
 &Volume control options = &Alternativ för volymkontroll
+
+# The bar's menu (95 to XP)
+&Minimize All Windows = &Minimera alla fönster
+&Undo Minimize All = &Ångra minimera alla
+&Undo Tile = &Ångra ordna fönster

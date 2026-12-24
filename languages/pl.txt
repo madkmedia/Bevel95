@@ -272,3 +272,8 @@ Open Volume &Mixer = Otwórz &mikser głośności
 &Recording devices = Urządzenia do &nagrywania
 &Sounds = &Dźwięki
 &Volume control options = Opcje regulacji &głośności
+
+# The bar's menu (95 to XP)
+&Minimize All Windows = &Zminimalizuj wszystkie okna
+&Undo Minimize All = &Cofnij minimalizację okien
+&Undo Tile = &Cofnij ułożenie okien

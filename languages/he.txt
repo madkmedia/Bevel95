@@ -272,3 +272,8 @@ Open Volume &Mixer = פתח את &מערבל העוצמה
 &Recording devices = התקני ה&קלטה
 &Sounds = &צלילים
 &Volume control options = &אפשרויות בקרת עוצמה
+
+# The bar's menu (95 to XP)
+&Minimize All Windows = מזער את &כל החלונות
+&Undo Minimize All = &בטל מזעור הכל
+&Undo Tile = &בטל סידור חלונות

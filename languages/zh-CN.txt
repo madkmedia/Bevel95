@@ -271,3 +271,8 @@ Open Volume &Mixer = 打开音量合成器(&M)
 &Recording devices = 录音设备(&R)
 &Sounds = 声音(&S)
 &Volume control options = 音量控制选项(&V)
+
+# The bar's menu (95 to XP)
+&Minimize All Windows = 最小化所有窗口(&M)
+&Undo Minimize All = 撤销全部最小化(&U)
+&Undo Tile = 撤销平铺窗口(&U)

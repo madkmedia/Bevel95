@@ -6493,10 +6493,11 @@ fn run_command(bar: HWND, code: usize, shift: bool) {
             None => log("Quick Search: My Documents has no folder"),
         },
         BarCommand::AddRemovePrograms => crate::appwiz_window::open(),
-        BarCommand::Cascade | BarCommand::ShowStacked | BarCommand::ShowSideBySide => {
+        BarCommand::Cascade | BarCommand::ShowStacked | BarCommand::ShowSideBySide | BarCommand::MinimizeAll => {
             let how = match command {
                 BarCommand::Cascade => bevel_core::bar_menu::Arrange::Cascade,
                 BarCommand::ShowStacked => bevel_core::bar_menu::Arrange::Stacked,
+                BarCommand::MinimizeAll => bevel_core::bar_menu::Arrange::MinimizeAll,
                 _ => bevel_core::bar_menu::Arrange::SideBySide,
             };
             let windows: Vec<u64> = with_app(|app| app.groups.iter().flat_map(|g| g.windows.iter().copied()).collect()).unwrap_or_default();

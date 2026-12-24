@@ -272,3 +272,8 @@ Open Volume &Mixer = Ouvrir le &mélangeur de volume
 &Recording devices = Périphériques d'&enregistrement
 &Sounds = &Sons
 &Volume control options = &Options de contrôle du volume
+
+# The bar's menu (95 to XP)
+&Minimize All Windows = &Réduire toutes les fenêtres
+&Undo Minimize All = A&nnuler Réduire tout
+&Undo Tile = A&nnuler Mosaïque

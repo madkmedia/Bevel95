@@ -272,3 +272,8 @@ Open Volume &Mixer = Открыть &микшер громкости
 &Recording devices = Устройства &записи
 &Sounds = Зв&уки
 &Volume control options = &Параметры регулятора громкости
+
+# The bar's menu (95 to XP)
+&Minimize All Windows = С&вернуть все окна
+&Undo Minimize All = &Отменить сворачивание окон
+&Undo Tile = &Отменить расположение окон

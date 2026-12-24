@@ -801,23 +801,32 @@ pub fn group_command(windows: &[HWND], command: GroupCommand) {
 type Arranged = (Arrange, Vec<(u64, WINDOWPLACEMENT)>);
 
 thread_local! {
-    /// Windows 7's last arrangement of the bar's windows (its menu's Cascade windows, Show windows
-    /// stacked or side by side): its Undo puts them back.
+    /// What the bar's menu last did to all the bar's windows: its Undo puts them back.
     static ARRANGED: std::cell::RefCell<Option<Arranged>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The arrangement Windows 7's Undo would put back (`arrange`), if any.
+/// What the menu's Undo would put back (`arrange`), if anything.
 pub fn arranged() -> Option<Arrange> {
     ARRANGED.with(|a| a.borrow().as_ref().map(|a| a.0))
 }
 
-/// Windows 7's bar menu: the bar's windows cascaded, stacked or side by side, where each was kept
-/// for Undo. Minimized ones stay so, as Windows 7 left them; a hung one is left out (arranging
-/// waits on each window).
+/// The bar's menu: the bar's windows cascaded, in rows, in columns or all minimized, where each was
+/// kept for Undo. Minimized ones stay so, as Windows left them; a hung one is left out (arranging
+/// waits on each window). With none left nothing is done: Windows is never handed an empty list, which
+/// it could take for every window there is.
 pub fn arrange(windows: &[u64], how: Arrange) {
     // SAFETY: plain queries on window handles (a closed one is refused, not touched).
     let usable = |h: HWND| unsafe { IsWindow(h) != 0 && IsIconic(h) == 0 && IsHungAppWindow(h) == 0 };
-    let handles: Vec<HWND> = windows.iter().map(|&w| w as HWND).filter(|&h| usable(h)).collect();
+    let mut handles: Vec<HWND> = windows.iter().map(|&w| w as HWND).filter(|&h| usable(h)).collect();
+    if handles.is_empty() {
+        log(&format!("{how:?} (the bar's menu): no window is open"));
+        return;
+    }
+    // Front to back, for Undo: the one in front comes back last, in front.
+    if how == Arrange::MinimizeAll {
+        let order = taskbar_windows();
+        handles.sort_by_key(|h| order.iter().position(|o| o == h));
+    }
     let kept = handles
         .iter()
         .filter_map(|&h| {
@@ -833,20 +842,40 @@ pub fn arrange(windows: &[u64], how: Arrange) {
             Arrange::Cascade => CascadeWindows(null_mut(), 0, null(), count, handles.as_ptr()),
             Arrange::Stacked => TileWindows(null_mut(), MDITILE_HORIZONTAL, null(), count, handles.as_ptr()),
             Arrange::SideBySide => TileWindows(null_mut(), MDITILE_VERTICAL, null(), count, handles.as_ptr()),
+            Arrange::MinimizeAll => {
+                // (Posted: no program is waited for.)
+                for &h in &handles {
+                    PostMessageW(h, WM_SYSCOMMAND, SC_MINIMIZE as usize, 0);
+                }
+                1
+            }
         }
     };
     if done == 0 {
         log(&format!("{how:?} (the bar's menu): Windows arranged none of {count} windows"));
+        return;
     }
     ARRANGED.with(|a| *a.borrow_mut() = Some((how, kept)));
 }
 
-/// Windows 7's Undo: each window arranged put back where it was (one closed or hung since is left
-/// out).
+/// Undo: each window arranged put back where it was (one closed or hung since is left out); after
+/// Minimize All, each still minimized restored, the front one last.
 pub fn undo_arrange() {
-    let Some((_, kept)) = ARRANGED.with(|a| a.borrow_mut().take()) else {
+    let Some((how, kept)) = ARRANGED.with(|a| a.borrow_mut().take()) else {
         return;
     };
+    if how == Arrange::MinimizeAll {
+        for (w, _) in kept.into_iter().rev() {
+            let h = w as HWND;
+            // SAFETY: plain queries; the restore is posted.
+            unsafe {
+                if IsWindow(h) != 0 && IsIconic(h) != 0 {
+                    show_async(h, SW_RESTORE);
+                }
+            }
+        }
+        return;
+    }
     for (w, p) in kept {
         let h = w as HWND;
         // SAFETY: a structure GetWindowPlacement filled, for a window checked just before.
@@ -858,8 +887,14 @@ pub fn undo_arrange() {
     }
 }
 
+/// Whether none of these windows is open (there is none, or all are minimized).
+pub fn none_open(windows: &[u64]) -> bool {
+    // SAFETY: plain queries (a closed window is not open).
+    windows.iter().all(|&w| unsafe { IsWindow(w as HWND) == 0 || IsIconic(w as HWND) != 0 })
+}
+
 /// Whether every one of these windows is minimized, and there is one (Show the desktop's doing):
-/// Windows 7's bar menu then offers Show open windows.
+/// the bar's menu then offers Show Open Windows (XP and later).
 pub fn all_minimized(windows: &[u64]) -> bool {
     // SAFETY: a plain query (false for a closed window).
     !windows.is_empty() && windows.iter().all(|&w| unsafe { IsIconic(w as HWND) } != 0)
@@ -966,6 +1001,78 @@ pub fn log_all() {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::window_kind;
+
+    /// The bar's menu on made-up windows (numbers no window has): nothing is open, nothing is arranged
+    /// or minimized, and no Undo is offered. Windows is never handed an empty list, which it could take
+    /// for every window on the screen (read in the source: the calls act on real windows).
+    #[test]
+    fn with_no_window_open_nothing_is_arranged() {
+        use super::{Arrange, all_minimized, arrange, arranged, none_open, undo_arrange};
+        for windows in [&[][..], &[0x7FFF_FFF1, 0x7FFF_FFF3][..]] {
+            assert!(none_open(windows) && !all_minimized(windows));
+            for how in [Arrange::Cascade, Arrange::Stacked, Arrange::SideBySide, Arrange::MinimizeAll] {
+                arrange(windows, how);
+                assert_eq!(arranged(), None, "{how:?}");
+            }
+        }
+        undo_arrange();
+        let source = include_str!("window_list.rs");
+        let body = &source[source.find("pub fn arrange(").expect("there")..];
+        let (guard, call) = (body.find("if handles.is_empty()").expect("guarded"), body.find("CascadeWindows(").expect("called"));
+        assert!(guard < call && body[guard..call].contains("return;"));
+    }
+
+    /// Minimize All and its Undo on two windows of the test's own (off the screen, no button on any
+    /// bar): both minimized, both back; one the person brought back meanwhile, or closed, is left alone.
+    #[test]
+    fn minimize_all_and_its_undo() {
+        use super::*;
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, SW_SHOWNOACTIVATE, ShowWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_MINIMIZEBOX,
+            WS_POPUP, WS_SYSMENU,
+        };
+        let class = crate::util::wide("STATIC");
+        // SAFETY: windows of a system class, far off every screen, never activated, destroyed here.
+        let make = || unsafe {
+            let w = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class.as_ptr(), null(), WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX, -30000, -30000, 10, 10,
+                null_mut(), null_mut(), GetModuleHandleW(null()), null(),
+            );
+            ShowWindow(w, SW_SHOWNOACTIVATE);
+            w
+        };
+        let pump = || {
+            let mut msg = MSG::default();
+            // SAFETY: this thread's own messages.
+            unsafe {
+                while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                    DispatchMessageW(&msg);
+                }
+            }
+        };
+        let (a, b, c) = (make(), make(), make());
+        let windows = [a as u64, b as u64, c as u64];
+        assert!(!none_open(&windows));
+        arrange(&windows, Arrange::MinimizeAll);
+        pump();
+        assert!(all_minimized(&windows) && none_open(&windows));
+        assert_eq!(arranged(), Some(Arrange::MinimizeAll));
+        // SAFETY: the test's own windows.
+        unsafe {
+            ShowWindow(b, SW_SHOWNOACTIVATE);
+            DestroyWindow(c);
+        }
+        undo_arrange();
+        pump();
+        assert!(!all_minimized(&windows[..1]) && !all_minimized(&windows[1..2]), "back");
+        assert_eq!(arranged(), None, "once");
+        // SAFETY: the test's own windows.
+        unsafe {
+            DestroyWindow(a);
+            DestroyWindow(b);
+        }
+    }
 
     fn test_icon(side: i32, artwork: bevel_core::fb::Rect) -> bevel_core::fb::Icon {
         let mut icon = bevel_core::fb::Icon { width: side, height: side, pixels: vec![0; (side * side) as usize] };

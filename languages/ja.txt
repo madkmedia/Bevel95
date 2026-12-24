@@ -272,3 +272,8 @@ Open Volume &Mixer = 音量ミキサーを開く(&M)
 &Recording devices = 録音デバイス(&R)
 &Sounds = サウンド(&S)
 &Volume control options = 音量コントロール オプション(&V)
+
+# The bar's menu (95 to XP)
+&Minimize All Windows = すべてのウィンドウを最小化(&M)
+&Undo Minimize All = 「すべて最小化」を元に戻す(&U)
+&Undo Tile = 「並べて表示」を元に戻す(&U)

@@ -870,17 +870,22 @@ fn band_entries(era: Era) -> Vec<Option<(&'static str, BandEntry)>> {
 }
 
 impl BandEntry {
-    /// What Bevel95 carries out: Refresh, Open, the Toolbars submenu, Adjust Date/Time, Properties
-    /// and Close. The others (the band's View, Show Text, Show Title; the window arrangements and
-    /// Task Manager, which Bevel95's bar menu leaves out) are shown grayed.
+    /// What Bevel95 carries out: all but the band's View, Show Text and Show Title, which are shown
+    /// grayed.
     pub fn works(self) -> bool {
+        !matches!(self, BandEntry::View | BandEntry::ShowText | BandEntry::ShowTitle)
+    }
+
+    /// What it does to the bar's windows, grayed while none is open (as in the bar's menu,
+    /// `bar_menu::BarMenu::none_open`).
+    pub fn needs_a_window(self) -> bool {
         use BandEntry::*;
-        matches!(self, Refresh | Open | Toolbars | AdjustDateTime | Properties | Close)
+        matches!(self, Cascade | TileHorizontally | TileVertically | MinimizeAll)
     }
 }
 
-/// The band's menu in `era`, nothing highlighted.
-pub fn band_menu(era: Era) -> Menu {
+/// The band's menu in `era`, nothing highlighted; `none_open`: no window on the bar is open.
+pub fn band_menu(era: Era, none_open: bool) -> Menu {
     let entries = band_entries(era)
         .into_iter()
         .map(|e| match e {
@@ -891,7 +896,7 @@ pub fn band_menu(era: Era) -> Menu {
                 } else {
                     MenuEntry::item(label, None)
                 };
-                m.disabled = !entry.works();
+                m.disabled = !entry.works() || none_open && entry.needs_a_window();
                 // Windows 2000 draws its Adjust Date/Time bold (the default of the clock's menu).
                 m.bold = entry == BandEntry::AdjustDateTime;
                 m
@@ -1291,19 +1296,20 @@ mod tests {
     #[test]
     fn the_menus_are_the_originals_with_what_is_built_working() {
         let labels = |m: &Menu| m.entries.iter().map(|e| if e.label.is_empty() { "-".to_string() } else { e.label.clone() }).collect::<Vec<_>>();
-        let m98 = band_menu(Era::Win98);
+        let m98 = band_menu(Era::Win98, false);
         assert_eq!(
             labels(&m98),
             ["&View", "Show Te&xt", "&Refresh", "&Open", "-", "Sho&w Title", "-", "&Toolbars", "-", "Ca&scade Windows", "Tile Windows &Horizontally", "Tile Windows &Vertically", "-", "&Minimize All Windows", "-", "P&roperties", "-", "&Close"]
         );
-        let working: Vec<_> = (0..m98.entries.len()).filter(|&i| m98.entries[i].choosable()).filter_map(|i| band_entry(Era::Win98, i)).collect();
+        let working = |m: &Menu| (0..m.entries.len()).filter(|&i| m.entries[i].choosable()).filter_map(|i| band_entry(Era::Win98, i)).collect::<Vec<_>>();
         use BandEntry::*;
-        assert_eq!(working, [Refresh, Open, Toolbars, Properties, Close]);
-        let m2k = band_menu(Era::Win2000);
+        assert_eq!(working(&m98), [Refresh, Open, Toolbars, Cascade, TileHorizontally, TileVertically, MinimizeAll, Properties, Close]);
+        assert_eq!(working(&band_menu(Era::Win98, true)), [Refresh, Open, Toolbars, Properties, Close], "no window open");
+        let m2k = band_menu(Era::Win2000, false);
         assert_eq!(band_entry(Era::Win2000, 9), Some(AdjustDateTime));
         assert!(m2k.entries[9].bold);
         assert!(labels(&m2k).contains(&"Tas&k Manager...".to_string()));
-        assert_eq!(labels(&band_menu(Era::Win95)), labels(&m98), "the 95 look takes 98's");
+        assert_eq!(labels(&band_menu(Era::Win95, false)), labels(&m98), "the 95 look takes 98's");
         assert_eq!(labels(&icon_menu(false)), ["&Open", "-", "&Delete"]);
         assert_eq!(labels(&icon_menu(true)), ["&Open", "-", "&Delete", "-", "P&roperties"]);
         assert!(icon_menu(true).entries[0].bold);

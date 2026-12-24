@@ -16,7 +16,6 @@ const SIZES: [Scale; 3] = [Scale::ONE, Scale::from_quarters(6), Scale::whole(2)]
 
 fn menus(era: Era, style: BarStyle) -> Vec<Menu> {
     let mut menus = vec![
-        menu_in(era, true, true, None),
         toolbars_menu_in(true, style),
         own_menu_in(Own { desktop: true, desktop_key: true, find_key: true }, style),
         own_menu_in(Own { desktop_key: true, ..Own::default() }, style),
@@ -29,11 +28,10 @@ fn menus(era: Era, style: BarStyle) -> Vec<Menu> {
     ];
     if style == BarStyle::Seven {
         menus.extend([seven_orb_menu(), seven_show_desktop_menu(true, true), volume::seven_speaker_menu(), status::seven_network_menu()]);
-        for undo in [Arrange::Cascade, Arrange::Stacked, Arrange::SideBySide] {
-            for desktop_shown in [false, true] {
-                let state = Seven { undo: Some(undo), desktop_shown };
-                menus.push(menu_in(era, true, true, Some(state)));
-            }
+    }
+    for undo in [Arrange::Cascade, Arrange::Stacked, Arrange::SideBySide, Arrange::MinimizeAll] {
+        for desktop_shown in [false, true] {
+            menus.push(BarMenu { clock: true, newer: true, undo: Some(undo), desktop_shown, ..BarMenu::of(era, style) }.menu());
         }
     }
     menus

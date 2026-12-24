@@ -29,17 +29,15 @@ fn own_menu(style: BarStyle) -> Menu {
 /// windows' rectangles as the platform makes them (the size times the 1x layout).
 fn bar_menu_and_submenu(style: BarStyle, s: Scale, screen: Rect, at: (i32, i32)) -> (Rect, Rect) {
     let era = Era::Win2000;
-    let seven = (style == BarStyle::Seven).then_some(bar_menu::Seven::default());
-    let mut root = bar_menu::menu_in(era, false, false, seven);
+    let of = bar_menu::BarMenu::of(era, style);
+    let mut root = of.menu();
     root.seven_dpi = Some(Dpi::P100);
     root.vista = style == BarStyle::Vista;
     let p = popup::layout(&root, Dpi::P100);
     let (pw, ph) = (s.len(p.width), s.len(p.height));
     let (px, py) = layout::place_popup(at.0, at.1, pw, ph, screen);
     let parent = Rect::new(px, py, pw, ph);
-    let index = (0..root.entries.len())
-        .find(|&i| bar_menu::entry_in(era, false, false, seven, i) == Some(bar_menu::BarEntry::Bevel95))
-        .expect("the Bevel95 entry");
+    let index = of.index_of(bar_menu::BarEntry::Bevel95).expect("the Bevel95 entry");
     let r = s.rect(p.rects[index]);
     let entry = Rect::new(px + r.x, py + r.y, r.w, r.h);
     let long = start::long_rule(era, start::LongKind::Other, false);

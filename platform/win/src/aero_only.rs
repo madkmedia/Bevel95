@@ -3,7 +3,8 @@
 //! the series came (the person's rule: Basic 7 as on main). The accepted exceptions under Basic are
 //! file search in the Start menu's box, the account's own picture, the user tile's click (none of
 //! them here), the running button's title tooltip (`tooltip`, `SevenTip::Running`: Windows 7
-//! without Aero showed it; the person, 2026-12-12) and the volume flyout (`seven_volume_flyout`:
+//! without Aero showed it; the person, 2026-12-12), the bar's own menu (`bar_menu::BarMenu`: Windows
+//! 7's words, as each look has its own since 2026-12-23) and the volume flyout (`seven_volume_flyout`:
 //! Windows 7 Basic showed the same flyout with a plain frame; the person, 2026-12-16, "never another
 //! look's dress"). Each decision is kept apart so that the tests can show it falls back to main's
 //! under Basic; every caller passes `aero` as `App::aero_glass()` gives it, never `seven_aero` alone.
@@ -60,12 +61,6 @@ pub fn right_click(aero: bool, on_start: bool, on_show_desktop: bool, on_clock: 
         (true, false, true) => RightClick::ShowDesktop,
         _ => RightClick::BarMenu { clock: on_clock || (aero && on_well) },
     }
-}
-
-/// Windows 7's bar menu entries (Cascade windows, Show windows stacked, side by side, Show the
-/// desktop, Task Manager...): under Aero; Basic has main's bar menu.
-pub fn seven_bar_menu(aero: bool) -> bool {
-    aero
 }
 
 /// What a click on Bevel95's network icon opens.
@@ -192,7 +187,6 @@ mod tests {
         assert_eq!(right_click(true, true, false, false, false), RightClick::Orb);
         assert_eq!(right_click(true, false, true, false, false), RightClick::ShowDesktop);
         assert_eq!(right_click(true, false, false, false, true), RightClick::BarMenu { clock: true });
-        assert!(!seven_bar_menu(false) && seven_bar_menu(true));
     }
 
     /// Under Basic the network icon opens Windows' own list, Shift or not (main's); the speaker its
