@@ -117,6 +117,20 @@ pub struct NotifyData {
     pub state_mask: u32,
     pub version: u32,
     pub guid: [u8; 16],
+    /// The icon is Windows' own (Explorer's: the volume icon and the like), not a program's
+    /// (`is_windows_own`).
+    pub windows_own: bool,
+}
+
+/// Whether `d` is about an icon of Windows' own: the volume icon by its GUID, or any of Explorer's
+/// windows. Explorer never adds its volume icon to a taskbar that is not its own, it only changes it,
+/// and says it has none when asked (measured 2026-12-23: the speaker went from the bar).
+fn is_windows_own(d: &NotifyData) -> bool {
+    if d.flags & NIF_GUID != 0 && d.guid == VOLUME_GUID {
+        return true;
+    }
+    let explorer = owner_of(explorer::main_tray());
+    explorer != 0 && owner_of(d.hwnd as HWND) == explorer
 }
 
 fn u32_at(b: &[u8], at: usize) -> u32 {
@@ -172,6 +186,7 @@ pub fn parse_notify(b: &[u8]) -> Option<NotifyData> {
         state_mask: u32_at(b, 292),
         version: u32_at(b, 808),
         guid: guid_at(b, 944),
+        windows_own: false,
     })
 }
 
@@ -331,8 +346,13 @@ pub fn apply(icons: &mut Vec<TrayIcon>, places: &mut Places, now: Instant, d: &N
             let index = found.unwrap_or_else(|| {
                 let place = places.take(d, now);
                 let index = icons.partition_point(|i| i.place < place);
-                // (Only changed, never added: `Standing::Asked` until Windows' taskbar has answered.)
-                let standing = if d.message == NIM_ADD { Standing::Added } else { Standing::Asked };
+                // (Only changed, never added: `Standing::Asked` until Windows' taskbar has answered; one of
+                // Windows' own is there without asking.)
+                let standing = match d.message {
+                    NIM_ADD => Standing::Added,
+                    _ if d.windows_own => Standing::WindowsHasIt,
+                    _ => Standing::Asked,
+                };
                 icons.insert(index, TrayIcon { hwnd: d.hwnd, uid: d.uid, standing, place, ..TrayIcon::default() });
                 index
             });
@@ -1207,7 +1227,7 @@ enum Wanted {
 
 /// What Explorer's answer to `d` is wanted for, after `d` was applied to `icons`.
 fn wanted(icons: &[TrayIcon], d: &NotifyData) -> Wanted {
-    if d.message != NIM_MODIFY {
+    if d.message != NIM_MODIFY || d.windows_own {
         return Wanted::Nothing;
     }
     match icons.iter().find(|i| i.is(d)) {
@@ -1393,7 +1413,8 @@ pub unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             };
             match kind {
                 1 => {
-                    if let Some(d) = parse_notify(data) {
+                    if let Some(mut d) = parse_notify(data) {
+                        d.windows_own = is_windows_own(&d);
                         if u32_at(data, 0) != SIGNATURE {
                             log("notification area: an icon message without the usual signature");
                         }
@@ -1723,6 +1744,26 @@ mod tests {
         assert_eq!(a.shown(), ["Before"], "still there while it is asked again");
         assert!(a.answered((3, 9), Some(false), true));
         assert!(a.shown().is_empty());
+    }
+
+    /// Windows' own volume icon, which Bevel95 shows as the speaker: Explorer only changes it, never adds
+    /// it here, and says it has none when asked (seen on this PC 2026-12-23: the speaker was gone from
+    /// the bar). It shows at once, and Explorer is never asked about it.
+    #[test]
+    fn windows_own_volume_icon_shows_though_explorer_only_changes_it() {
+        let mut a = Area::new();
+        let mut d = with_guid(NIM_MODIFY, 1, 0, "Speakers", VOLUME_GUID);
+        assert!(is_windows_own(&d), "known by its GUID, whoever's window it names");
+        d.windows_own = true;
+        assert!(a.apply(&d).changed);
+        assert!(a.icons[0].is_volume() && a.icons[0].shows());
+        assert_eq!(wanted(&a.icons, &d), Wanted::Nothing);
+        // The next change, as the volume is turned: still there.
+        a.apply(&d);
+        assert_eq!(a.shown(), ["Speakers"]);
+        assert!(!is_windows_own(&with_guid(NIM_MODIFY, 1, 0, "A program", [7; 16])), "no program's icon is taken for it");
+        let source = include_str!("tray.rs");
+        assert!(source.contains("d.windows_own = is_windows_own(&d);\n"), "asked of every message that arrives");
     }
 
     /// What Explorer's answer is wanted for, and that its answers count only after a yes to a change of
