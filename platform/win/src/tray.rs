@@ -627,6 +627,10 @@ pub fn explorer_made_its_taskbar_anew() {
 
 /// The stand-in's own timer runs while programs are asked and answer (`CLOSE_LOOK`).
 fn look_closely() {
+    // (A timer on no window would never be taken back.)
+    if stand_in_now().is_null() {
+        return;
+    }
     // SAFETY: a timer of our own on our own window (set again: the same timer).
     if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetTimer(stand_in_now(), CLOSE_LOOK, CLOSE_LOOK_MS, None) } == 0 {
         log_win32("SetTimer(the notification area's close look; the bar's tick looks instead)");
@@ -650,6 +654,8 @@ pub fn take_down() {
     let tray = TRAY.swap(0, Ordering::SeqCst);
     NOTIFY.store(0, Ordering::SeqCst);
     ASK.with(|a| a.borrow_mut().place_left());
+    // (The next Explorer must be heard to tell something itself before its no is believed.)
+    TELLS.store(false, Ordering::SeqCst);
     if tray != 0 {
         // SAFETY: our own window (its child goes with it) and a property of our own on it.
         unsafe {
@@ -1211,6 +1217,21 @@ fn wanted(icons: &[TrayIcon], d: &NotifyData) -> Wanted {
     }
 }
 
+/// Passes an icon message on (`send`) and gives Explorer's answer. Where the answer decides whether an
+/// icon shows, a no is asked again with nothing but the icon's name in it: the program was answered
+/// before Explorer got the message, so its picture may be gone by then, and a no for that is not a no
+/// to the icon (the review of 2026-12-23, finding 3).
+fn ask_explorer(data: &[u8], wanted: Wanted, mut send: impl FnMut(&[u8]) -> Option<bool>) -> Option<bool> {
+    let answer = send(data);
+    if answer != Some(false) || !matches!(wanted, Wanted::Whether(_)) || data.len() < 24 {
+        return answer;
+    }
+    let mut bare = data.to_vec();
+    let flags = u32_at(&bare, 20) & NIF_GUID;
+    bare[20..24].copy_from_slice(&flags.to_le_bytes());
+    send(&bare)
+}
+
 /// Explorer's answer to an icon message (None: it was not asked, or did not answer in time).
 fn heard(answer: Option<bool>, wanted: Wanted) {
     match (answer, wanted) {
@@ -1232,7 +1253,7 @@ fn forward_later(wparam: WPARAM, kind: usize, data: &[u8], wanted: Wanted) {
         let (sender, receiver) = std::sync::mpsc::channel::<Waiting>();
         let spawned = bevel_winkit::worker::spawn("tray forwarder", move || {
             for (wparam, kind, data, wanted) in receiver {
-                heard(send_copydata(wparam, kind, &data), wanted);
+                heard(ask_explorer(&data, wanted, |data| send_copydata(wparam, kind, data)), wanted);
                 BACKLOG.fetch_sub(1, Ordering::SeqCst);
             }
         });
@@ -1415,7 +1436,10 @@ pub unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
         }
         // Programs are being asked and answer: our window is kept first at a close pace.
         windows_sys::Win32::UI::WindowsAndMessaging::WM_TIMER if wparam == CLOSE_LOOK && hwnd == stand_in_now() => {
-            keep_first();
+            // (Held back as the bar's tick is while the session may be ending.)
+            if crate::bar::in_charge_now() {
+                keep_first();
+            }
             if !collecting() {
                 // SAFETY: our own window's own timer.
                 unsafe { windows_sys::Win32::UI::WindowsAndMessaging::KillTimer(hwnd, CLOSE_LOOK) };
@@ -1436,6 +1460,9 @@ pub unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
 mod tests {
     use super::*;
 
+    /// `take_down` clears `TELLS`, which is the process's: the tests that use either take turns.
+    static TELLS_TURN: Mutex<()> = Mutex::new(());
+
     /// GitHub issue 82: the stand-in always names a taskband (a program's ITaskbarList::HrInit fails
     /// without one). The rule: the bar when it draws the progress (Aero), Explorer's band otherwise,
     /// the bar while Explorer has none; a replaced band is named afresh.
@@ -1455,6 +1482,7 @@ mod tests {
     /// with the stand-in.
     #[test]
     fn the_property_follows_the_mode_and_goes_with_the_stand_in() {
+        let _turn = TELLS_TURN.lock().unwrap_or_else(|e| e.into_inner());
         let class = wide("STATIC");
         // SAFETY: windows of a system class, never shown, destroyed at the end.
         let make = || unsafe { CreateWindowExW(0, class.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), GetModuleHandleW(null()), null()) };
@@ -1709,6 +1737,43 @@ mod tests {
         assert_eq!(wanted(&a.icons, &d(NIM_DELETE, 9)), Wanted::Nothing);
         assert_eq!(wanted(&a.icons, &d(NIM_MODIFY, 1)), Wanted::Known);
         assert_eq!(wanted(&a.icons, &d(NIM_MODIFY, 2)), Wanted::Whether((2, 1)));
+    }
+
+    /// The answers' whole way: a no to a changed icon is asked again without its picture (gone by then,
+    /// maybe) and only the second answer counts; a no is believed once Explorer said yes to a change of
+    /// a known icon, and no longer once the stand-in went (another Explorer).
+    #[test]
+    fn explorers_no_counts_only_for_the_icon_itself() {
+        let data = message(NIM_MODIFY, 77, 5, NIF_ICON | NIF_TIP | NIF_GUID, "Tip");
+        let whether = Wanted::Whether((77, 5));
+        let sent = RefCell::new(Vec::new());
+        let explorer = |has_it: bool| {
+            let sent = &sent;
+            move |d: &[u8]| {
+                sent.borrow_mut().push(u32_at(d, 20));
+                Some(has_it && u32_at(d, 20) & NIF_ICON == 0)
+            }
+        };
+        assert_eq!(ask_explorer(&data, whether, explorer(true)), Some(true), "only the picture was refused");
+        assert_eq!(sent.take(), [NIF_ICON | NIF_TIP | NIF_GUID, NIF_GUID]);
+        assert_eq!(ask_explorer(&data, whether, explorer(false)), Some(false));
+        sent.take();
+        assert_eq!(ask_explorer(&data, Wanted::Known, explorer(true)), Some(false));
+        assert_eq!(sent.take().len(), 1, "asked twice only where it decides");
+
+        let _turn = TELLS_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let unknown = || set_for_test(vec![TrayIcon { hwnd: 77, uid: 5, standing: Standing::Asked, ..TrayIcon::default() }]);
+        TELLS.store(false, Ordering::SeqCst);
+        unknown();
+        heard(Some(false), whether);
+        assert!(take_answers() && shown().len() == 1, "not believed yet: shown");
+        heard(Some(true), Wanted::Known);
+        unknown();
+        heard(Some(false), whether);
+        assert!(!take_answers() && shown().is_empty() && !knows((77, 5)), "believed");
+        take_down();
+        assert!(!TELLS.load(Ordering::SeqCst), "another Explorer is believed only by its own yes");
+        set_for_test(Vec::new());
     }
 
     /// An icon whose program's window is gone is taken away (two windows of the test's own stand for

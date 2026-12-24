@@ -4357,7 +4357,7 @@ fn hide_windows_taskbar() {
 /// message box inside the tick (the 3.1 fallback's) lets Ctrl+Win+T switch to Windows' taskbar
 /// meanwhile, and the tick's earlier answer is stale by then (an outside review of 2026-12-12,
 /// finding 4).
-fn in_charge_now() -> bool {
+pub fn in_charge_now() -> bool {
     with_app(|app| app.ours && !app.ending).unwrap_or(false) && !bevel_winkit::panic::happened()
 }
 
