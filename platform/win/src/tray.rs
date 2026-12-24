@@ -196,8 +196,22 @@ pub type Key = (isize, u32);
 /// ManagedShell lists it): Bevel95 shows the classic speaker and volume control in its place.
 pub const VOLUME_GUID: [u8; 16] = [0x73, 0xae, 0x20, 0x78, 0xe3, 0x23, 0x29, 0x42, 0x82, 0xc1, 0xe4, 0x1c, 0xb6, 0x7d, 0x5b, 0x9c];
 
+/// How an icon came to be known.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Standing {
+    /// Its program added it (NIM_ADD).
+    #[default]
+    Added,
+    /// Its program only changed it (NIM_MODIFY): added before Bevel95's window was there, or never at
+    /// all, or taken away since. Not shown until Windows' own taskbar has said whether it has such an
+    /// icon (`answered`): it shows nothing for a change to an icon nobody added.
+    Asked,
+    /// The same, and Windows' taskbar has it: shown.
+    WindowsHasIt,
+}
+
 /// One icon in the notification area.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TrayIcon {
     pub hwnd: isize,
     pub uid: u32,
@@ -210,10 +224,19 @@ pub struct TrayIcon {
     /// Version 4 icons show the plain tooltip only when they ask for it (NIF_SHOWTIP).
     pub show_tip: bool,
     pub picture: Option<Icon>,
+    /// Its program asked for it to be hidden (NIS_HIDDEN): no look shows it.
     pub hidden: bool,
+    pub standing: Standing,
+    /// Its place among the icons (`Places`): they stand in this order.
+    pub place: u64,
 }
 
 impl TrayIcon {
+    /// Whether the notification area shows it at all (the bar, 7's box, 3.1's group).
+    pub fn shows(&self) -> bool {
+        !self.hidden && self.standing != Standing::Asked
+    }
+
     pub fn key(&self) -> Key {
         (self.hwnd, self.uid)
     }
@@ -260,11 +283,44 @@ pub fn darken_if_light(icon: Icon) -> Icon {
     Icon { pixels, ..icon }
 }
 
+/// An icon taken away and added again within this long stands where it stood (GitHub issue 105: a
+/// program that did so moved to the end each time).
+const PLACE_KEPT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The order of the icons: each gets the next number as it comes, and one that went keeps its own for
+/// `PLACE_KEPT`.
+#[derive(Debug, Default)]
+pub struct Places {
+    next: u64,
+    left: Vec<(Key, [u8; 16], u64, Instant)>,
+}
+
+impl Places {
+    /// `icon` went at `now`.
+    fn gone(&mut self, icon: &TrayIcon, now: Instant) {
+        self.left.retain(|(key, .., at)| *key != icon.key() && now.saturating_duration_since(*at) < PLACE_KEPT);
+        self.left.push((icon.key(), icon.guid, icon.place, now));
+    }
+
+    /// The place of the icon `d` brings at `now`: its old one (the same window and number, or the same
+    /// GUID: its program started again), or the next.
+    fn take(&mut self, d: &NotifyData, now: Instant) -> u64 {
+        let guid = (d.flags & NIF_GUID != 0 && d.guid != [0; 16]).then_some(d.guid);
+        self.left.retain(|(.., at)| now.saturating_duration_since(*at) < PLACE_KEPT);
+        if let Some(i) = self.left.iter().position(|(key, g, ..)| *key == (d.hwnd, d.uid) || Some(*g) == guid) {
+            return self.left.remove(i).2;
+        }
+        self.next += 1;
+        self.next
+    }
+}
+
 /// Applies one Shell_NotifyIcon call to `icons`, the way Explorer does; `picture` turns the
 /// program's icon handle into pixels (it must be read at once: programs often destroy it right
 /// after the call). New icons join the right end, next to the clock, as on Windows 98 on the
-/// reference PC (Windows XP puts them at the left; PROVISIONAL for 95 and 2000).
-pub fn apply(icons: &mut Vec<TrayIcon>, d: &NotifyData, picture: impl FnOnce(isize) -> Option<Icon>) -> Applied {
+/// reference PC (Windows XP puts them at the left; PROVISIONAL for 95 and 2000); one added again soon
+/// after it went stands where it stood (`places`, `now`).
+pub fn apply(icons: &mut Vec<TrayIcon>, places: &mut Places, now: Instant, d: &NotifyData, picture: impl FnOnce(isize) -> Option<Icon>) -> Applied {
     let found = icons.iter().position(|i| i.is(d));
     let nothing = Applied { ok: false, changed: false, added: false };
     match d.message {
@@ -273,22 +329,20 @@ pub fn apply(icons: &mut Vec<TrayIcon>, d: &NotifyData, picture: impl FnOnce(isi
                 return nothing;
             }
             let index = found.unwrap_or_else(|| {
-                let fresh = TrayIcon {
-                    hwnd: d.hwnd,
-                    uid: d.uid,
-                    guid: [0; 16],
-                    callback: 0,
-                    version: 0,
-                    tip: String::new(),
-                    show_tip: false,
-                    picture: None,
-                    hidden: false,
-                };
-                icons.push(fresh);
-                icons.len() - 1
+                let place = places.take(d, now);
+                let index = icons.partition_point(|i| i.place < place);
+                // (Only changed, never added: `Standing::Asked` until Windows' taskbar has answered.)
+                let standing = if d.message == NIM_ADD { Standing::Added } else { Standing::Asked };
+                icons.insert(index, TrayIcon { hwnd: d.hwnd, uid: d.uid, standing, place, ..TrayIcon::default() });
+                index
             });
             let icon = &mut icons[index];
-            let before = (icon.picture.clone(), icon.hidden);
+            let shown_before = found.is_some() && icon.shows();
+            let before = icon.picture.clone();
+            let newly_added = found.is_none() || (d.message == NIM_ADD && icon.standing != Standing::Added);
+            if d.message == NIM_ADD {
+                icon.standing = Standing::Added;
+            }
             if d.flags & NIF_MESSAGE != 0 {
                 icon.callback = d.callback;
             }
@@ -310,16 +364,17 @@ pub fn apply(icons: &mut Vec<TrayIcon>, d: &NotifyData, picture: impl FnOnce(isi
             if d.hwnd != 0 {
                 (icon.hwnd, icon.uid) = (d.hwnd, d.uid);
             }
-            let changed = found.is_none() || before != (icon.picture.clone(), icon.hidden);
-            // A change to an icon we never heard of is still shown (the program added it before
-            // we started and did not answer "TaskbarCreated"), but answered with an error, as
-            // Explorer does; programs then add it properly.
-            Applied { ok: found.is_some() || d.message == NIM_ADD, changed, added: found.is_none() }
+            let changed = shown_before != icon.shows() || (icon.shows() && before != icon.picture);
+            // A change to an icon we never heard of is answered with an error, as Explorer does;
+            // programs then add it properly. (One added before we started, whose program did not
+            // answer "TaskbarCreated", shows once Windows' taskbar says it has it: `answered`.)
+            Applied { ok: icon.standing == Standing::Added, changed, added: newly_added }
         }
         NIM_DELETE => match found {
             Some(index) => {
-                icons.remove(index);
-                Applied { ok: true, changed: true, added: false }
+                let icon = icons.remove(index);
+                places.gone(&icon, now);
+                Applied { ok: true, changed: icon.shows(), added: false }
             }
             None => nothing,
         },
@@ -333,6 +388,29 @@ pub fn apply(icons: &mut Vec<TrayIcon>, d: &NotifyData, picture: impl FnOnce(isi
         NIM_SETFOCUS => Applied { ok: true, ..nothing },
         _ => nothing,
     }
+}
+
+/// Windows' own taskbar answered a change to the icon `key`, which its program never added here: it has
+/// such an icon (`has_it`) or not, or could not be asked (None). Its no is believed only once it has said
+/// yes to a change of an icon both know in this run (`tells`: its answers say something); until then,
+/// and without an answer, the icon shows, as it did up to 0.3.3: none is lost for want of an answer.
+/// Believed, the icon goes, or never shows. Says whether what is shown changed.
+///
+/// (Up to 0.3.3 every such change made an icon here at once, so a program that changes icons it never
+/// added, or changes one after taking it away, left icons Windows shows nowhere: found 2026-12-23,
+/// looking for what fills an area with the same picture over and over.)
+pub fn answered(icons: &mut Vec<TrayIcon>, places: &mut Places, now: Instant, key: Key, has_it: Option<bool>, tells: bool) -> bool {
+    let Some(index) = icons.iter().position(|i| i.key() == key && i.standing != Standing::Added) else {
+        return false;
+    };
+    let before = icons[index].shows();
+    if has_it == Some(false) && tells {
+        let icon = icons.remove(index);
+        places.gone(&icon, now);
+        return before;
+    }
+    icons[index].standing = Standing::WindowsHasIt;
+    before != icons[index].shows()
 }
 
 thread_local! {
@@ -353,6 +431,7 @@ pub fn active_since(key: Key) -> Instant {
 
 thread_local! {
     static ICONS: RefCell<Vec<TrayIcon>> = const { RefCell::new(Vec::new()) };
+    static PLACES: RefCell<Places> = const { RefCell::new(Places { next: 0, left: Vec::new() }) };
     /// The last button press on an icon, to tell a double-click.
     static LAST_PRESS: RefCell<Option<(Key, Button, u32, POINT)>> = const { RefCell::new(None) };
 }
@@ -360,9 +439,9 @@ thread_local! {
 /// Called when the icons shown change (the bar repaints).
 static ON_CHANGE: AtomicUsize = AtomicUsize::new(0);
 
-/// The icons to show, left to right (hidden ones left out).
+/// The icons to show, left to right (`TrayIcon::shows`).
 pub fn shown() -> Vec<TrayIcon> {
-    ICONS.with(|icons| icons.borrow().iter().filter(|i| !i.hidden).cloned().collect())
+    ICONS.with(|icons| icons.borrow().iter().filter(|i| i.shows()).cloned().collect())
 }
 
 /// How many times the icons, their pictures or tooltips changed in this run (Program Manager's
@@ -388,7 +467,7 @@ pub fn for_group() -> Vec<bevel_core::progman::notify::Source> {
             .map(|i| bevel_core::progman::notify::Source {
                 hwnd: i.hwnd as u64,
                 uid: i.uid,
-                hidden: i.hidden,
+                hidden: !i.shows(),
                 volume: i.is_volume(),
                 tip: i.tip.clone(),
                 program: window_list::program_path(i.hwnd as HWND),
@@ -405,20 +484,64 @@ pub fn set_for_test(icons: Vec<TrayIcon>) {
 }
 
 /// Forgets icons whose program's window is gone (it ended without removing them), as
-/// Explorer does. Returns true if any went.
+/// Explorer does: every 2 s, at every paint of the bar, and as the pointer comes onto one (Windows'
+/// own moment). One plain question of Windows per icon (IsWindow): nothing is sent to anybody. Returns
+/// true if any went; each such time is one counted line, the number only.
 pub fn prune() -> bool {
-    ICONS.with(|icons| {
+    let gone = ICONS.with(|icons| {
         let mut icons = icons.borrow_mut();
         let before = icons.len();
-        // SAFETY: IsWindow accepts any value.
-        icons.retain(|i| unsafe { IsWindow(i.hwnd as HWND) } != 0);
+        let now = Instant::now();
+        icons.retain(|i| {
+            // SAFETY: IsWindow accepts any value.
+            let there = unsafe { IsWindow(i.hwnd as HWND) } != 0;
+            if !there {
+                PLACES.with(|p| p.borrow_mut().gone(i, now));
+            }
+            there
+        });
         ACTIVE.with(|a| a.borrow_mut().retain(|k, _| icons.iter().any(|i| i.key() == *k)));
-        let gone = icons.len() != before;
-        if gone {
-            changed();
+        before - icons.len()
+    });
+    if gone > 0 {
+        changed();
+        static TIMES: AtomicU32 = AtomicU32::new(0);
+        bevel_winkit::log::counted(&TIMES, &format!("notification area: {gone} icon(s) taken away: their program's window is gone"));
+    }
+    gone > 0
+}
+
+/// Windows' taskbar's answers to changes of icons nobody added here (`answered`), from the forwarding
+/// thread to the bar's: the icon, and whether it has it (None: it could not be asked, or did not answer).
+static ANSWERS: Mutex<Vec<(Key, Option<bool>)>> = Mutex::new(Vec::new());
+/// Windows' taskbar said yes to a change of an icon that both know: its answers say something.
+static TELLS: AtomicBool = AtomicBool::new(false);
+
+/// Takes up Windows' taskbar's answers (the bar's tick); true when what is shown changed.
+pub fn take_answers() -> bool {
+    let answers = std::mem::take(&mut *ANSWERS.lock().unwrap_or_else(|e| e.into_inner()));
+    let tells = TELLS.load(Ordering::SeqCst);
+    let mut shown_changed = false;
+    for (key, has_it) in answers {
+        let changed_now = PLACES.with(|places| ICONS.with(|icons| answered(&mut icons.borrow_mut(), &mut places.borrow_mut(), Instant::now(), key, has_it, tells)));
+        shown_changed |= changed_now;
+        static KEPT: AtomicU32 = AtomicU32::new(0);
+        static REFUSED: AtomicU32 = AtomicU32::new(0);
+        if has_it == Some(false) && tells {
+            bevel_winkit::log::counted(&REFUSED, "notification area: a change to an icon nobody added: Windows' taskbar has none, not shown");
+        } else if changed_now {
+            let why = match has_it {
+                Some(true) => "Windows' taskbar has it",
+                Some(false) => "Windows' taskbar says it has none, which it has not been heard to say rightly",
+                None => "Windows' taskbar did not say whether it has it",
+            };
+            bevel_winkit::log::counted(&KEPT, &format!("notification area: an icon changed that was not added here is shown: {why}"));
         }
-        gone
-    })
+    }
+    if shown_changed {
+        changed();
+    }
+    shown_changed
 }
 
 /// Creates the stand-in windows over the bar (`bar_rect`, screen pixels), puts them in front of
@@ -515,6 +638,7 @@ fn look_closely() {
 pub fn stop() {
     take_down();
     ICONS.with(|icons| icons.borrow_mut().clear());
+    PLACES.with(|p| *p.borrow_mut() = Places::default());
     changed();
 }
 
@@ -913,6 +1037,11 @@ fn notify(icon: &TrayIcon, message: u32, at: POINT) {
     unsafe { SendNotifyMessageW(icon.hwnd as HWND, icon.callback, wparam, lparam) };
 }
 
+/// Whether the icon with `key` is still there.
+pub fn knows(key: Key) -> bool {
+    find(key).is_some()
+}
+
 /// Whether the icon with `key` is Windows' volume icon.
 pub fn is_volume(key: Key) -> bool {
     find(key).is_some_and(|i| i.is_volume())
@@ -1057,7 +1186,39 @@ fn forward(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
 /// not depend on Explorer's, so the bar need not wait for it: a hung Explorer used to stall the
 /// bar for up to 2 s per icon message (the code review of 2026-11-09). Messages whose answer
 /// comes from Explorer (appbar questions and the like) are still passed on at once (`forward`).
-type Waiting = (WPARAM, usize, Vec<u8>);
+/// With each goes what Explorer's answer to it is wanted for (`Wanted`).
+type Waiting = (WPARAM, usize, Vec<u8>, Wanted);
+
+/// What Explorer's answer to an icon message says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wanted {
+    Nothing,
+    /// A change to an icon both know: a yes shows that Explorer's answers say something (`TELLS`).
+    Known,
+    /// A change to an icon its program never added here: whether Explorer has it (`ANSWERS`).
+    Whether(Key),
+}
+
+/// What Explorer's answer to `d` is wanted for, after `d` was applied to `icons`.
+fn wanted(icons: &[TrayIcon], d: &NotifyData) -> Wanted {
+    if d.message != NIM_MODIFY {
+        return Wanted::Nothing;
+    }
+    match icons.iter().find(|i| i.is(d)) {
+        Some(i) if i.standing == Standing::Added => Wanted::Known,
+        Some(i) => Wanted::Whether(i.key()),
+        None => Wanted::Nothing,
+    }
+}
+
+/// Explorer's answer to an icon message (None: it was not asked, or did not answer in time).
+fn heard(answer: Option<bool>, wanted: Wanted) {
+    match (answer, wanted) {
+        (Some(true), Wanted::Known) => TELLS.store(true, Ordering::SeqCst),
+        (has_it, Wanted::Whether(key)) => ANSWERS.lock().unwrap_or_else(|e| e.into_inner()).push((key, has_it)),
+        _ => {}
+    }
+}
 static FORWARDER: Mutex<Option<Sender<Waiting>>> = Mutex::new(None);
 static BACKLOG: AtomicUsize = AtomicUsize::new(0);
 /// More than this many waiting (Explorer hung for minutes): new ones are dropped. When Bevel95
@@ -1065,13 +1226,13 @@ static BACKLOG: AtomicUsize = AtomicUsize::new(0);
 const BACKLOG_LIMIT: usize = 500;
 
 /// Queues a copy of an icon message for Windows' taskbar (see `FORWARDER`).
-fn forward_later(wparam: WPARAM, kind: usize, data: &[u8]) {
+fn forward_later(wparam: WPARAM, kind: usize, data: &[u8], wanted: Wanted) {
     let mut forwarder = FORWARDER.lock().unwrap_or_else(|e| e.into_inner());
     if forwarder.is_none() {
         let (sender, receiver) = std::sync::mpsc::channel::<Waiting>();
         let spawned = bevel_winkit::worker::spawn("tray forwarder", move || {
-            for (wparam, kind, data) in receiver {
-                send_copydata(wparam, kind, &data);
+            for (wparam, kind, data, wanted) in receiver {
+                heard(send_copydata(wparam, kind, &data), wanted);
                 BACKLOG.fetch_sub(1, Ordering::SeqCst);
             }
         });
@@ -1079,7 +1240,7 @@ fn forward_later(wparam: WPARAM, kind: usize, data: &[u8]) {
             Ok(_) => *forwarder = Some(sender),
             Err(e) => {
                 log(&format!("notification area: no forwarding thread ({e}); passing the message on at once"));
-                return send_copydata(wparam, kind, data);
+                return heard(send_copydata(wparam, kind, data), wanted);
             }
         }
     }
@@ -1088,23 +1249,24 @@ fn forward_later(wparam: WPARAM, kind: usize, data: &[u8]) {
         if !WARNED.swap(true, Ordering::SeqCst) {
             log("notification area: Windows' taskbar is not taking icon messages; new ones are no longer passed on");
         }
-        return;
+        return heard(None, wanted);
     }
     BACKLOG.fetch_add(1, Ordering::SeqCst);
     if let Some(sender) = forwarder.as_ref()
-        && sender.send((wparam, kind, data.to_vec())).is_err()
+        && sender.send((wparam, kind, data.to_vec(), wanted)).is_err()
     {
         BACKLOG.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
-/// Sends a WM_COPYDATA with `data` to Windows' taskbar window (any thread).
-fn send_copydata(wparam: WPARAM, kind: usize, data: &[u8]) {
+/// Sends a WM_COPYDATA with `data` to Windows' taskbar window (any thread); its answer, None when it was
+/// not sent or not answered in time.
+fn send_copydata(wparam: WPARAM, kind: usize, data: &[u8]) -> Option<bool> {
     let windows = explorer::main_tray();
     // (What waited for an Explorer that ended is dropped, never handed to the one starting: every
     // program sends its icons to the new one itself. GitHub issue 99.)
     if windows.is_null() || crate::explorer_away::away() || !crate::explorer_away::serves(windows) {
-        return;
+        return None;
     }
     let cds = COPYDATASTRUCT { dwData: kind, cbData: data.len() as u32, lpData: data.as_ptr() as *mut c_void };
     let mut result = 0usize;
@@ -1128,13 +1290,18 @@ fn send_copydata(wparam: WPARAM, kind: usize, data: &[u8]) {
             log(&format!("notification area: icon messages reach Windows' taskbar (its first answer: {result})"));
         }
     }
+    (sent != 0).then_some(result != 0)
 }
 
 /// A Shell_NotifyIcon call arrived.
 fn on_notify(d: &NotifyData) -> bool {
     let seen = |icons: &Vec<TrayIcon>| icons.iter().find(|i| i.is(d)).map(|i| (i.key(), i.tip.clone(), i.picture.clone()));
     let before = ICONS.with(|icons| seen(&icons.borrow()));
-    let applied = ICONS.with(|icons| apply(&mut icons.borrow_mut(), d, |handle| bevel_winkit::icon::icon_pixels_natural(handle as _)));
+    let applied = PLACES.with(|places| {
+        ICONS.with(|icons| {
+            apply(&mut icons.borrow_mut(), &mut places.borrow_mut(), Instant::now(), d, |handle| bevel_winkit::icon::icon_pixels_natural(handle as _))
+        })
+    });
     // Added, or a new picture or tooltip: active now (XP's Hide inactive icons, GitHub issue 13).
     let after = ICONS.with(|icons| seen(&icons.borrow()));
     if let Some((key, ..)) = after.as_ref().filter(|a| before.as_ref() != Some(*a)) {
@@ -1158,8 +1325,9 @@ fn on_notify(d: &NotifyData) -> bool {
         // SAFETY: posting to our own window.
         unsafe { PostMessageW(bar, crate::bar::WM_VOLUME_CHANGED, 0, 0) };
     }
-    if applied.added {
-        let how = if d.message == NIM_ADD { "added" } else { "changed before it was added" };
+    // (An icon only changed is told of when Windows' taskbar has answered: `take_answers`.)
+    if applied.added && d.message == NIM_ADD {
+        let how = "added";
         // The program's file name, never its tooltip (a Wi-Fi network's name, a file's).
         let with = if d.tip.is_empty() { "without a" } else { "with a" };
         log(&format!(
@@ -1209,7 +1377,8 @@ pub unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                             log("notification area: an icon message without the usual signature");
                         }
                         let ok = on_notify(&d);
-                        forward_later(wparam, kind, data);
+                        let wanted = ICONS.with(|icons| wanted(&icons.borrow(), &d));
+                        forward_later(wparam, kind, data, wanted);
                         return LRESULT::from(ok);
                     }
                 }
@@ -1384,49 +1553,240 @@ mod tests {
         Some(Icon { width: 1, height: 1, pixels: vec![0xFF00_0000] })
     }
 
+    /// The icons with their places, and the time.
+    struct Area {
+        icons: Vec<TrayIcon>,
+        places: Places,
+        now: Instant,
+    }
+
+    impl Area {
+        fn new() -> Area {
+            Area { icons: Vec::new(), places: Places::default(), now: Instant::now() }
+        }
+        fn apply(&mut self, d: &NotifyData) -> Applied {
+            apply(&mut self.icons, &mut self.places, self.now, d, picture)
+        }
+        /// A message of `nim` for (`hwnd`, `uid`) with a picture and `tip`.
+        fn send(&mut self, nim: u32, hwnd: u32, uid: u32, tip: &str) -> Applied {
+            self.apply(&parse_notify(&message(nim, hwnd, uid, NIF_MESSAGE | NIF_ICON | NIF_TIP, tip)).unwrap())
+        }
+        fn answered(&mut self, key: Key, has_it: Option<bool>, tells: bool) -> bool {
+            answered(&mut self.icons, &mut self.places, self.now, key, has_it, tells)
+        }
+        /// The tooltips of what shows, in order.
+        fn shown(&self) -> Vec<&str> {
+            self.icons.iter().filter(|i| i.shows()).map(|i| i.tip.as_str()).collect()
+        }
+    }
+
+    /// A message with a GUID.
+    fn with_guid(nim: u32, hwnd: u32, uid: u32, tip: &str, guid: [u8; 16]) -> NotifyData {
+        let mut b = message(nim, hwnd, uid, NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_GUID, tip);
+        b[944..960].copy_from_slice(&guid);
+        parse_notify(&b).unwrap()
+    }
+
+    /// GitHub issue 105: an icon taken away and added again (the same window and number, or the same
+    /// GUID from a new window) stands where it stood, also when others went and came meanwhile in
+    /// another order; the area holds the same icons in the same order after it, so nothing beside it
+    /// moves. Long after, it joins the end as any new one.
+    #[test]
+    fn an_icon_added_again_soon_keeps_its_place() {
+        let mut a = Area::new();
+        for (w, tip) in [(1, "A"), (2, "B"), (3, "C"), (4, "D")] {
+            a.send(NIM_ADD, w, 1, tip);
+        }
+        a.send(NIM_DELETE, 2, 1, "");
+        assert_eq!(a.shown(), ["A", "C", "D"]);
+        a.now += std::time::Duration::from_secs(3);
+        assert_eq!(a.send(NIM_ADD, 2, 1, "B"), Applied { ok: true, changed: true, added: true });
+        assert_eq!(a.shown(), ["A", "B", "C", "D"], "the report's round: 3 s between");
+        // Two went, and come back the other way round; a new one meanwhile.
+        a.send(NIM_DELETE, 2, 1, "");
+        a.send(NIM_DELETE, 3, 1, "");
+        a.send(NIM_ADD, 5, 1, "E");
+        a.send(NIM_ADD, 3, 1, "C");
+        a.send(NIM_ADD, 2, 1, "B");
+        assert_eq!(a.shown(), ["A", "B", "C", "D", "E"]);
+        // By its GUID, its program started again (a new window).
+        let mut a = Area::new();
+        a.apply(&with_guid(NIM_ADD, 1, 0, "A", [7; 16]));
+        a.send(NIM_ADD, 2, 1, "B");
+        a.send(NIM_DELETE, 1, 0, "");
+        a.apply(&with_guid(NIM_ADD, 9, 0, "A", [7; 16]));
+        assert_eq!(a.shown(), ["A", "B"]);
+        a.send(NIM_DELETE, 9, 0, "");
+        a.now += PLACE_KEPT;
+        a.apply(&with_guid(NIM_ADD, 9, 0, "A", [7; 16]));
+        assert_eq!(a.shown(), ["B", "A"], "long after: at the end");
+    }
+
+    /// The forum's pictures of 2026-12 (some thirty of the same picture side by side): the same window
+    /// and number, or the same GUID, is always one icon, however often it is added or changed, also from
+    /// a new window; one added hidden shows nowhere until its program shows it, whatever else changes.
+    #[test]
+    fn one_icon_is_never_shown_twice_and_a_hidden_one_never() {
+        let mut a = Area::new();
+        for n in 0..30 {
+            a.send(NIM_ADD, 1, 1, "One");
+            a.apply(&with_guid(NIM_ADD, 100 + n, n, "Guid", [7; 16]));
+            a.apply(&with_guid(NIM_MODIFY, 100 + n, n, "Guid", [7; 16]));
+        }
+        assert_eq!(a.shown(), ["One", "Guid"]);
+        // Added hidden, thirty of them, and changed afterwards.
+        let mut a = Area::new();
+        let mut hidden = |uid: u32, nim: u32, state: u32, flags: u32| {
+            let mut b = message(nim, 1, uid, NIF_ICON | flags, "");
+            b[288..292].copy_from_slice(&state.to_le_bytes());
+            b[292..296].copy_from_slice(&NIS_HIDDEN.to_le_bytes());
+            a.apply(&parse_notify(&b).unwrap())
+        };
+        for uid in 1..=30 {
+            assert!(!hidden(uid, NIM_ADD, NIS_HIDDEN, NIF_STATE).changed, "nothing to paint");
+            assert!(!hidden(uid, NIM_MODIFY, 0, 0).changed, "a new picture (its state not named) keeps it hidden");
+        }
+        assert!(hidden(7, NIM_MODIFY, 0, NIF_STATE).changed, "shown by its program");
+        assert_eq!(a.icons.iter().filter(|i| i.shows()).map(|i| i.uid).collect::<Vec<_>>(), [7]);
+        assert!(!a.send(NIM_DELETE, 1, 8, "").changed, "a hidden one gone: nothing to paint");
+    }
+
+    /// Changes to icons nobody added here: until 0.3.3 each made an icon (thirty numbers changed by one
+    /// living program: thirty icons, Windows' own taskbar showing none). Now Windows' taskbar is asked:
+    /// it has none: none shows; it has it (added before Bevel95 came): it shows, in every case where it
+    /// cannot be believed or heard too, so that none is lost; its program adding it after all: shown at
+    /// once. The program hears of an error each time, as from Explorer.
+    #[test]
+    fn a_change_to_an_icon_nobody_added_makes_none() {
+        let mut a = Area::new();
+        a.send(NIM_ADD, 1, 1, "Added");
+        for round in 0..3 {
+            for uid in 100..130 {
+                assert!(!a.send(NIM_MODIFY, 2, uid, "i").ok);
+                assert_eq!(a.shown(), ["Added"], "round {round}: not before Windows' taskbar has answered");
+                assert!(!a.answered((2, uid), Some(false), true));
+            }
+        }
+        assert_eq!(a.icons.len(), 1, "and none is kept");
+        // Changed after it was taken away: the same.
+        a.send(NIM_DELETE, 1, 1, "");
+        a.send(NIM_MODIFY, 1, 1, "Ghost");
+        a.answered((1, 1), Some(false), true);
+        assert!(a.shown().is_empty());
+        // Windows' taskbar has it; does not answer; has not been heard to tell anything: shown.
+        for (has_it, tells) in [(Some(true), true), (Some(true), false), (None, true), (None, false), (Some(false), false)] {
+            let mut a = Area::new();
+            a.send(NIM_MODIFY, 3, 9, "Before");
+            assert!(a.answered((3, 9), has_it, tells));
+            assert_eq!(a.shown(), ["Before"], "{has_it:?} {tells}");
+            assert!(!a.answered((3, 9), has_it, tells), "said again: nothing changed");
+        }
+        // Its program adds it before the answer comes, whatever that is.
+        let mut a = Area::new();
+        a.send(NIM_MODIFY, 3, 9, "Before");
+        assert_eq!(a.send(NIM_ADD, 3, 9, "Added"), Applied { ok: true, changed: true, added: true });
+        assert!(!a.answered((3, 9), Some(false), true));
+        assert_eq!(a.shown(), ["Added"]);
+        // Shown for want of an answer, then refused by one that tells: gone.
+        let mut a = Area::new();
+        a.send(NIM_MODIFY, 3, 9, "Before");
+        a.answered((3, 9), None, false);
+        a.send(NIM_MODIFY, 3, 9, "Before");
+        assert_eq!(a.shown(), ["Before"], "still there while it is asked again");
+        assert!(a.answered((3, 9), Some(false), true));
+        assert!(a.shown().is_empty());
+    }
+
+    /// What Explorer's answer is wanted for, and that its answers count only after a yes to a change of
+    /// an icon both know.
+    #[test]
+    fn explorers_answer_is_wanted_for_changes_only() {
+        let mut a = Area::new();
+        a.send(NIM_ADD, 1, 1, "A");
+        let d = |nim, hwnd| parse_notify(&message(nim, hwnd, 1, NIF_ICON, "")).unwrap();
+        a.apply(&d(NIM_MODIFY, 2));
+        assert_eq!(wanted(&a.icons, &d(NIM_ADD, 1)), Wanted::Nothing);
+        assert_eq!(wanted(&a.icons, &d(NIM_DELETE, 9)), Wanted::Nothing);
+        assert_eq!(wanted(&a.icons, &d(NIM_MODIFY, 1)), Wanted::Known);
+        assert_eq!(wanted(&a.icons, &d(NIM_MODIFY, 2)), Wanted::Whether((2, 1)));
+    }
+
+    /// An icon whose program's window is gone is taken away (two windows of the test's own stand for
+    /// two programs; one ends), and only that one.
+    #[test]
+    fn an_icon_goes_with_its_programs_window() {
+        let class = wide("STATIC");
+        // SAFETY: windows of a system class, never shown, destroyed here.
+        let make = || unsafe { CreateWindowExW(0, class.as_ptr(), null(), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), GetModuleHandleW(null()), null()) };
+        let (stays, ends) = (make(), make());
+        let icon = |w: HWND, tip: &str| TrayIcon { hwnd: w as isize, uid: 1, tip: tip.into(), ..TrayIcon::default() };
+        set_for_test(vec![icon(ends, "ends"), icon(stays, "stays")]);
+        assert!(!prune(), "both there");
+        // SAFETY: the test's own window.
+        unsafe { DestroyWindow(ends) };
+        assert!(prune());
+        assert!(!knows((ends as isize, 1)) && knows((stays as isize, 1)));
+        assert_eq!(shown().len(), 1);
+        assert!(!prune(), "once");
+        set_for_test(Vec::new());
+        // SAFETY: the test's own window.
+        unsafe { DestroyWindow(stays) };
+    }
+
+    /// An icon coming, going or changing repaints the bar and does nothing else of Bevel95's: no menu
+    /// closes, the desktop is not touched, the strip is not asked for (read in the source: the real
+    /// call needs the bar).
+    #[test]
+    fn an_icon_message_only_repaints_the_bar() {
+        let source = include_str!("tray.rs");
+        let at = source.find("fn on_notify(").expect("there");
+        let body = &source[at..at + source[at..].find("\n}\n").expect("its end")];
+        assert_eq!(body.matches("InvalidateRect(bar").count(), 1);
+        for other in ["popup", "desktop", "reposition", "appbar", "SetWindowPos", "broadcast", "ASK"] {
+            assert!(!body.contains(other), "{other}");
+        }
+    }
+
     #[test]
     fn icons_are_added_changed_hidden_and_removed() {
-        let mut icons = Vec::new();
-        let add = |hwnd, uid, tip| parse_notify(&message(NIM_ADD, hwnd, uid, NIF_MESSAGE | NIF_ICON | NIF_TIP, tip)).unwrap();
-        assert_eq!(apply(&mut icons, &add(1, 1, "One"), picture), Applied { ok: true, changed: true, added: true });
-        assert_eq!(apply(&mut icons, &add(2, 1, "Two"), picture), Applied { ok: true, changed: true, added: true });
+        let mut a = Area::new();
+        assert_eq!(a.send(NIM_ADD, 1, 1, "One"), Applied { ok: true, changed: true, added: true });
+        assert_eq!(a.send(NIM_ADD, 2, 1, "Two"), Applied { ok: true, changed: true, added: true });
         // New icons join the right end.
-        assert_eq!(icons.iter().map(|i| i.tip.as_str()).collect::<Vec<_>>(), ["One", "Two"]);
+        assert_eq!(a.shown(), ["One", "Two"]);
         // A new tooltip alone changes nothing shown.
         let tip = parse_notify(&message(NIM_MODIFY, 1, 1, NIF_TIP, "Uno")).unwrap();
-        assert_eq!(apply(&mut icons, &tip, picture), Applied { ok: true, changed: false, added: false });
-        assert_eq!(icons[0].tip, "Uno");
+        assert_eq!(a.apply(&tip), Applied { ok: true, changed: false, added: false });
+        assert_eq!(a.icons[0].tip, "Uno");
         // Hidden through its state.
         let mut hide = message(NIM_MODIFY, 2, 1, NIF_STATE, "");
         hide[288..292].copy_from_slice(&NIS_HIDDEN.to_le_bytes());
         hide[292..296].copy_from_slice(&NIS_HIDDEN.to_le_bytes());
-        assert!(apply(&mut icons, &parse_notify(&hide).unwrap(), picture).changed);
-        assert!(icons[1].hidden);
-        // A change to an unknown icon shows it but answers with an error.
+        assert!(a.apply(&parse_notify(&hide).unwrap()).changed);
+        assert!(a.icons[1].hidden);
+        // A change to an unknown icon is answered with an error, and shows nothing yet.
         let unknown = parse_notify(&message(NIM_MODIFY, 3, 9, NIF_ICON, "")).unwrap();
-        assert_eq!(apply(&mut icons, &unknown, picture), Applied { ok: false, changed: true, added: true });
-        assert_eq!(icons.len(), 3);
+        assert_eq!(a.apply(&unknown), Applied { ok: false, changed: false, added: true });
+        assert_eq!(a.icons.len(), 3);
         let delete = parse_notify(&message(NIM_DELETE, 1, 1, 0, "")).unwrap();
-        assert_eq!(apply(&mut icons, &delete, picture), Applied { ok: true, changed: true, added: false });
-        assert_eq!(apply(&mut icons, &delete, picture), Applied { ok: false, changed: false, added: false });
+        assert_eq!(a.apply(&delete), Applied { ok: true, changed: true, added: false });
+        assert_eq!(a.apply(&delete), Applied { ok: false, changed: false, added: false });
         // No window, no new icon.
         let orphan = parse_notify(&message(NIM_ADD, 0, 1, NIF_ICON, "")).unwrap();
-        assert!(!apply(&mut icons, &orphan, picture).ok);
+        assert!(!a.apply(&orphan).ok);
     }
 
     #[test]
     fn version_4_icons_show_the_plain_tooltip_only_when_asked() {
-        let mut icons = Vec::new();
-        let add = parse_notify(&message(NIM_ADD, 1, 1, NIF_MESSAGE | NIF_TIP, "Tip")).unwrap();
-        apply(&mut icons, &add, picture);
-        assert_eq!(icons[0].tooltip(), Some("Tip"));
+        let mut a = Area::new();
+        a.apply(&parse_notify(&message(NIM_ADD, 1, 1, NIF_MESSAGE | NIF_TIP, "Tip")).unwrap());
+        assert_eq!(a.icons[0].tooltip(), Some("Tip"));
         let mut v4 = message(NIM_SETVERSION, 1, 1, 0, "");
         v4[808..812].copy_from_slice(&4u32.to_le_bytes());
-        assert!(apply(&mut icons, &parse_notify(&v4).unwrap(), picture).ok);
-        assert_eq!(icons[0].tooltip(), None);
-        let show = parse_notify(&message(NIM_MODIFY, 1, 1, NIF_TIP | NIF_SHOWTIP, "Tip")).unwrap();
-        apply(&mut icons, &show, picture);
-        assert_eq!(icons[0].tooltip(), Some("Tip"));
+        assert!(a.apply(&parse_notify(&v4).unwrap()).ok);
+        assert_eq!(a.icons[0].tooltip(), None);
+        a.apply(&parse_notify(&message(NIM_MODIFY, 1, 1, NIF_TIP | NIF_SHOWTIP, "Tip")).unwrap());
+        assert_eq!(a.icons[0].tooltip(), Some("Tip"));
     }
 
     #[test]

@@ -3090,6 +3090,13 @@ fn cursor() -> POINT {
 /// of the pointer coming and going. A new target gets its tooltip after the usual pause:
 /// Windows' double-click time, a fifth of it if another tooltip was just showing.
 fn set_hover(bar: HWND, now: Option<Hover>) {
+    // The pointer comes onto an icon whose program is gone: it goes, as on Windows' own taskbar.
+    let now = if matches!(now, Some(Hover::Tray(_))) && with_app(|app| app.hover != now).unwrap_or(false) && tray::prune() {
+        repaint();
+        now.filter(|h| !matches!(h, Hover::Tray(key) if *key != NETWORK_KEY && *key != POWER_KEY && !tray::knows(*key)))
+    } else {
+        now
+    };
     let at = cursor();
     let Some((before, showing)) = with_app(|app| (std::mem::replace(&mut app.hover, now), app.tip_showing)) else {
         return;
@@ -5273,9 +5280,11 @@ fn tick(bar: HWND) {
         unsafe { InvalidateRect(bar, null(), 0) };
     }
     // The notification area: our window stays the one programs find, and icons of programs
-    // that ended without removing them go (every 2 s).
+    // that ended without removing them go (every 2 s); what Windows' taskbar said about icons only
+    // changed here, never added, is taken up.
     tray::keep_first();
-    if ticks % REFRESH_TICKS == 0 && tray::prune() {
+    let told = tray::take_answers();
+    if told || ticks % REFRESH_TICKS == 0 && tray::prune() {
         // SAFETY: our own window.
         unsafe { InvalidateRect(bar, null(), 0) };
     }
@@ -5569,6 +5578,8 @@ fn paint_bar(bar: HWND) {
     // SAFETY: paired BeginPaint/EndPaint on our own window.
     let hdc = unsafe { BeginPaint(bar, &mut ps) };
     let paint_time = perf::enabled().then(|| (Instant::now(), bevel_core::perf::BarLayoutTime::begin()));
+    // (An icon whose program's window is gone is not drawn once more: `tray::prune`.)
+    tray::prune();
     let icons = tray::shown();
     let painted = with_app(|app| {
         // Bevel95's own icons first (Windows' system icons were the first to arrive), then the

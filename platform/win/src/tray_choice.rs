@@ -387,17 +387,7 @@ mod tests {
             (make(), make())
         };
         assert!(!first.is_null() && !second.is_null());
-        let icon = |hwnd: HWND, uid: u32, tip: &str| TrayIcon {
-            hwnd: hwnd as isize,
-            uid,
-            guid: [0; 16],
-            callback: 0,
-            version: 0,
-            tip: tip.into(),
-            show_tip: false,
-            picture: None,
-            hidden: false,
-        };
+        let icon = |hwnd: HWND, uid: u32, tip: &str| TrayIcon { hwnd: hwnd as isize, uid, tip: tip.into(), ..TrayIcon::default() };
         let before = identity(&icon(first, 1, "3 new messages")).expect("this test's own program file");
         assert!(before.program.to_lowercase().ends_with(".exe"));
         assert!(before.same(&identity(&icon(second, 1, "no new messages")).unwrap()), "restarted, another tooltip: the same icon");
@@ -416,17 +406,7 @@ mod tests {
     #[test]
     fn an_icon_whose_program_is_not_named_is_asked_again_and_known_by_its_guid() {
         let nowhere: isize = 0x7FFF_FFF0;
-        let mut icon = TrayIcon {
-            hwnd: nowhere,
-            uid: 1,
-            guid: [0; 16],
-            callback: 0,
-            version: 0,
-            tip: String::new(),
-            show_tip: false,
-            picture: None,
-            hidden: false,
-        };
+        let mut icon = TrayIcon { hwnd: nowhere, uid: 1, ..TrayIcon::default() };
         assert!(identity(&icon).is_none() && choice_of(&icon).is_none(), "cannot be chosen");
         icon.guid = [7; 16];
         assert_eq!(identity(&icon).map(|w| w.id), Some(IconId::Guid([7; 16])));

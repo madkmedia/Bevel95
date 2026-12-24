@@ -656,7 +656,7 @@ mod tests {
     }
 
     fn icon(hwnd: HWND, uid: u32, callback: u32) -> TrayIcon {
-        TrayIcon { hwnd: hwnd as isize, uid, guid: [0; 16], callback, version: 0, tip: "A test icon".into(), show_tip: false, picture: None, hidden: false }
+        TrayIcon { hwnd: hwnd as isize, uid, callback, tip: "A test icon".into(), ..TrayIcon::default() }
     }
 
     /// Brief 125: a press and a release on an icon in the box reach its program as from the bar,
