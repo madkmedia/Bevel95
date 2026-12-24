@@ -53,18 +53,39 @@ impl BarLayout {
     /// number stands beside.
     pub fn tray_icon_at(&self, theme: &Theme, x: i32, y: i32) -> Option<usize> {
         let inside = self.well.inset(1, 1, 1, 1);
-        // (Windows 7's under Aero: the box the icon is in the middle of, half again as wide; brief
-        // 116's hover. Windows 7 Basic keeps the slots it had before Aero came.)
-        let button = |r: &Rect| match theme.bar_style {
-            crate::theme::BarStyle::Seven if self.aero => Rect::new(r.x - r.w / 4, inside.y, r.w * 3 / 2, inside.h),
-            _ => Rect::new(r.x, inside.y, theme.tray.icon_step, inside.h),
-        };
-        let icon = self.tray.iter().position(|r| button(r).contains(x, y));
+        let icon = (0..self.tray.len()).find(|&i| self.tray_slot(theme, i).is_some_and(|r| r.contains(x, y)));
         icon.or_else(|| {
             let (i, part) = self.number?;
             let from = self.tray.get(i)?.x;
             Rect::new(from, inside.y, part.right() - from, inside.h).contains(x, y).then_some(i)
         })
+    }
+
+    /// The slot of the notification icon `i`: the part of the bar that is this icon to the pointer.
+    pub fn tray_slot(&self, theme: &Theme, i: usize) -> Option<Rect> {
+        let r = self.tray.get(i)?;
+        let inside = self.well.inset(1, 1, 1, 1);
+        // (Windows 7's under Aero: the box the icon is in the middle of, half again as wide; brief
+        // 116's hover. Windows 7 Basic keeps the slots it had before Aero came.)
+        Some(match theme.bar_style {
+            crate::theme::BarStyle::Seven if self.aero => Rect::new(r.x - r.w / 4, inside.y, r.w * 3 / 2, inside.h),
+            _ => Rect::new(r.x, inside.y, theme.tray.icon_step, inside.h),
+        })
+    }
+
+    /// Where each notification icon is on the screen, for a program that asks where its own is: the
+    /// bar's corner at `corner` (screen pixels), drawn at `scale`; `on_bar` the icons on the bar in
+    /// `tray`'s order, each in its slot; `hidden` those behind the arrow, all of them at the arrow, as
+    /// Windows' own taskbar answers for its closed panel (measured on Windows 11, 2026-12-24: every
+    /// hidden icon the button's place). An icon in neither list has no place.
+    pub fn tray_places<K: Copy>(&self, theme: &Theme, scale: crate::scale::Scale, corner: (i32, i32), on_bar: &[K], hidden: &[K]) -> Vec<(K, Rect)> {
+        let on_screen = |r: Rect| {
+            let r = scale.rect(r);
+            Rect::new(corner.0 + r.x, corner.1 + r.y, r.w, r.h)
+        };
+        let shown = on_bar.iter().enumerate().filter_map(|(i, &k)| Some((k, on_screen(self.tray_slot(theme, i)?))));
+        let arrow = self.tray_arrow.map(on_screen);
+        shown.chain(hidden.iter().filter_map(|&k| Some((k, arrow?)))).collect()
     }
 }
 
@@ -371,6 +392,54 @@ mod tests {
 
     const WIN95_RULE: SubmenuPlacement = SubmenuPlacement { overlap: 6, flip_up: true, margin_bottom: 0 };
     const WIN2000_RULE: SubmenuPlacement = SubmenuPlacement { overlap: 6, flip_up: false, margin_bottom: 1 };
+
+    /// Where the icons are on the screen for a program that asks: each its own slot (the part the pointer
+    /// is on the icon in), at sizes 1, 1.5 and 2, wherever the bar's corner is (the bar stands at the
+    /// bottom only; a screen left of the main one has negative columns); hidden ones all at the arrow;
+    /// one hidden without an arrow (95, 98, 2000), or in neither list, none.
+    #[test]
+    fn each_icon_is_where_the_pointer_finds_it() {
+        use crate::fb::Framebuffer;
+        use crate::paint::{Bar, bar_layout};
+        use crate::scale::Scale;
+        use crate::text::Font;
+        let regular = Font::parse(include_str!("../tests/fixtures/tahoma-11px.font")).unwrap();
+        let bold = Font::parse(include_str!("../tests/fixtures/tahoma-11px-bold.font")).unwrap();
+        let fonts = Fonts { regular: &regular, bold: &bold };
+        let plain = Bar { tray: vec![None; 3], clock: "3:45 PM".into(), clock_widest: "12:00 AM".into(), ..Bar::default() };
+        let glass = Bar { seven_glass: Some(Framebuffer::new(800, 40, 0)), ..plain.clone() };
+        let xp = Bar { xp_arrow: Some(false), ..plain.clone() };
+        for (theme, bar) in [(&WIN95, &plain), (&crate::theme::WIN98, &plain), (&crate::theme::WIN2000, &plain), (&crate::theme::WINXP, &xp), (&crate::theme::WIN7, &plain), (&crate::theme::WIN7, &glass)] {
+            let l = bar_layout(theme, &fonts, 800, bar);
+            for quarters in [4, 6, 8] {
+                let s = Scale::from_quarters(quarters);
+                for corner in [(0, 600), (0, 0), (-1920, 1050), (1240, 7)] {
+                    let places = l.tray_places(theme, s, corner, &["a", "b", "c"], &["h", "i"]);
+                    let of = |k: &str| places.iter().find(|p| p.0 == k).map(|p| p.1);
+                    for (i, k) in ["a", "b", "c"].iter().enumerate() {
+                        let r = of(k).expect("on the bar");
+                        // Its picture is in it, and its corners and middle are the icon's own to the pointer.
+                        let p = s.rect(l.tray[i]);
+                        assert!(r.x <= corner.0 + p.x && r.right() >= corner.0 + p.right() && r.y <= corner.1 + p.y && r.bottom() >= corner.1 + p.bottom());
+                        assert!(r.w <= s.len(theme.tray.icon_step.max(24)) && r.h <= s.len(theme.bar.height), "{r:?}");
+                        for (x, y) in [(r.x, r.y), (r.right() - 1, r.bottom() - 1), (r.x + r.w / 2, r.y + r.h / 2)] {
+                            assert_eq!(l.tray_icon_at(theme, s.old(x - corner.0), s.old(y - corner.1)), Some(i), "{quarters} {corner:?}");
+                        }
+                    }
+                    let arrow = l.tray_arrow.map(|a| s.rect(a)).map(|a| Rect::new(corner.0 + a.x, corner.1 + a.y, a.w, a.h));
+                    assert_eq!((of("h"), of("i")), (arrow, arrow));
+                    assert!(arrow.is_some() || theme.bar_style == crate::theme::BarStyle::Classic, "XP and 7 have one here");
+                    assert_eq!(of("z"), None);
+                }
+            }
+        }
+        // Exactly, once: XP's first icon (its picture at 682, 7; its slot 18 x 28 from 682, 1), 1.5 times as
+        // large (row 1 is screen row 1 by the bar's own rounding).
+        let l = bar_layout(&crate::theme::WINXP, &fonts, 800, &xp);
+        assert_eq!((l.tray[0].x, l.tray[0].y), (682, 7));
+        let at = l.tray_places(&crate::theme::WINXP, Scale::from_quarters(6), (100, 1000), &[1], &[]);
+        assert_eq!(at, [(1, Rect::new(100 + 1023, 1000 + 1, 27, 42))]);
+    }
 
     #[test]
     fn submenus_open_to_the_right_level_with_their_entry() {

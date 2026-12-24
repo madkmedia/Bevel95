@@ -5288,6 +5288,10 @@ fn tick(bar: HWND) {
         // SAFETY: our own window.
         unsafe { InvalidateRect(bar, null(), 0) };
     }
+    // An icon that went to Windows' taskbar alone is found and asked for (by the clock only).
+    if ticks % REFRESH_TICKS == 0 {
+        tray::catch_up();
+    }
     // Bevel95's desktop stays right on top of Windows' own, as large as all screens.
     desktop::tick();
     // The Windows taskbar likes to pop back up (Win key, mouse at the screen edge, ...). Who is in
@@ -6073,14 +6077,8 @@ fn paint_bar(bar: HWND) {
         app.tray_keys = on_bar.iter().map(|&i| all_keys[i]).collect();
         let (s, x0, y0) = (bar_scale, app.placed.left, app.placed.top);
         let on_screen = |r: Rect| RECT { left: x0 + s.at(r.x), top: y0 + s.at(r.y), right: x0 + s.at(r.right()), bottom: y0 + s.at(r.bottom()) };
-        let mut rects: Vec<(tray::Key, RECT)> = app.tray_keys.iter().zip(&layout.tray).map(|(k, r)| (*k, on_screen(*r))).collect();
-        // A hidden icon is where its box shows it, or else at the arrow (brief 125: for programs
-        // that ask where their icon is; PROVISIONAL).
-        let arrow = layout.tray_arrow.map(on_screen);
-        rects.extend(app.tray_hidden.iter().filter_map(|k| {
-            let r = crate::tray_box::cell_on_screen(*k).map(|r| RECT { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() }).or(arrow)?;
-            Some((*k, r))
-        }));
+        // (A hidden icon at the arrow; while its box is open, in the box: `tray::place_of`.)
+        let rects = layout.tray_places(&app.theme, s, (x0, y0), &app.tray_keys, &app.tray_hidden);
         let well = on_screen(layout.well);
         let moved = app.stand_in.is_none_or(|(b, w)| !same_rect(&b, &app.placed) || !same_rect(&w, &well));
         if moved {
@@ -6105,7 +6103,7 @@ fn paint_bar(bar: HWND) {
     // The Vista orb's rows above the bar follow its state (2026-12-09).
     crate::orb_cap::sync();
     if let Some((rects, well, moved)) = painted {
-        tray::set_screen_rects(rects, well);
+        tray::set_screen_rects(rects);
         if let Some(placed) = moved {
             tray::place(placed, well);
         }

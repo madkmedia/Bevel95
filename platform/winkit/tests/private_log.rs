@@ -70,7 +70,7 @@ fn forbidden_in(call: &str) -> Vec<(&'static str, &'static str)> {
 /// however they are written (`{program}`, `{who:?}`, `{name}`, an argument `name`, `x.program`);
 /// counts only. Elsewhere these words are common and mean other things, so only here (the review
 /// of 2026-12-04, finding 9).
-const TRAY_CHOICE_FILES: &[&str] = &["tray_choice.rs", "notify_window.rs", "tray_box.rs"];
+const TRAY_CHOICE_FILES: &[&str] = &["tray_choice.rs", "notify_window.rs", "tray_box.rs", "tray_missing.rs"];
 const TRAY_CHOICE_NAMES: &[&str] = &["program", "who", "name"];
 
 /// The names a log call uses as code: every identifier outside its string literals, and the

@@ -227,7 +227,7 @@ pub fn app_id(hwnd: HWND) -> Option<String> {
     }
 }
 
-fn process_path(pid: u32) -> Option<String> {
+pub fn process_path(pid: u32) -> Option<String> {
     // SAFETY: the handle is closed after use; the buffer size is passed in and out.
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);

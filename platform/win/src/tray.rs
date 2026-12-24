@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
-use bevel_core::fb::Icon;
+use bevel_core::fb::{Icon, Rect};
 use bevel_core::tray_ask::Ask;
 use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
@@ -191,17 +191,17 @@ pub fn parse_notify(b: &[u8]) -> Option<NotifyData> {
 }
 
 /// A Shell_NotifyIconGetRect question (WM_COPYDATA dwData 3, WINNOTIFYICONIDENTIFIER): which
-/// corner (1 = top left, 2 = bottom right) of which icon.
+/// half of the answer (1 = the top left corner, 2 = the size: `answer_rect`), of which icon.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RectQuestion {
-    pub corner: u32,
+    pub half: u32,
     pub hwnd: isize,
     pub uid: u32,
     pub guid: [u8; 16],
 }
 
 pub fn parse_rect_question(b: &[u8]) -> Option<RectQuestion> {
-    (b.len() >= 24).then(|| RectQuestion { corner: u32_at(b, 4), hwnd: handle_at(b, 16), uid: u32_at(b, 20), guid: guid_at(b, 24) })
+    (b.len() >= 24).then(|| RectQuestion { half: u32_at(b, 4), hwnd: handle_at(b, 16), uid: u32_at(b, 20), guid: guid_at(b, 24) })
 }
 
 /// Identifies an icon: its window and number (a program may have several).
@@ -645,6 +645,23 @@ pub fn explorer_made_its_taskbar_anew() {
     look_closely();
 }
 
+/// The catch-up (`tray_ask::Ask::catch_up`): now and then, by the bar's tick alone, the programs running
+/// are compared with Windows' own list of icons (`tray_missing`, on a thread of its own), and programs are
+/// asked once more if one that started since the last asking has no icon here. Nothing else calls this:
+/// no icon message, no notice of Windows' taskbar, no moment aside. Nothing is looked at, let alone
+/// asked, while Windows' taskbar is in charge, something is ending, or Explorer is gone or starting.
+pub fn catch_up() {
+    let in_place = !stand_in_now().is_null() && crate::bar::in_charge_now() && !crate::explorer_away::away();
+    if let Some(found) = crate::tray_missing::take() {
+        if ASK.with(|a| a.borrow_mut().catch_up(now_ms(), in_place, &found)) {
+            look_closely();
+        }
+    } else if in_place && ASK.with(|a| a.borrow().may_catch_up(now_ms())) {
+        // (One its program only changed is not whole here: it counts as missing.)
+        crate::tray_missing::begin(ICONS.with(|icons| icons.borrow().iter().filter(|i| i.standing == Standing::Added).map(|i| i.hwnd).collect()));
+    }
+}
+
 /// The stand-in's own timer runs while programs are asked and answer (`CLOSE_LOOK`).
 fn look_closely() {
     // (A timer on no window would never be taken back.)
@@ -662,6 +679,8 @@ fn look_closely() {
 pub fn stop() {
     take_down();
     ICONS.with(|icons| icons.borrow_mut().clear());
+    // (3.1's bar paints none: no place of the look before may be answered.)
+    set_screen_rects(Vec::new());
     PLACES.with(|p| *p.borrow_mut() = Places::default());
     changed();
 }
@@ -919,9 +938,10 @@ pub fn step_aside() -> bool {
 /// The stand-in first again after `step_aside` (quietly: this is not Windows' taskbar coming first).
 /// Nobody is asked for icons after it (from 2026-12-15 to 0.3.3 every program was, 3 s after each such
 /// moment, and their answers led to the next one: GitHub issue 105, `bevel_core::tray_ask`). A program
-/// that sent an icon in that moment (1 or 2 ms, measured) sent it to Explorer's hidden taskbar; the
-/// next time it changes that icon it shows here too. While programs answer the asking no moment aside
-/// is made that can wait (`collecting`). Each such moment is one counted log line, numbers only.
+/// that sent an icon in that moment (mostly 1 to 5 ms, up to 125, measured) sent it to Explorer's hidden
+/// taskbar; it shows here once the program changes it, or after the catch-up (`catch_up`). While
+/// programs answer the asking no moment aside is made that can wait (`collecting`). Each such moment is
+/// one counted log line, numbers only.
 pub fn step_back() {
     let depth = ASIDE_DEPTH.with(|d| {
         d.set(d.get().saturating_sub(1));
@@ -1007,29 +1027,35 @@ pub fn place(bar_rect: RECT, well: RECT) {
 
 // Where the icons are on the screen now, for Shell_NotifyIconGetRect (set at each paint).
 thread_local! {
-    static ON_SCREEN: RefCell<(Vec<(Key, RECT)>, RECT)> = const { RefCell::new((Vec::new(), RECT { left: 0, top: 0, right: 0, bottom: 0 })) };
+    static ON_SCREEN: RefCell<Vec<(Key, Rect)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Records where each shown icon and the whole well are on the screen.
-pub fn set_screen_rects(icons: Vec<(Key, RECT)>, well: RECT) {
-    ON_SCREEN.with(|s| *s.borrow_mut() = (icons, well));
+/// Records where each icon is on the screen (`BarLayout::tray_places`).
+pub fn set_screen_rects(icons: Vec<(Key, Rect)>) {
+    ON_SCREEN.with(|s| *s.borrow_mut() = icons);
 }
 
-/// Shell_NotifyIconGetRect: a corner of the icon asked about, packed as (x, y); for an icon we
-/// do not show (as Windows' volume flyout asks about its own), the well's.
-fn answer_rect(q: &RectQuestion) -> LRESULT {
+/// Where the icon asked about is on the screen: its cell in the open panel of hidden icons, its slot on
+/// the bar, or the panel's arrow while it is closed; None for one not known or not shown.
+fn place_of(q: &RectQuestion) -> Option<Rect> {
     let key = ICONS.with(|icons| {
         icons
             .borrow()
             .iter()
-            .find(|i| (i.hwnd == q.hwnd && i.uid == q.uid) || (q.guid != [0; 16] && i.guid == q.guid))
+            .find(|i| i.shows() && ((i.hwnd == q.hwnd && i.uid == q.uid) || (q.guid != [0; 16] && i.guid == q.guid)))
             .map(TrayIcon::key)
-    });
-    let r = ON_SCREEN.with(|s| {
-        let s = s.borrow();
-        key.and_then(|k| s.0.iter().find(|(key, _)| *key == k).map(|(_, r)| *r)).unwrap_or(s.1)
-    });
-    let (x, y) = if q.corner == 2 { (r.right, r.bottom) } else { (r.left, r.top) };
+    })?;
+    crate::tray_box::cell_on_screen(key).or_else(|| ON_SCREEN.with(|s| s.borrow().iter().find(|(k, _)| *k == key).map(|(_, r)| *r)))
+}
+
+/// Half of Shell_NotifyIconGetRect's answer, packed as two 16-bit numbers. Windows asks the first
+/// "Shell_TrayWnd" twice: half 2 for the icon's SIZE (width, height), then half 1 for its top left corner,
+/// and adds the two (read in Windows 11's shell32 and in Explorer's own answers, 2026-12-24; until then
+/// half 2 was answered with the bottom right corner, so programs got a far too large rectangle). A size
+/// of 0 is "no such icon": the program's call fails.
+fn answer_rect(q: &RectQuestion) -> LRESULT {
+    let Some(r) = place_of(q) else { return 0 };
+    let (x, y) = if q.half == 2 { (r.w, r.h) } else { (r.x, r.y) };
     ((y as u16 as u32) << 16 | (x as u16 as u32)) as LRESULT
 }
 
@@ -1595,7 +1621,63 @@ mod tests {
         b[16..20].copy_from_slice(&0x1234u32.to_le_bytes());
         b[20..24].copy_from_slice(&5u32.to_le_bytes());
         let q = parse_rect_question(&b).expect("parsed");
-        assert_eq!((q.corner, q.hwnd, q.uid), (2, 0x1234, 5));
+        assert_eq!((q.half, q.hwnd, q.uid), (2, 0x1234, 5));
+    }
+
+    /// What Shell_NotifyIconGetRect gives a program for the icon (window, number, GUID), put together from
+    /// the two halves as Windows 11's shell32 does it: the size asked first (0: the call fails), then the
+    /// corner, both as signed 16-bit numbers, added. The question goes the whole way from its bytes.
+    fn windows_tells(hwnd: u32, uid: u32, guid: [u8; 16]) -> Option<(i32, i32, i32, i32)> {
+        let half = |n: u32| {
+            let mut b = vec![0u8; 40];
+            b[0..4].copy_from_slice(&SIGNATURE.to_le_bytes());
+            b[4..8].copy_from_slice(&n.to_le_bytes());
+            b[16..20].copy_from_slice(&hwnd.to_le_bytes());
+            b[20..24].copy_from_slice(&uid.to_le_bytes());
+            b[24..40].copy_from_slice(&guid);
+            answer_rect(&parse_rect_question(&b).unwrap())
+        };
+        let split = |v: LRESULT| (i32::from(v as u16 as i16), i32::from((v >> 16) as u16 as i16));
+        let size = half(2);
+        if size == 0 {
+            return None;
+        }
+        let ((w, h), (x, y)) = (split(size), split(half(1)));
+        Some((x, y, x + w, y + h))
+    }
+
+    /// A program that asks where its icon is gets the icon's own place (also left of the main screen);
+    /// one hidden behind the arrow the arrow's; by its GUID too; one not there, hidden by its program,
+    /// or known and not shown anywhere: a plain failure, not the whole area as before 2026-12-24.
+    #[test]
+    fn a_program_is_told_where_its_icon_is() {
+        let icon = |hwnd, uid| TrayIcon { hwnd, uid, ..TrayIcon::default() };
+        set_for_test(vec![
+            icon(1, 1),
+            TrayIcon { guid: [7; 16], ..icon(2, 5) },
+            icon(3, 1),
+            TrayIcon { hidden: true, ..icon(4, 1) },
+            icon(5, 1),
+            TrayIcon { standing: Standing::Asked, ..icon(6, 1) },
+        ]);
+        let arrow = Rect::new(2000, 1390, 48, 50);
+        set_screen_rects(vec![
+            ((1, 1), Rect::new(2112, 1398, 34, 32)),
+            ((2, 5), Rect::new(-420, -30, 27, 42)),
+            ((3, 1), arrow),
+            ((4, 1), arrow),
+            ((6, 1), arrow),
+        ]);
+        assert_eq!(windows_tells(1, 1, [0; 16]), Some((2112, 1398, 2146, 1430)));
+        assert_eq!(windows_tells(2, 5, [0; 16]), Some((-420, -30, -393, 12)));
+        assert_eq!(windows_tells(0, 0, [7; 16]), Some((-420, -30, -393, 12)), "by its GUID alone");
+        assert_eq!(windows_tells(3, 1, [0; 16]), Some((2000, 1390, 2048, 1440)));
+        for (hwnd, uid, guid) in [(1, 2, [0; 16]), (9, 1, [0; 16]), (0, 0, [8; 16]), (0, 0, [0; 16]), (4, 1, [0; 16]), (5, 1, [0; 16]), (6, 1, [0; 16])] {
+            assert_eq!(windows_tells(hwnd, uid, guid), None, "{hwnd} {uid}");
+        }
+        set_for_test(Vec::new());
+        set_screen_rects(Vec::new());
+        assert_eq!(windows_tells(1, 1, [0; 16]), None);
     }
 
     fn picture(_: isize) -> Option<Icon> {
@@ -2007,6 +2089,34 @@ mod tests {
         assert_eq!(bar.len(), 3, "{bar:?}");
         assert!(bar.iter().all(|c| c.contains("has its place back") || c.contains("switched to Windows' taskbar")), "{bar:?}");
         assert_eq!(calls(include_str!("main.rs")).len(), 1);
+    }
+
+    /// The catch-up is begun by the bar's tick alone, after its test of who is in charge; and what its
+    /// asking does to an icon (taken away and added again while the answers come) leaves it in its place
+    /// (`PLACE_KEPT`, `an_icon_added_again_soon_keeps_its_place`).
+    #[test]
+    fn the_catch_up_comes_from_the_tick_alone() {
+        let own = include_str!("tray.rs").split("mod tests {").next().unwrap();
+        assert_eq!(own.matches(".catch_up(").count(), 1, "in `catch_up` itself");
+        assert_eq!(own.lines().filter(|l| l.contains("catch_up()") && !l.trim_start().starts_with("//")).count(), 1, "its own definition");
+        let bar = include_str!("bar.rs");
+        assert_eq!(bar.matches("tray::catch_up()").count(), 1);
+        let held_back = bar.find("if !ours || ending || bevel_winkit::panic::happened() {\n        return;").expect("the tick's test");
+        assert!(held_back < bar.find("tray::catch_up()").unwrap());
+        assert!(PLACE_KEPT.as_millis() as u64 > bevel_core::tray_ask::ANSWERS_MS + bevel_core::tray_ask::AT_MOST_MS);
+
+        let mut a = Area::new();
+        for (w, tip) in [(1, "A"), (2, "B"), (3, "C")] {
+            a.send(NIM_ADD, w, 1, tip);
+        }
+        a.now += std::time::Duration::from_secs(660);
+        a.send(NIM_DELETE, 1, 1, "");
+        a.send(NIM_DELETE, 2, 1, "");
+        a.now += std::time::Duration::from_millis(bevel_core::tray_ask::ANSWERS_MS);
+        a.send(NIM_ADD, 9, 1, "Missed until now");
+        a.send(NIM_ADD, 2, 1, "B");
+        a.send(NIM_ADD, 1, 1, "A");
+        assert_eq!(a.shown(), ["A", "B", "C", "Missed until now"]);
     }
 
     /// A review of 2026-12-15, item 3 (b): Explorer's TaskbarCreated arriving inside the pair (the bar

@@ -166,6 +166,25 @@ fn read_text(key: &Key, value: &str) -> Option<String> {
     Some(if kind == REG_EXPAND_SZ { expand(&text) } else { text })
 }
 
+/// The text value `value` of every key directly under the current user's `path` (those that have one;
+/// none when there is no such key). Read only (`tray_missing`: Windows' list of notification icons).
+pub fn texts_under(path: &str, value: &str) -> Vec<String> {
+    let Some(list) = open(HKEY_CURRENT_USER, path, 0) else { return Vec::new() };
+    let mut texts = Vec::new();
+    for index in 0..5_000u32 {
+        let mut name = [0u16; 256];
+        let mut len = name.len() as u32;
+        // SAFETY: the buffer and its length in characters; the other out-pointers may be null.
+        let status = unsafe { RegEnumKeyExW(list.0, index, name.as_mut_ptr(), &mut len, null(), null_mut(), null_mut(), null_mut()) };
+        if status != 0 {
+            break;
+        }
+        let key = open(list.0, &String::from_utf16_lossy(&name[..len as usize]), 0);
+        texts.extend(key.and_then(|k| read_text(&k, value)));
+    }
+    texts
+}
+
 fn read_number(key: &Key, value: &str) -> Option<u32> {
     let name = wide(value);
     let (mut kind, mut data, mut size) = (0u32, 0u32, 4u32);

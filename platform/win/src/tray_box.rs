@@ -722,6 +722,13 @@ mod tests {
         assert!(heard().is_empty());
         // The cells on the screen, for the tooltip and for programs asking where their icon is.
         assert_eq!(super::cell_on_screen((hwnd as isize, 2)), Some(bevel_core::fb::Rect::new(825 + 48, 680 + 8, 32, 32)));
+        // The same at sizes 1.5 and 2 (2026-12-24), and none for an icon not in the box.
+        for (quarters, cell) in [(6, (825 + 72, 680 + 12, 48, 48)), (8, (825 + 96, 680 + 16, 64, 64))] {
+            super::with_open(|o| o.factor = bevel_core::scale::Scale::from_quarters(quarters));
+            assert_eq!(super::cell_on_screen((hwnd as isize, 2)).map(|r| (r.x, r.y, r.w, r.h)), Some(cell));
+        }
+        super::with_open(|o| o.factor = bevel_core::scale::Scale::ONE);
+        assert_eq!(super::cell_on_screen((hwnd as isize, 3)), None);
         OPEN.with(|o| *o.borrow_mut() = None);
         tray::set_for_test(Vec::new());
         // SAFETY: the test's own window.

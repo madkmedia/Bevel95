@@ -95,6 +95,7 @@ mod tip;
 mod tray;
 mod tray_box;
 mod tray_choice;
+mod tray_missing;
 mod task_list;
 mod update_check;
 mod volume_popup;
