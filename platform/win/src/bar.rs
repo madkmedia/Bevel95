@@ -1674,7 +1674,7 @@ fn wait_for_explorer_at_exit(code: u32) -> u32 {
                 "bar closed: after {after} ms Windows' taskbar answered; Windows' taskbar: {} (exit code {code})",
                 bevel_core::taskbar_report::words(explorer::look_now(restored))
             ));
-            tray::broadcast_taskbar_created();
+            tray::broadcast_taskbar_created("Windows' taskbar answers again and has its place back");
             code
         }
         AtExit::NewBar => {
@@ -4246,7 +4246,7 @@ fn show_windows_taskbar(bar: HWND) {
     appbar::remove(bar);
     let restored = explorer::restore();
     OWED.with(|o| o.set(Owed { setting: bevel_core::taskbar_record::setting_owed(restored), ..Owed::default() }));
-    tray::broadcast_taskbar_created();
+    tray::broadcast_taskbar_created("switched to Windows' taskbar");
     // With the stand-in gone, Bevel95's own icon goes to Windows' notification area: a sign
     // that Bevel95 still runs, and the way back (`own_icon.rs`).
     let dpi = with_app(|app| app.dpi).unwrap_or(96);
@@ -4301,7 +4301,15 @@ fn settle_owed(bar: HWND, ours: bool) {
     let after = bevel_core::taskbar_record::settle(
         owed,
         ours,
-        explorer::first_window_answers_soon,
+        // In charge, the first taskbar window is Bevel95's own stand-in, which always answers: asked of
+        // Explorer's own, whom the reservation is for. (While Explorer hung, the stand-in was taken down
+        // and put up again every 2 s for nothing, the programs asked for their icons each time: found
+        // 2026-12-23 beside GitHub issue 105.)
+        || if ours {
+            explorer::own_taskbar_answers(bevel_core::taskbar_record::LOOK_WAITS) == Some(true)
+        } else {
+            explorer::first_window_answers_soon()
+        },
         // What is owed is cleared by the call that goes out (`appbar::Owed`: the latest wish wins), not
         // beforehand (the sixth round, item 3).
         || {
@@ -5295,8 +5303,10 @@ fn tick(bar: HWND) {
         explorer::ask_again_on_tick(|| explorer::answers(explorer::explorer_tray()), hide_windows_taskbar);
     }
     // Another appbar changed since the last tick (ABN_POSCHANGED, any number of them): the strip
-    // asked afresh once (`appbar::take_notice`; an outside review of 2026-12-16).
-    if appbar::take_notice() && with_app(|app| app.ours).unwrap_or(false) {
+    // asked afresh once (`appbar::take_notice`; an outside review of 2026-12-16). Not while programs
+    // are asked for their icons and answer (a few seconds after the start): the stand-in steps aside
+    // for it, and an answer sent in that moment would go to Windows' taskbar; the notice waits.
+    if !tray::collecting() && appbar::take_notice() && with_app(|app| app.ours).unwrap_or(false) {
         reposition_with(bar, true);
     }
     // Screen size or Windows display scale changed?
@@ -7220,7 +7230,7 @@ fn on_destroy(bar: HWND) {
     );
     // Put back, then looked at (a second at most): the exit line says what was found.
     let taskbar = explorer::look_now(restored);
-    tray::broadcast_taskbar_created();
+    tray::broadcast_taskbar_created("the bar ends, Windows' taskbar has its place back");
     // Connect to a Network goes, a connection under way undone now (its profile made with the
     // key deleted on this thread, 2 s at most): the process may end right after. Windows'
     // taskbar is back first.
@@ -8361,7 +8371,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
             // The Explorer whose place is taken made its taskbar anew (the screen's scale changed): it
             // forgot our reserved space and shows its taskbar again. Programs have just sent their
             // icons to whichever "Shell_TrayWnd" came first, maybe Explorer's: ours goes in front
-            // again and asks once more.
+            // again and asks once (not if it asked a moment ago: GitHub issue 105).
             // (Not while the session ends: the taskbar was given back.)
             if in_charge_now() && crate::explorer_away::created() {
                 log("Explorer made its taskbar anew: hiding it and reserving our space again");
@@ -8369,8 +8379,7 @@ unsafe extern "system" fn bar_proc(bar: HWND, msg: u32, wparam: WPARAM, lparam: 
                 appbar::register(bar, WM_APPBAR.id());
                 reposition_anew(bar);
                 tray::keep_first();
-                tray::broadcast_taskbar_created();
-                tray::ask_again_soon();
+                tray::explorer_made_its_taskbar_anew();
             } else if own_icon::wanted() {
                 // Switched to Windows' taskbar: Bevel95's icon goes to the new one.
                 log("Explorer restarted: Bevel95's notification icon goes to Windows' taskbar again");

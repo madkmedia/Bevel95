@@ -110,6 +110,7 @@ pub mod text;
 pub mod theme;
 pub mod timezone;
 pub mod tooltip;
+pub mod tray_ask;
 pub mod tray_choice;
 pub mod tray_icon;
 pub mod tree;

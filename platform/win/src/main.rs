@@ -639,7 +639,7 @@ fn restore_command() -> u32 {
         }
     }
     let taskbar = explorer::restore_checked();
-    tray::broadcast_taskbar_created();
+    tray::broadcast_taskbar_created("--restore gave Windows' taskbar its place back");
     // The person's own mouse pointers, only when the session's mark says Bevel95's may be on (the
     // bar's own exit gave them back already and took the mark; a bar ended by force could not). With
     // no mark Windows is not asked: another program's pointers stay as they are.

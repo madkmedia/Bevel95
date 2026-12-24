@@ -26,6 +26,7 @@ use std::sync::mpsc::Sender;
 use std::time::Instant;
 
 use bevel_core::fb::Icon;
+use bevel_core::tray_ask::Ask;
 use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -63,15 +64,34 @@ static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 static OWN_BROADCAST: AtomicBool = AtomicBool::new(false);
 /// How often our window had to be brought back in front of Windows' taskbar window.
 static RAISES: AtomicU32 = AtomicU32::new(0);
-/// Programs are asked for their icons once more this long after the first time: while
-/// Windows' taskbar settles after being hidden, it comes in front of our window for a moment
-/// or two, and programs that answer slowly then send their icons there (seen with a chat
-/// program and a web browser).
-const ASK_AGAIN_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+/// Our "TaskbarCreated" broadcasts in this run, for the log.
+static BROADCASTS: AtomicU32 = AtomicU32::new(0);
+/// The stand-in's timer while programs are asked and answer (`tray_ask::Ask::collecting`): Windows'
+/// taskbar coming in front is put right within `CLOSE_LOOK_MS` instead of the bar's tick (0.1 s), so
+/// that no program's answer goes there.
+const CLOSE_LOOK: usize = 1;
+const CLOSE_LOOK_MS: u32 = 15;
 
 thread_local! {
-    /// When programs were last asked, if they are to be asked once more.
-    static ASK_AGAIN: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    /// When programs are asked for their icons: once for each time the stand-in comes up
+    /// (`bevel_core::tray_ask`; GitHub issue 105).
+    static ASK: RefCell<Ask> = const { RefCell::new(Ask::new()) };
+}
+
+/// Milliseconds of this program's own clock.
+fn now_ms() -> u64 {
+    static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    #[cfg(test)]
+    if let Some(now) = tests::CLOCK.with(std::cell::Cell::get) {
+        return now;
+    }
+    STARTED.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+/// Programs are about to be asked for their icons, or their answers are still coming: what makes the
+/// stand-in step aside and can wait, waits (the bar's tick).
+pub fn collecting() -> bool {
+    ASK.with(|a| a.borrow().collecting(now_ms()))
 }
 
 /// "Shell_TrayWnd" messages that are posted on, not sent (as ManagedShell does: the sender of
@@ -463,23 +483,31 @@ pub fn start(bar: HWND, bar_rect: RECT) {
         }
         NOTIFY.store(notify as usize, Ordering::SeqCst);
     }
+    log("notification area: our window is up; programs are asked for their icons once it stays in front");
+    ASK.with(|a| a.borrow_mut().place_taken(now_ms()));
     keep_first();
-    log("notification area: our window is up; asking programs for their icons");
-    broadcast_taskbar_created();
-    ASK_AGAIN.with(|a| a.set(Some(Instant::now())));
+    look_closely();
 }
 
-/// Asks programs for their icons again, a few seconds from now (after Explorer restarted).
-pub fn ask_again_soon() {
-    ASK_AGAIN.with(|a| a.set(Some(Instant::now())));
-    #[cfg(test)]
-    ASKED.with(|n| n.set(n.get() + 1));
+/// Explorer, whose place is taken, made its taskbar anew and told every program so (the screen's scale
+/// changed): some answered to its window, so they are asked once more, unless they were a moment ago
+/// (`tray_ask::ECHO_MS`).
+pub fn explorer_made_its_taskbar_anew() {
+    if stand_in_now().is_null() {
+        return;
+    }
+    if !ASK.with(|a| a.borrow_mut().explorer_anew(now_ms())) {
+        log("notification area: programs were asked for their icons a moment ago; not asked again");
+    }
+    look_closely();
 }
 
-#[cfg(test)]
-thread_local! {
-    /// How often `ask_again_soon` was called on this thread (the tests).
-    static ASKED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+/// The stand-in's own timer runs while programs are asked and answer (`CLOSE_LOOK`).
+fn look_closely() {
+    // SAFETY: a timer of our own on our own window (set again: the same timer).
+    if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetTimer(stand_in_now(), CLOSE_LOOK, CLOSE_LOOK_MS, None) } == 0 {
+        log_win32("SetTimer(the notification area's close look; the bar's tick looks instead)");
+    }
 }
 
 /// Destroys the stand-in windows (programs then find Windows' taskbar again) and forgets the
@@ -497,6 +525,7 @@ pub fn stop() {
 pub fn take_down() {
     let tray = TRAY.swap(0, Ordering::SeqCst);
     NOTIFY.store(0, Ordering::SeqCst);
+    ASK.with(|a| a.borrow_mut().place_left());
     if tray != 0 {
         // SAFETY: our own window (its child goes with it) and a property of our own on it.
         unsafe {
@@ -646,8 +675,13 @@ pub fn progress_handled_here() -> bool {
     taskband_is_bar() && LOCAL.load(Ordering::SeqCst)
 }
 
-/// Asks every program to add its icons (again) to whatever "Shell_TrayWnd" it finds first.
-pub fn broadcast_taskbar_created() {
+/// Asks every program to add its icons (again) to whatever "Shell_TrayWnd" it finds first. Every
+/// program's taskbar code runs at this, so it is sent once for each time the taskbar changes hands:
+/// when Bevel95 takes its place (`keep_first`, `ASK`) and when Windows' taskbar gets it back. Each one is
+/// a line in the log with its reason (`why`, Bevel95's own words) and its number in this run.
+pub fn broadcast_taskbar_created(why: &str) {
+    let n = BROADCASTS.fetch_add(1, Ordering::SeqCst) + 1;
+    log(&format!("notification area: every program asked for its icons: {why} (time {n} in this run)"));
     let mut message = TASKBAR_CREATED.load(Ordering::SeqCst);
     if message == 0 {
         let name = wide("TaskbarCreated");
@@ -668,7 +702,7 @@ pub fn own_broadcast() -> bool {
 
 /// Keeps our window the first "Shell_TrayWnd" (Explorer brings its own back to the front now
 /// and then; RetroBar's library checks every 100 ms too), and asks programs for their icons
-/// once more when it is time (see `ASK_AGAIN_AFTER`). Nothing while the stand-in stands aside for
+/// when it is time (`ASK`: once, when it has stayed first). Nothing while the stand-in stands aside for
 /// the bar's reservation (`step_aside`): Explorer's TaskbarCreated arriving inside the pair must not
 /// put it first again before the pair is done (a review of 2026-12-15, item 3); `step_back` puts it
 /// first then.
@@ -682,19 +716,18 @@ pub fn keep_first() {
     if tray == stand_in_now() {
         refresh_taskband();
     }
-    let due = ASK_AGAIN.with(|a| a.get().is_some_and(|t| t.elapsed() >= ASK_AGAIN_AFTER));
-    if due {
-        ASK_AGAIN.with(|a| a.set(None));
-        broadcast_taskbar_created();
-        let n = ICONS.with(|icons| icons.borrow().len());
-        log(&format!("notification area: asked programs for their icons once more ({n} icons so far)"));
-    }
-    if (stand.first)() != tray {
+    let first = (stand.first)() == tray;
+    if !first {
         (stand.raise)(tray);
         let n = RAISES.fetch_add(1, Ordering::SeqCst) + 1;
         if n <= 3 || n.is_multiple_of(100) {
             log(&format!("notification area: Windows' taskbar window came first; ours is in front again (time {n})"));
         }
+    }
+    // (The borrow ends before the broadcast: our own windows hear it inside the call.)
+    let due = ASK.with(|a| a.borrow_mut().look(now_ms(), first));
+    if let Some(why) = due {
+        (stand.ask)(why.words());
     }
 }
 
@@ -734,11 +767,11 @@ pub fn step_aside() -> bool {
 }
 
 /// The stand-in first again after `step_aside` (quietly: this is not Windows' taskbar coming first).
-/// Programs that sent their icons in that moment sent them to Explorer's hidden taskbar, and nothing
-/// would ask them again: after EVERY moment it really stood aside they are asked again
-/// (`ask_again_soon`, a few seconds later, the asks of moments close together folded into one; a
-/// review of 2026-12-15, item 2: before, only after a moment of more than 250 ms). Each such moment
-/// is one counted log line, numbers only.
+/// Nobody is asked for icons after it (from 2026-12-15 to 0.3.3 every program was, 3 s after each such
+/// moment, and their answers led to the next one: GitHub issue 105, `bevel_core::tray_ask`). A program
+/// that sent an icon in that moment (1 or 2 ms, measured) sent it to Explorer's hidden taskbar; the
+/// next time it changes that icon it shows here too. While programs answer the asking no moment aside
+/// is made that can wait (`collecting`). Each such moment is one counted log line, numbers only.
 pub fn step_back() {
     let depth = ASIDE_DEPTH.with(|d| {
         d.set(d.get().saturating_sub(1));
@@ -755,7 +788,6 @@ pub fn step_back() {
     }
     (stand.raise)(tray);
     if let Some(t) = since {
-        ask_again_soon();
         let n = ASIDES.fetch_add(1, Ordering::SeqCst) + 1;
         if n <= 50 || n.is_multiple_of(100) {
             log(&format!("notification area: stood aside for the bar's reservation (time {n}, {} ms)", t.elapsed().as_millis()));
@@ -767,14 +799,15 @@ pub fn step_back() {
 static ASIDES: AtomicU32 = AtomicU32::new(0);
 
 /// What `step_aside` and `step_back` do with the stand-in (the tests put their own in place): the
-/// stand-in now (null: none up), put it behind every window, put it first again, and the first
-/// "Shell_TrayWnd" Windows finds.
+/// stand-in now (null: none up), put it behind every window, put it first again, the first
+/// "Shell_TrayWnd" Windows finds, and every program asked for its icons (with the reason).
 #[derive(Clone, Copy)]
 struct Stand {
     window: fn() -> HWND,
     lower: fn(HWND),
     raise: fn(HWND),
     first: fn() -> HWND,
+    ask: fn(&str),
 }
 
 fn stand_in_now() -> HWND {
@@ -797,8 +830,11 @@ fn first_tray() -> HWND {
     unsafe { FindWindowW(class.as_ptr(), null()) }
 }
 
+/// Windows itself (the tests put their own in place).
+const REAL: Stand = Stand { window: stand_in_now, lower, raise, first: first_tray, ask: broadcast_taskbar_created };
+
 thread_local! {
-    static STAND: std::cell::Cell<Stand> = const { std::cell::Cell::new(Stand { window: stand_in_now, lower, raise, first: first_tray }) };
+    static STAND: std::cell::Cell<Stand> = const { std::cell::Cell::new(REAL) };
 }
 
 /// Moves the stand-ins over the bar and the notification area's well (screen pixels): programs
@@ -1208,6 +1244,15 @@ pub unsafe extern "system" fn tray_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                 log("notification area: a program showed our hidden window; hidden again");
             }
         }
+        // Programs are being asked and answer: our window is kept first at a close pace.
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_TIMER if wparam == CLOSE_LOOK && hwnd == stand_in_now() => {
+            keep_first();
+            if !collecting() {
+                // SAFETY: our own window's own timer.
+                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::KillTimer(hwnd, CLOSE_LOOK) };
+            }
+            return 0;
+        }
         // Everyone gets "TaskbarCreated" (ours or Explorer's); Windows' taskbar needs no copy.
         _ if msg != 0 && msg == TASKBAR_CREATED.load(Ordering::SeqCst) => return 0,
         WM_COMMAND | WM_ACTIVATEAPP => return forward(hwnd, msg, wparam, lparam),
@@ -1424,42 +1469,78 @@ mod tests {
         0x2000 as HWND
     }
 
-    /// A review of 2026-12-15, item 2: programs that sent their icons while the stand-in stood aside
-    /// sent them to Explorer's hidden taskbar. Every moment it really stood aside (however short) is
-    /// followed by ONE request for the icons, also a moment with a placing nested inside it; no
-    /// stand-in up (nothing stood aside): no request.
+    thread_local! {
+        /// The test's own clock (`now_ms`), when it sets one.
+        pub static CLOCK: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    }
+
+    fn fake_ask(_: &str) {
+        DONE.with(|d| d.borrow_mut().push("ask"));
+    }
+    /// The stand-in itself first.
+    fn fake_ours_first() -> HWND {
+        fake_window()
+    }
+
+    const FAKE: Stand = Stand { window: fake_window, lower: fake_lower, raise: fake_raise, first: fake_first, ask: fake_ask };
+
+    fn done() -> Vec<&'static str> {
+        DONE.with(|d| std::mem::take(&mut *d.borrow_mut()))
+    }
+
+    /// GitHub issue 105: every program was asked for its icons again 3 s after each moment in which the
+    /// stand-in had stood aside, and their answers led to the next such moment: a circle, a round every
+    /// 6 s. Asked once for the taking of the place, then an hour of the report's rounds (aside 0.2 s
+    /// and 3 s after, nested once): nobody is asked again.
     #[test]
-    fn a_moment_aside_is_followed_by_one_request_for_the_icons() {
-        STAND.with(|s| s.set(Stand { window: fake_window, lower: fake_lower, raise: fake_raise, first: fake_first }));
-        let asked = || ASKED.with(std::cell::Cell::get);
+    fn programs_are_asked_once_and_never_for_a_moment_aside() {
+        STAND.with(|s| s.set(Stand { first: fake_ours_first, ..FAKE }));
         FAKE_TRAY.with(|t| t.set(0x1000));
-        ASK_AGAIN.with(|a| a.set(None));
-
-        let before = asked();
-        assert!(step_aside(), "Explorer's window first now");
-        step_back();
-        assert_eq!(asked() - before, 1, "one short moment aside: one request");
-        assert!(ASK_AGAIN.with(std::cell::Cell::get).is_some());
-        assert_eq!(DONE.with(|d| std::mem::take(&mut *d.borrow_mut())), ["lower", "raise"]);
-
-        // A placing nested inside the pair: the stand-in stays aside until the outer one is done.
-        let before = asked();
-        assert!(step_aside());
-        assert!(step_aside());
-        step_back();
-        assert_eq!(asked() - before, 0, "still aside");
-        step_back();
-        assert_eq!(asked() - before, 1, "one request for the whole moment");
-        assert_eq!(DONE.with(|d| std::mem::take(&mut *d.borrow_mut())), ["lower", "raise"]);
-
-        // No stand-in up: nothing stood aside, nothing asked.
+        let _ = done();
+        ASK.with(|a| *a.borrow_mut() = Ask::new());
+        CLOCK.with(|c| c.set(Some(1000)));
+        ASK.with(|a| a.borrow_mut().place_taken(now_ms()));
+        assert!(collecting(), "what can wait, waits");
+        let mut asked = 0;
+        for tick in 0..36_000u64 {
+            CLOCK.with(|c| c.set(Some(1000 + tick * 100)));
+            keep_first();
+            if tick % 60 == 9 || tick % 60 == 37 {
+                step_aside();
+                step_aside();
+                step_back();
+                assert_eq!(DONE.with(|d| d.borrow().iter().filter(|w| **w == "raise").count()), 0, "still aside");
+                step_back();
+                let d = done();
+                asked += d.iter().filter(|w| **w == "ask").count();
+                assert_eq!(d.iter().filter(|w| **w != "ask").copied().collect::<Vec<_>>(), ["lower", "raise"]);
+            }
+        }
+        asked += done().iter().filter(|w| **w == "ask").count();
+        assert_eq!(asked, 1);
+        assert!(!collecting());
+        // No stand-in up: nothing stands aside.
         FAKE_TRAY.with(|t| t.set(0));
-        let before = asked();
         assert!(step_aside());
         step_back();
-        assert_eq!(asked() - before, 0);
-        assert!(DONE.with(|d| std::mem::take(&mut *d.borrow_mut())).is_empty());
-        STAND.with(|s| s.set(Stand { window: stand_in_now, lower, raise, first: first_tray }));
+        assert!(done().is_empty());
+        CLOCK.with(|c| c.set(None));
+        STAND.with(|s| s.set(REAL));
+    }
+
+    /// The one asking goes out only through `ASK`, or as Windows' taskbar gets its place back: read in
+    /// the sources (a real broadcast reaches every program on the PC).
+    #[test]
+    fn the_broadcast_has_one_way_out_while_the_bar_runs() {
+        let calls = |source: &str| source.lines().filter(|l| l.contains("broadcast_taskbar_created(") && !l.contains("fn ")).map(|l| l.trim().to_string()).collect::<Vec<_>>();
+        let own = include_str!("tray.rs").split("mod tests {").next().unwrap();
+        assert!(calls(own).is_empty(), "only `REAL.ask` names it here: {:?}", calls(own));
+        assert_eq!(own.matches("ask: broadcast_taskbar_created").count(), 1);
+        assert_eq!(own.matches("(stand.ask)(").count(), 1);
+        let bar = calls(include_str!("bar.rs"));
+        assert_eq!(bar.len(), 3, "{bar:?}");
+        assert!(bar.iter().all(|c| c.contains("has its place back") || c.contains("switched to Windows' taskbar")), "{bar:?}");
+        assert_eq!(calls(include_str!("main.rs")).len(), 1);
     }
 
     /// A review of 2026-12-15, item 3 (b): Explorer's TaskbarCreated arriving inside the pair (the bar
@@ -1468,9 +1549,9 @@ mod tests {
     /// first here).
     #[test]
     fn the_stand_in_is_not_put_first_while_it_stands_aside() {
-        STAND.with(|s| s.set(Stand { window: fake_window, lower: fake_lower, raise: fake_raise, first: fake_first }));
+        STAND.with(|s| s.set(FAKE));
         FAKE_TRAY.with(|t| t.set(0x1000));
-        ASK_AGAIN.with(|a| a.set(None));
+        ASK.with(|a| *a.borrow_mut() = Ask::new());
         let _ = DONE.with(|d| std::mem::take(&mut *d.borrow_mut()));
 
         assert!(step_aside());
@@ -1483,6 +1564,6 @@ mod tests {
         keep_first();
         assert_eq!(DONE.with(|d| std::mem::take(&mut *d.borrow_mut())), ["raise"]);
         FAKE_TRAY.with(|t| t.set(0));
-        STAND.with(|s| s.set(Stand { window: stand_in_now, lower, raise, first: first_tray }));
+        STAND.with(|s| s.set(REAL));
     }
 }
