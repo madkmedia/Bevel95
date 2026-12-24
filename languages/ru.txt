@@ -277,3 +277,25 @@ Open Volume &Mixer = Открыть &микшер громкости
 &Minimize All Windows = С&вернуть все окна
 &Undo Minimize All = &Отменить сворачивание окон
 &Undo Tile = &Отменить расположение окон
+
+# The right-click menu on a Start menu item
+&Explore = Прово&дник
+Exp&and = &Развернуть
+Coll&apse = Свер&нуть
+O&pen All Users = Открыть для всех &пользователей
+O&pen all users = Открыть для всех &пользователей
+E&xplore All Users = Проводник для вс&ех пользователей
+E&xplore all users = Проводник для вс&ех пользователей
+Run as &administrator = Запуск от имени &администратора
+Open f&ile location = Расположение &файла
+Pin to Tas&kbar = &Закрепить на панели задач
+Unpin from Tas&kbar = И&зъять с панели задач
+P&in to Start menu = &Закрепить в меню «Пуск»
+Unp&in from Start menu = И&зъять из меню «Пуск»
+Add to &Quick Launch = Добавить на панель &быстрого запуска
+Cu&t = &Вырезать
+&Copy = &Копировать
+Create &Shortcut = Создать &ярлык
+Rena&me = Переи&меновать
+Rename = Переименовать
+&New name: = &Новое имя:

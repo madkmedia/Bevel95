@@ -853,8 +853,8 @@ mod tests {
         use crate::paint::MenuStyle;
         use crate::programs::{Folder, Item as P};
         let item = |n: &str| P { name: n.into(), target: format!("{n}.lnk") };
-        let inner = Folder { name: "Accessories".into(), folders: Vec::new(), items: (0..30).map(|i| item(&format!("Tool {i}"))).collect() };
-        let tree = Folder { name: String::new(), folders: vec![inner], items: vec![item("Alpha"), item("Beta")] };
+        let inner = Folder { name: "Accessories".into(), items: (0..30).map(|i| item(&format!("Tool {i}"))).collect(), ..Folder::default() };
+        let tree = Folder { folders: vec![inner], items: vec![item("Alpha"), item("Beta")], ..Folder::default() };
         let mut m = menu("User", &names(3), 2000, Dpi::P100);
         let n = m.entries.len();
         m.hover = Some(4);

@@ -34,6 +34,29 @@ pub fn count(name: &str, target: &str) {
     }
 }
 
+/// The shortcut or folder `from` was renamed to `to` from the Start menu (GitHub issue 95); `name`: a
+/// shortcut's new name.
+pub fn renamed(from: &str, to: &str, name: Option<&str>) {
+    change(|text| bevel_core::xp_start::often_renamed(text, from, to, name));
+}
+
+/// The shortcut or folder `path` was deleted from the Start menu.
+pub fn deleted(path: &str) {
+    change(|text| bevel_core::xp_start::often_without(text, path));
+}
+
+/// often.txt changed by `f`, when there is one.
+fn change(f: impl FnOnce(&str) -> String) {
+    if bevel_winkit::state_file::read(&path()).text().is_none() {
+        return;
+    }
+    match bevel_winkit::state_file::change(&path(), "", f) {
+        Ok(()) => crate::bar::ask_start_pictures_now(),
+        Err(e) if !bevel_winkit::state_file::already_logged(&e) => crate::log::log("often.txt could not be saved"),
+        Err(_) => {}
+    }
+}
+
 /// The `n` programs started most often (name, target). A remembered Windows Explorer that is
 /// Bevel95's own folder program (its saved path exactly, nothing else) starts Windows' own File
 /// Explorer where the style in use has no folder windows of Bevel95's (7, Vista: an outside review

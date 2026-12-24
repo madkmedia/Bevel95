@@ -191,7 +191,7 @@ pub fn upscale_popup(menu: &Menu, l: &MenuLayout, dpi: Dpi, scale: Scale, how: L
             None if e.kind == EntryKind::Submenu => w - 19 - 2,
             None => w - g.border - 2,
         };
-        if e.bold && menu.explorer_bold && !menu.vista {
+        if e.bold && menu.explorer_bold {
             let bold = crate::text::segoe_bold(dpi.segoe_px());
             let y = sp::text_top(bold, r.y, r.h, sp::TEXT_DY);
             let (plain, key) = split_access_key(text);

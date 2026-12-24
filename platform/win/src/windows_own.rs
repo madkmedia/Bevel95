@@ -76,6 +76,7 @@ mod tests {
         ("ConfirmHost", &[Window::Confirm]),
         ("RenameWarningHost", &[Window::RenameWarning]),
         ("MessageHost", &[Window::Message]),
+        ("RenameItemHost", &[Window::RenameItem]),
     ];
 
     /// Where the code shows each dressed window's dress (its file, and what it must hold).
@@ -92,6 +93,7 @@ mod tests {
         (Window::ConnectToNetwork, "src/key_dialog.rs", "open_seven_window"),
         (Window::Confirm, "src/confirm_window.rs", "seven })"),
         (Window::Message, "src/confirm_window.rs", "seven })"),
+        (Window::RenameItem, "src/start_item.rs", "SevenFramed::new(RenameItem::new("),
         (Window::VolumeControl, "src/volume_popup.rs", "seven_volume::open(owner)"),
     ];
 

@@ -4230,7 +4230,7 @@ fn the_seven_dialogs_lines_are_not_resampled() {
     for q in [5, 6, 7, 8, 10, 12, 16] {
         for (basic, vista) in [(false, false), (true, false), (true, true)] {
             let mut scenes: Vec<(String, Paint)> = Vec::new();
-            for which in ["run", "about", "welcome", "welcome-language", "quick-search", "datetime"] {
+            for which in ["run", "about", "welcome", "welcome-language", "quick-search", "datetime", "rename-item"] {
                 scenes.push((which.to_string(), Box::new(move || framed_scene(which, q, basic, vista))));
             }
             for page in 0..properties::Sheet::Bevel95.pages().len() {
@@ -4274,6 +4274,7 @@ fn framed_scene(which: &str, quarters: i32, basic: bool, vista: bool) -> Framebu
     match which {
         "run" => drawn(SevenFramed::new(bevel_core::dialog::DialogWindow::new(Dialog::new_seven_run(), vec!["notepad".into()]), glass()), quarters, &f, theme),
         "about" => drawn(SevenFramed::new(bevel_core::about::AboutWindow::new(Era::Win2000, "1a2b3c4"), glass()), quarters, &f, theme),
+        "rename-item" => drawn(SevenFramed::new(bevel_core::start_item::rename::RenameItem::new("Internet Explorer", true), glass()), quarters, &f, theme),
         "welcome" => {
             let welcome = bevel_core::welcome::Welcome::new(bevel_core::welcome::Answers::default(), Scale::whole(1));
             drawn(SevenFramed::new(bevel_core::welcome::WelcomeWindow::new(welcome, f.regular), glass()), quarters, &f, theme)

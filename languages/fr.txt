@@ -277,3 +277,25 @@ Open Volume &Mixer = Ouvrir le &mélangeur de volume
 &Minimize All Windows = &Réduire toutes les fenêtres
 &Undo Minimize All = A&nnuler Réduire tout
 &Undo Tile = A&nnuler Mosaïque
+
+# The right-click menu on a Start menu item
+&Explore = &Explorer
+Exp&and = &Développer
+Coll&apse = &Réduire
+O&pen All Users = Ouvrir pour &tous les utilisateurs
+O&pen all users = Ouvrir pour &tous les utilisateurs
+E&xplore All Users = Explorer pour tous les &utilisateurs
+E&xplore all users = Explorer pour tous les &utilisateurs
+Run as &administrator = Exécuter en tant qu'&administrateur
+Open f&ile location = Ouvrir l'emplacement du &fichier
+Pin to Tas&kbar = Épingler à la &barre des tâches
+Unpin from Tas&kbar = Détacher de la &barre des tâches
+P&in to Start menu = Ajouter au menu &Démarrer
+Unp&in from Start menu = Supprimer du menu &Démarrer
+Add to &Quick Launch = Ajouter à la barre de &lancement rapide
+Cu&t = Co&uper
+&Copy = &Copier
+Create &Shortcut = Créer un &raccourci
+Rena&me = Reno&mmer
+Rename = Renommer
+&New name: = &Nouveau nom :

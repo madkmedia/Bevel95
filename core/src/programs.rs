@@ -310,6 +310,51 @@ impl Ticked {
     }
 }
 
+/// A place as a line of programs.txt (one that would read as a comment gets a "\" before it).
+fn ticked_line(place: &str) -> String {
+    if place.starts_with(['#', '\\']) { format!("\\{place}") } else { place.to_string() }
+}
+
+/// programs.txt's `text` after the program (or, `folder`, the folder) at the place `from` got the
+/// place `to` (renamed from the Start menu, GitHub issue 95): what was ticked at the old place is
+/// ticked at the new one too, a folder's with everything in it. The old lines stay: a place with no
+/// program does nothing, Undo brings the old name back, and Bevel95's own programs stay in a folder of
+/// the old name (the review of 2026-12-24, 2 and 3: moved lines lost those ticks). Every other line
+/// stays as it is, also of programs the menu does not list now.
+pub fn ticked_text_renamed(text: &str, from: &str, to: &str, folder: bool) -> String {
+    let from: Vec<String> = from.split('\\').map(Ticked::key).collect();
+    let ticked = Ticked::parse(text);
+    let mut out = String::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let place = trimmed.strip_prefix('\\').unwrap_or(trimmed);
+        let parts: Vec<&str> = place.split('\\').collect();
+        let inside = if folder { parts.len() > from.len() } else { parts.len() == from.len() };
+        let moved = !trimmed.is_empty() && !trimmed.starts_with('#') && inside && parts.iter().zip(&from).all(|(p, f)| Ticked::key(p) == *f);
+        out.push_str(line);
+        out.push('\n');
+        let new = [&[to], &parts[from.len().min(parts.len())..]].concat().join("\\");
+        if moved && !ticked.contains(&new) {
+            out.push_str(&ticked_line(&new));
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// programs.txt's `text` with the program at `place` ticked as well.
+pub fn ticked_text_with(text: &str, place: &str) -> String {
+    let mut out = text.to_string();
+    if !Ticked::parse(text).contains(place) {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(&ticked_line(place));
+        out.push('\n');
+    }
+    out
+}
+
 /// What programs.txt contains for the ticked `places`.
 pub fn ticked_file<'a>(places: impl IntoIterator<Item = &'a str>) -> String {
     let mut text = String::from(
@@ -332,6 +377,10 @@ pub struct Folder {
     pub name: String,
     pub folders: Vec<Folder>,
     pub items: Vec<Item>,
+    /// The folders on the disk it was read from (the person's Start Menu folder first, then the
+    /// all-users one); none: only Bevel95's own programs stand in it. What its right-click menu acts
+    /// on (`start_item`), never its name.
+    pub dirs: Vec<String>,
 }
 
 /// Windows 7's name of its player, as its All Programs listed it (the owner's 7, capture
@@ -855,6 +904,28 @@ mod tests {
     use super::*;
     use crate::paint::EntryKind;
 
+    /// A rename from the Start menu ticks the new name as well, a folder's with everything in it, and
+    /// leaves every line there was (comments, programs not listed now, the old name for Undo).
+    #[test]
+    fn a_renamed_program_keeps_its_tick() {
+        let text = "# a comment\nTools\\Alpha\ntools\\More\\Beta\nTools\nToolsmith\\Alpha\n\\#Odd\n";
+        let renamed = ticked_text_renamed(text, "Tools\\Alpha", "Tools\\#New", false);
+        assert_eq!(renamed, "# a comment\nTools\\Alpha\nTools\\#New\ntools\\More\\Beta\nTools\nToolsmith\\Alpha\n\\#Odd\n");
+        // Renamed back: nothing is added twice.
+        assert_eq!(ticked_text_renamed(&renamed, "Tools\\#New", "Tools\\Alpha", false), renamed);
+        // A folder: what is in it, never the program that has the folder's name.
+        assert_eq!(
+            ticked_text_renamed(text, "Tools", "Kit", true),
+            "# a comment\nTools\\Alpha\nKit\\Alpha\ntools\\More\\Beta\nKit\\More\\Beta\nTools\nToolsmith\\Alpha\n\\#Odd\n"
+        );
+        let odd = ticked_text_renamed(text, "#Odd", "#Even", false);
+        assert!(odd.contains("\n\\#Odd\n\\#Even\n") && Ticked::parse(&odd).contains("#Even"));
+        assert_eq!(ticked_text_renamed(text, "Nothing", "Else", false), text);
+        let more = ticked_text_with("Tools\\Alpha", "#Mine");
+        assert_eq!(more, "Tools\\Alpha\n\\#Mine\n");
+        assert_eq!(ticked_text_with(&more, "tools\\alpha"), more, "ticked already");
+    }
+
     #[test]
     fn translating_programs_keeps_shortcuts_and_targets() {
         use crate::theme::BarStyle;
@@ -1005,9 +1076,9 @@ mod tests {
     fn seven_lists_its_own_media_player_once() {
         let item = |n: &str| Item { name: n.into(), target: format!("C:\\links\\{n}.lnk") };
         let tree = Folder {
-            name: String::new(),
-            folders: vec![Folder { name: "Accessories".into(), folders: Vec::new(), items: vec![item("Notepad"), item("Windows Media Player Legacy")] }],
+            folders: vec![Folder { name: "Accessories".into(), items: vec![item("Notepad"), item("Windows Media Player Legacy")], ..Folder::default() }],
             items: vec![item("Windows Media Center"), item("windows media player legacy"), item("Windows Update")],
+            ..Folder::default()
         };
         assert_eq!(with_seven_media_player(tree.clone(), None), tree);
         let player = "C:\\Program Files\\Windows Media Player\\wmplayer.exe";

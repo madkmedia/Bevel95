@@ -34,7 +34,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT,
-    VK_BACK, VK_DELETE, VK_END, VK_HOME, VK_SHIFT, VK_UP,
+    VK_APPS, VK_BACK, VK_DELETE, VK_END, VK_F10, VK_HOME, VK_SHIFT, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, IsWindow, KillTimer, MA_NOACTIVATE,
@@ -165,6 +165,18 @@ pub enum Kind {
     /// Windows 7's language menu (`open_language_menu`): entry i switches the window that was in
     /// front at the press to language `languages[i]` (a keyboard layout).
     Language(u64, Vec<isize>),
+    /// The right-click menu on an item of the Start menu (GitHub issue 95), over the menus it stands
+    /// on: entry i is `start_item::Item::command_at(i)`.
+    StartItem(Box<StartItemOf>),
+}
+
+/// The item a Start menu item's menu is for, and where it stands: entry `index` of the menu at
+/// `level`.
+#[derive(Clone, Debug)]
+pub struct StartItemOf {
+    item: crate::start_item::Item,
+    level: usize,
+    index: usize,
 }
 
 /// The folder trees that cascade from the Start menu (`App::start_tree`).
@@ -1634,6 +1646,289 @@ fn open_child(level: usize, index: usize, highlight_first: bool) {
     crate::monitor_lines::raise();
 }
 
+// ---- the right-click menu on an item of the Start menu (GitHub issue 95) ----
+
+/// What entry `index` of the menu at `level` is, when it is an item with a right-click menu: a program
+/// or folder of the Programs menu (in every look's own form of it), a program row of XP's, Vista's and
+/// 7's Start menus, a place of their right column. By what it is: its path, never its place.
+fn start_item_at(level: usize, index: usize) -> Option<crate::start_item::Found> {
+    use crate::start_item::Found;
+    use bevel_core::start_item::Kind as Item_;
+    let program = |kind: Item_, name: &str, target: &str| Found { kind, name: name.to_string(), target: target.to_string(), dirs: Vec::new() };
+    let folder = |f: &Folder, open: bool| Found { kind: Item_::Folder { open }, name: f.name.clone(), target: String::new(), dirs: f.dirs.clone() };
+    // (the right column's places ask Windows, outside the app state)
+    enum At {
+        Found(Found),
+        Xp(bevel_core::xp_start::Item, String),
+        Seven(bevel_core::seven_start::Item, String),
+    }
+    let at = with_app(|app| {
+        let popup = app.menus.get(level)?;
+        let entry = popup.menu.entries.get(index).filter(|e| e.choosable())?;
+        let shown = bevel_core::text::split_access_key(&entry.label).0;
+        match &popup.kind {
+            Kind::Folder(Tree::Programs, path) => match app.start_programs.folder_at(path)?.entry(index)? {
+                Entry::Item(i) => Some(At::Found(program(Item_::Program, &i.name, &i.target))),
+                Entry::Folder(f) => Some(At::Found(folder(f, false))),
+            },
+            Kind::XpStart(pinned, often) => match bevel_core::xp_start::item_at(&popup.menu, index)? {
+                bevel_core::xp_start::Item::Pinned(i) => Some(At::Found(program(Item_::Pinned, &shown, pinned.get(i)?))),
+                bevel_core::xp_start::Item::Often(i) => Some(At::Found(program(Item_::Often, &shown, often.get(i)?))),
+                item => Some(At::Xp(item, shown)),
+            },
+            Kind::SevenStart(often) => match bevel_core::seven_start::item_at(&popup.menu, index)? {
+                // (the rows' names are drawn as they are: an "&" in one is no access key)
+                bevel_core::seven_start::Item::Program(i) => Some(At::Found(program(Item_::Often, &entry.label, often.get(i)?))),
+                bevel_core::seven_start::Item::Row(i) => {
+                    let list = popup.menu.seven_list.as_ref()?;
+                    let row = list.rows.get(i)?;
+                    let f = app.start_programs.folder_at(&row.path)?;
+                    if row.folder {
+                        return Some(At::Found(folder(f, list.open.contains(&row.path))));
+                    }
+                    let item = f.items.get(row.item?)?;
+                    Some(At::Found(program(Item_::Program, &item.name, &item.target)))
+                }
+                item => Some(At::Seven(item, shown)),
+            },
+            _ => None,
+        }
+    })
+    .flatten()?;
+    let (kind, name, place) = match at {
+        At::Found(found) => return Some(found),
+        At::Xp(item, name) => {
+            use bevel_core::xp_start::{Item as I, Right as R};
+            let kind = match item {
+                I::Right(R::MyDocuments | R::MyPictures | R::MyMusic) => Item_::Documents,
+                I::Right(R::MyComputer) => Item_::Computer,
+                I::Right(R::ControlPanel) => Item_::ControlPanel,
+                _ => return None,
+            };
+            (kind, name, start_menu::column_folder(item))
+        }
+        At::Seven(item, name) => {
+            use bevel_core::seven_start::{Item as I, Right as R};
+            use bevel_core::xp_start::{Item as X, Right as XR};
+            let (kind, place) = match item {
+                I::User => (Item_::Person, bevel_winkit::shell::profile_folder().map(|p| p.display().to_string())),
+                I::Right(R::Documents) => (Item_::Documents, start_menu::column_folder(X::Right(XR::MyDocuments))),
+                I::Right(R::Pictures) => (Item_::Documents, start_menu::column_folder(X::Right(XR::MyPictures))),
+                I::Right(R::Music) => (Item_::Documents, start_menu::column_folder(X::Right(XR::MyMusic))),
+                I::Right(R::Computer) => (Item_::Computer, None),
+                I::Right(R::ControlPanel) => (Item_::ControlPanel, None),
+                _ => return None,
+            };
+            (kind, name, place)
+        }
+    };
+    // A folder Windows does not name has no menu (nothing in it would work).
+    if place.is_none() && matches!(kind, Item_::Documents | Item_::Person) {
+        return None;
+    }
+    Some(Found { kind, name, target: place.unwrap_or_default(), dirs: Vec::new() })
+}
+
+/// The level of the open item menu, if one is open (always the deepest).
+fn item_menu_level() -> Option<usize> {
+    with_app(|app| app.menus.iter().position(|p| matches!(p.kind, Kind::StartItem(_)))).flatten()
+}
+
+/// Closes the item menu, if one is open, and nothing else (Esc, a click elsewhere in the Start menu).
+fn close_item_menu() -> bool {
+    let level = item_menu_level();
+    if let Some(level) = level {
+        close_from(level);
+    }
+    level.is_some()
+}
+
+/// Opens the right-click menu on entry `index` of the menu at `level`, the Start menu staying open
+/// under it: at screen point `at`, or (`None`: Shift+F10, the menu key) beside the entry. Nothing for an
+/// entry without one, or in a look whose Windows had none.
+fn open_item_menu(level: usize, index: usize, at: Option<(i32, i32)>) {
+    let Some(look) = with_app(|app| bevel_core::start_item::Look::of(app.era, app.bar_style)).flatten() else {
+        return;
+    };
+    let Some(parent_hwnd) = with_app(|app| app.menus.get(level).map(|p| p.hwnd)).flatten() else {
+        return;
+    };
+    // (a live test's made-up menu: a made-up item, whose commands do nothing)
+    let test = with_app(|app| app.menus.get(level).is_some_and(|p| matches!(p.kind, Kind::Test(_)))).unwrap_or(false);
+    let item = if test {
+        crate::start_item::made_up(look, at.is_none())
+    } else {
+        let Some(found) = start_item_at(level, index) else {
+            return;
+        };
+        crate::start_item::read(look, found, at.is_none())
+    };
+    let mut menu = item.menu();
+    if menu.entries.is_empty() {
+        return;
+    }
+    // A submenu open from another entry goes; the entry's own stays behind the menu, as the PCs' did.
+    let child = with_app(|app| app.menus.get(level + 1).and_then(|c| c.parent_entry)).flatten();
+    if child.is_some_and(|c| c != index) {
+        close_from(level + 1);
+    }
+    set_hover(level, Some(index));
+    let kind = Kind::StartItem(Box::new(StartItemOf { item, level, index }));
+    let style = seven_look(&kind, MenuStyle::Popup, &mut menu);
+    let Some((layout, rect, scale, bar)) = with_app(|app| {
+        let parent = app.menus.get(level)?;
+        menu.show_keys = app.era.always_shows_keys() || at.is_none() || parent.menu.show_keys;
+        let scale = popup_scale(app, style);
+        let m = app.monitor;
+        let screen = Rect::new(m.left, m.top, rect_w(&m), rect_h(&m));
+        // XP, Vista and 7 kept the menu above the taskbar, 98 and 2000 on the whole screen (the PCs).
+        let button = app.start_button_on_screen()?;
+        let room = if app.bar_style.is_later() { start::room_above(screen, button.y) } else { screen };
+        let layout = start::layout_root(app.theme.for_menu(style), &app.fonts(), app.era, &menu, style, Long::Columns { own_widths: false }, 0, scale, room);
+        let (w, h) = (scale.len(layout.width), scale.len(layout.height));
+        let (x, y) = match at {
+            Some((x, y)) => place_popup(x, y, w, h, room),
+            None => {
+                let r = popup_scale(app, parent.style).rect(parent.layout.shown_rect(index)?);
+                let entry = Rect::new(parent.rect.x + r.x, parent.rect.y + r.y, r.w, r.h);
+                let row = matches!(parent.kind, Kind::XpStart(..) | Kind::SevenStart(..));
+                let folder = parent.menu.entries.get(index)?.kind == EntryKind::Submenu;
+                bevel_core::start_item::place_by_key(parent.rect, entry, row, folder, (w, h), scale, room)
+            }
+        };
+        Some((layout, Rect::new(x, y, w, h), scale, BAR_HWND.load(Ordering::SeqCst) as HWND))
+    })
+    .flatten() else {
+        return;
+    };
+    let Some(hwnd) = create(bar, rect, true, false) else {
+        return;
+    };
+    // The entry it stands on, for the menu right below it (a folder's submenu open between the two has
+    // other entries: the review of 2026-12-24, 10).
+    let direct = with_app(|app| app.menus.len()) == Some(level + 1);
+    let popup = Popup {
+        hwnd,
+        kind,
+        menu,
+        style,
+        layout,
+        rect,
+        scale,
+        parent_entry: direct.then_some(index),
+        previous: null_mut(),
+        tracking: false,
+        finals: Vec::new(),
+        layered: false,
+        coverage: Vec::new(),
+        pending: false,
+        first_frame: FirstFrame::default(),
+        fade: None,
+        aero: None,
+        blinks: Default::default(),
+    };
+    // (never alone: the Start menu it belongs to must still be open)
+    let stands = with_app(|app| {
+        let stands = app.menus.get(level).is_some_and(|p| p.hwnd == parent_hwnd);
+        if stands {
+            app.menus.push(popup);
+        }
+        stands
+    });
+    if stands != Some(true) {
+        crate::glass::let_in(hwnd);
+        // SAFETY: our own window, never shown.
+        unsafe { DestroyWindow(hwnd) };
+        return;
+    }
+    // SAFETY: our own window, shown without taking the focus from the Start menu.
+    unsafe { ShowWindow(hwnd, SW_SHOWNA) };
+    crate::monitor_lines::raise();
+}
+
+/// The right button came up at (x, y) of the menu window `hwnd`: the menu on the item there; an open one
+/// goes first. On the item menu itself nothing.
+fn right_click(hwnd: HWND, x: i32, y: i32) {
+    let Some(level) = level_of(hwnd) else { return };
+    if item_menu_level() == Some(level) {
+        return;
+    }
+    close_item_menu();
+    if let Some(index) = entry_at(hwnd, x, y)
+        && let Some(rect) = with_app(|app| app.menus.get(level).map(|p| p.rect)).flatten()
+    {
+        open_item_menu(level, index, Some((rect.x + x, rect.y + y)));
+    }
+}
+
+/// Whether the left button's release over the menu window `hwnd` belongs to an item menu and chooses
+/// nothing: its press only closed one, or it went down on one that is still open and came up over the
+/// Start menu behind it (the review of 2026-12-24, 1: the program under the release started).
+fn release_was_the_item_menus(hwnd: HWND) -> bool {
+    PRESS_CLOSED_ITEM_MENU.with(|c| c.take()) || item_menu_level().is_some_and(|item| level_of(hwnd) != Some(item))
+}
+
+/// Shift+F10 or the menu key: the menu on the entry chosen in the deepest menu.
+fn menu_key() {
+    if item_menu_level().is_some() {
+        return;
+    }
+    if let Some((level, index)) = deepest().and_then(|l| with_app(|app| Some((l, app.menus.get(l)?.menu.hover?))).flatten()) {
+        open_item_menu(level, index, None);
+    }
+}
+
+/// Entry `index` of the item menu `of` chosen.
+fn choose_item(of: StartItemOf, index: usize) {
+    use bevel_core::start_item::{Command, Kind as Item_};
+    let Some(command) = of.item.command_at(index) else { return };
+    if with_app(|app| matches!(app.menus.first().map(|p| &p.kind), Some(Kind::Test(_)) | None)).unwrap_or(true) {
+        close(true);
+        log(&format!("test long menu: {command:?} chosen in the item menu (it does nothing)"));
+        return;
+    }
+    let found = &of.item.found;
+    match (command, found.kind) {
+        // A folder of 7's and Vista's All Programs opens or closes in the list; the Start menu stays.
+        (Command::Expand, _) => {
+            close_item_menu();
+            let row = with_app(|app| {
+                let list = app.menus.get(of.level)?.menu.seven_list.as_ref()?;
+                let row = list.rows.get(of.index).filter(|r| r.folder)?;
+                let same = app.start_programs.folder_at(&row.path).is_some_and(|f| f.name == found.name && f.dirs == found.dirs);
+                same.then_some(of.index)
+            })
+            .flatten();
+            if let Some(row) = row {
+                seven_toggle(of.level, row, None);
+            }
+        }
+        // As a click on the item: the program by its own path, the right column's place by its entry.
+        (Command::Open, Item_::Program | Item_::Often) => {
+            crate::often::count(&found.name, &found.target);
+            open_entry(found.target.clone(), false);
+        }
+        (Command::Open, Item_::Pinned) => open_entry(found.target.clone(), false),
+        (Command::Open, Item_::Documents | Item_::Person | Item_::Computer | Item_::ControlPanel) => {
+            close_item_menu();
+            if start_item_at(of.level, of.index).as_ref() == Some(found) {
+                choose(of.level, of.index);
+            }
+        }
+        // What starts something does so while the vanished menu still has the focus (so that it may
+        // come to the front); the rest once the window that was in front has it back.
+        _ if crate::start_item::opens_something(command) => {
+            let menus = vanish();
+            crate::start_item::run(command, &of.item);
+            destroy(menus);
+        }
+        _ => {
+            close(true);
+            crate::start_item::run(command, &of.item);
+        }
+    }
+}
+
 /// Which of the Start menu's long menus `kind` is (`start::long_rule`).
 fn long_kind(kind: &Kind) -> LongKind {
     match kind {
@@ -1937,6 +2232,10 @@ fn choose(level: usize, index: usize) {
         log(&format!("test long menu: entry {index} of level {} chosen (it starts nothing)", path.len()));
         return;
     }
+    if let Kind::StartItem(of) = kind {
+        choose_item(*of, index);
+        return;
+    }
     let action = match kind {
         Kind::BarMenu(..) | Kind::BarOwn(_) => {
             let entry = match kind {
@@ -2229,8 +2528,8 @@ fn choose(level: usize, index: usize) {
             Some(target) => Action::QuickItem(target, bevel_core::quick_launch::IconEntry::Open),
             None => return,
         },
-        // Handled above (it starts nothing).
-        Kind::Test(_) => return,
+        // Handled above (the test menu starts nothing).
+        Kind::Test(_) | Kind::StartItem(_) => return,
         Kind::Language(front, languages) => match languages.get(index) {
             Some(&hkl) => Action::Language(front, hkl),
             None => return,
@@ -2390,6 +2689,10 @@ fn mouse_move(hwnd: HWND, x: i32, y: i32) {
     let Some(level) = level_of(hwnd) else {
         return;
     };
+    // Under an item menu the Start menu does not follow the pointer (the item stays lit).
+    if item_menu_level().is_some_and(|item| level < item) {
+        return;
+    }
     let arm = with_app(|app| match app.menus.get_mut(level) {
         Some(popup) if !popup.tracking => {
             popup.tracking = true;
@@ -2551,6 +2854,9 @@ fn hover_settled(hwnd: HWND) {
     let Some(level) = level_of(hwnd) else {
         return;
     };
+    if item_menu_level().is_some() {
+        return; // nothing opens or closes under an item menu
+    }
     let Some((hover, is_submenu, open_for)) = with_app(|app| {
         let popup = app.menus.get(level)?;
         let hover = popup.menu.hover;
@@ -3137,6 +3443,8 @@ fn access_key(ch: char, alt: bool) {
 }
 
 thread_local! {
+    /// The press of the left button only closed an item menu: its release chooses nothing.
+    static PRESS_CLOSED_ITEM_MENU: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Windows 7's All Programs: its scroll bar's thumb held by the pointer (the menu's window and
     /// the pointer's distance from the thumb's top).
     static SEVEN_DRAG: std::cell::Cell<Option<(HWND, i32)>> = const { std::cell::Cell::new(None) };
@@ -3714,13 +4022,26 @@ pub unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
         // its scroll bar and the wheel.
         WM_LBUTTONDOWN => {
             let (x, y) = point(lparam);
-            if !seven_box_press(hwnd, x, y) {
+            // A click elsewhere in the Start menu closes the item menu, and only it.
+            let closes = item_menu_level().is_some_and(|item| level_of(hwnd) != Some(item)) && close_item_menu();
+            PRESS_CLOSED_ITEM_MENU.with(|c| c.set(closes));
+            if !closes && !seven_box_press(hwnd, x, y) {
                 seven_scroll_press(hwnd, x, y);
             }
             return 0;
         }
+        // The right-click menu on an item of the Start menu (GitHub issue 95), as the button comes up;
+        // in every other menu the right button does nothing, as before.
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_RBUTTONUP => {
+            let (x, y) = point(lparam);
+            right_click(hwnd, x, y);
+            return 0;
+        }
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_CONTEXTMENU => return 0,
         WM_MOUSEWHEEL => {
-            seven_wheel(hwnd, (wparam >> 16) as u16 as i16);
+            if item_menu_level().is_none() {
+                seven_wheel(hwnd, (wparam >> 16) as u16 as i16);
+            }
             return 0;
         }
         WM_MOUSELEAVE => {
@@ -3757,6 +4078,7 @@ pub unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             caret_tick(hwnd);
             return 0;
         }
+        WM_LBUTTONUP if release_was_the_item_menus(hwnd) => return 0,
         WM_LBUTTONUP => {
             let (x, y) = point(lparam);
             // The bar is in the layout's pixels, as the press finds it (an outside review of
@@ -3787,6 +4109,18 @@ pub unsafe extern "system" fn menu_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
         }
         WM_MENU_GLASS => {
             seven_glass_read(hwnd);
+            return 0;
+        }
+        WM_KEYDOWN if wparam as u16 == VK_APPS => {
+            menu_key();
+            return 0;
+        }
+        // Shift+F10 (F10 comes as a system key).
+        windows_sys::Win32::UI::WindowsAndMessaging::WM_SYSKEYDOWN
+            // SAFETY: a plain query of this thread's keyboard state.
+            if wparam as u16 == VK_F10 && unsafe { GetKeyState(i32::from(VK_SHIFT)) } < 0 =>
+        {
+            menu_key();
             return 0;
         }
         WM_KEYDOWN => {

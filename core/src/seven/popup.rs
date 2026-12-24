@@ -20,7 +20,8 @@
 //!
 //! PROVISIONAL: past 200% every measured length goes on by its last step; the row under the
 //! pointer across the whole entry (no capture shows one); the access keys' underline;
-//! only Explorer has its bold default action; the menu's shadow (Windows draws it outside
+//! only Explorer's menus and the Start menu items' (Vista's too: its PC's captures of 2026-12-24) have
+//! their bold default action; the menu's shadow (Windows draws it outside
 //! the menu's window) is not drawn; the see-through corners of the list and the tooltip
 //! stand over a fixed colour.
 
@@ -174,7 +175,7 @@ pub fn layout(menu: &Menu, dpi: Dpi) -> MenuLayout {
         .map(|e| {
             let (text, shortcut) = e.parts();
             let (name, _) = split_access_key(text);
-            let label = if e.bold && menu.explorer_bold && !menu.vista {
+            let label = if e.bold && menu.explorer_bold {
                 crate::text::segoe_bold(dpi.segoe_px()).measure(&name)
             } else if translated { super::menu::label_width(&name) } else { font.measure(&name) };
             label + shortcut.map_or(0, |s| font.measure(s) + 16)
@@ -284,7 +285,7 @@ pub fn paint(fb: &mut Framebuffer, menu: &Menu, l: &MenuLayout, dpi: Dpi) {
             _ => TEXT,
         };
         let (text, shortcut) = e.parts();
-        let font = if e.bold && menu.explorer_bold && !menu.vista { crate::text::segoe_bold(dpi.segoe_px()) } else { font };
+        let font = if e.bold && menu.explorer_bold { crate::text::segoe_bold(dpi.segoe_px()) } else { font };
         let y = text_top(font, r.y, r.h, TEXT_DY);
         draw_label(fb, font, g.text_x, y, text, color, menu.show_keys);
         if let Some(s) = shortcut {

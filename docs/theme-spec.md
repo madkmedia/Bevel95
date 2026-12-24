@@ -1260,6 +1260,47 @@ Read off the Reference PCs at 800x600 True Color (`private/reference/refs/vm/<er
   94ADCE, 000000 183152, C6C6C6 7B94B5).
 - Create Shortcut: "Shortcut to Test text" (the shown name), selected, in the next free cell.
 
+## The menu on a Start menu item
+Read off the Reference PCs (2026-12-24; 98 and 2000 also 2026-11-23), `core/src/start_item.rs`; compared by
+`core/tests/start_items.rs`. The kept entries in bold; "-" a line.
+- **95**: none: a right click only lights the entry. 3.1: none.
+- **98**, a program: **Open** (the default, bold), Quick View - Send To - **Cut, Copy** - **Create Shortcut, Delete** -
+  **Properties**; a folder: **Open, Explore**, Find... - Send To - **Cut, Copy** - **Create Shortcut, Delete** -
+  **Properties**. No Rename and no Sort by Name.
+- **2000**, a program: **Open** - Send To - **Cut, Copy** - **Create Shortcut, Delete, Rename** - Sort by Name,
+  **Properties**; a folder (in both Start Menu folders: with **Open All Users, Explore All Users**): **Open, Explore** -
+  **Delete, Rename** - Sort by Name, **Properties**.
+- **XP**, a program: **Open**, Run as..., **Pin to Start menu** (pinned: **Unpin from Start menu**) - Send To - **Cut, Copy**
+  - **Create Shortcut, Delete, Rename** - Sort by Name, **Properties**; a folder as 2000's; a pinned or often used row:
+  **Open**, Run as..., **Pin / Unpin** - Send To - **Copy** - Remove from This List, **Rename** - **Properties**; My
+  Documents: **Open, Explore**, Search... - Copy - Show on Desktop, Rename - **Properties**; My Computer: **Open, Explore**,
+  Search..., Manage - Map / Disconnect Network Drive... - Show on Desktop, Rename - **Properties**; Control Panel:
+  **Open, Explore**.
+- **Vista**, a program: **Open, Run as administrator, Open file location**, Pin to Start Menu, **Add to Quick Launch** - Send
+  To - **Cut, Copy** - **Delete, Rename** - **Properties**; an often used row: **Open, Open file location, Run as
+  administrator**, Pin to Start Menu, **Add to Quick Launch** - Send To - **Copy** - Remove from this list, **Rename** -
+  **Properties**; a folder: **Expand** (the default) - Search..., **Explore, Open** - Share... - Send To - **Cut, Copy** -
+  **Delete, Rename** - **Properties**; in both: **Expand** - **Open, Open All Users, Explore, Explore All Users** - Delete,
+  Rename - **Properties**; Documents: **Open, Explore**, Search... - Share... - Send To - Copy - Rename - **Properties**;
+  the person's name: **Open, Explore** - Copy - Show on Desktop; Computer as XP's; Control Panel: **Open** - Show on Desktop.
+- **7**, a program: **Open, Run as administrator, Open file location, Pin to Taskbar** (**Unpin from Taskbar**), Pin to Start
+  Menu - Restore previous versions - Send to - **Cut, Copy** - **Delete, Rename** - **Properties**; an often used row:
+  **Open, Run as administrator** - **Pin to Taskbar**, Pin to Start Menu - Remove from this list - **Properties**; a
+  folder: **Expand** - **Open** - Share with, Restore previous versions, Include in library - Send to - **Cut, Copy** -
+  **Delete, Rename** - **Properties**; in both: **Expand** - **Open, Open all users, Explore, Explore all users** - Delete,
+  Rename - **Properties**; Documents: **Open** - Share with, Don't show in navigation pane - Send to - Copy - Rename -
+  **Properties**; Computer: **Open**, Manage - ... - **Properties**; Control Panel: **Open** - Show on Desktop.
+- **Dress**: each look's popup menu, exactly (98, 2000, XP: 0 differing pixels; Vista, 7: 0 outside the letters, whose
+  shades differ by up to 52 levels as in every 7 menu; Vista's bold is 3 wider than the stored one). Vista and 7 show a
+  shield beside Run as administrator (and beside Rename and Delete of an all-users item): not drawn.
+- **Place**: the menu's corner at the pointer; flipped up where it does not fit: 98 and 2000 on the whole screen, XP to 7 above the
+  taskbar. The item stays lit, its submenu stays open behind. By Shift+F10 (2000, XP): under a folder's entry, 2 in;
+  beside the menu for a program, foot level with the entry's; on a row of XP's Start menu 26 in, from its middle.
+  Access keys show only then (98: always).
+- **Rename** (2000, XP; the same window): 347 x 114 (XP 121), "&New name:" at 14, 37, the field 87, 33, 245 x 23 with its
+  text at 93, 36, OK 177, 76 and Cancel 258, 76, each 75 x 23. 2000 exact; XP 30 pixels of the caption's letters by one
+  level. Vista and 7 renamed inside the list.
+
 ## The extension warning
 Read off the Reference PCs at 800x600 True Color (`private/reference/refs/vm/<era>-truecolor-renext-*`,
 2026-11-12, `private/probes/rename-ext/r.ps1`; extensions shown: 95 My Computer > View > Options >

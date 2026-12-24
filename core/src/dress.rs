@@ -58,6 +58,8 @@ pub enum Window {
     Confirm,
     RenameWarning,
     Message,
+    /// Rename on a Start menu item (`start_item::rename`).
+    RenameItem,
     /// The speaker's volume control (2000's classic slider, or 7's flyout).
     VolumeControl,
     /// Help for Bevel95's own programs (the shared viewer).
@@ -142,13 +144,14 @@ pub fn under(style: BarStyle, window: Window, basic: bool) -> Dress {
         ),
         // The bar's own questions and messages (Quick Launch's Delete, the Size question, the notice
         // that settings.txt could not be saved): in the style's frame (`confirm_window::place`).
-        W::Confirm | W::Message => own,
+        // The Start menu's Rename: a window here, where Vista and 7 renamed inside the list.
+        W::Confirm | W::Message | W::RenameItem => own,
         W::RenameWarning => Dress::Unreachable("only the classic desktop's rename: no classic desktop under 7 and Vista"),
     }
 }
 
 /// Every window of the table.
-pub const ALL: [Window; 33] = [
+pub const ALL: [Window; 34] = [
     Window::About,
     Window::QuickSearch,
     Window::Welcome,
@@ -180,6 +183,7 @@ pub const ALL: [Window; 33] = [
     Window::Confirm,
     Window::RenameWarning,
     Window::Message,
+    Window::RenameItem,
     Window::VolumeControl,
     Window::Help,
 ];

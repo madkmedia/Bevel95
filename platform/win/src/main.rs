@@ -89,6 +89,7 @@ mod seven_volume;
 mod wifi;
 mod seven_store;
 mod start_failure;
+mod start_item;
 mod start_menu;
 mod status;
 mod tip;

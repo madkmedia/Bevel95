@@ -259,6 +259,26 @@ pub fn delete(targets: Vec<Target>) {
     delete_paths(paths, true);
 }
 
+/// `delete` of one item (after Yes in the look's question), first asking `still_same(path)` on the
+/// delete's own thread whether the item is still the one the question named; `then` hears, on the
+/// calling (window's) thread, whether it is gone. False when nothing was started (`then` is dropped).
+pub fn delete_checked(target: Target, still_same: impl FnOnce(&str) -> bool + Send + 'static, then: impl FnOnce(bool) + 'static) -> bool {
+    if !target.is_file() {
+        return false;
+    }
+    on_thread_then("start menu delete", move || delete_if(&target.id, still_same, |p| delete_now(vec![p], true)), then)
+}
+
+/// `delete_checked`'s work: `delete` on `path` only when `still_same` says yes; whether it is gone.
+fn delete_if(path: &str, still_same: impl FnOnce(&str) -> bool, delete: impl FnOnce(PathBuf)) -> bool {
+    if !still_same(path) {
+        log("Delete not started: the item is gone or another is in its place");
+        return false;
+    }
+    delete(PathBuf::from(path));
+    free_now(path)
+}
+
 /// The files to the Recycle Bin (`record`: as a step Undo can take back; Undo Copy's own delete
 /// is not one).
 pub(crate) fn delete_paths(paths: Vec<PathBuf>, record: bool) {
@@ -1156,26 +1176,39 @@ pub fn create_shortcuts(targets: &[Target], dir: PathBuf, made: impl FnOnce(Stri
 /// names it (the program's own name, no "Shortcut to"; "name (2)" when taken), on a thread of its
 /// own; `naming` gets each path it is about to be written at, before the file exists (so whoever
 /// watches the folder never sees it unannounced), and may get a second if the first was taken.
+/// When `to` is itself a shortcut (a Start menu item pinned from its right-click menu), a copy of it,
+/// with its arguments and its picture.
 pub fn create_named_shortcut(dir: PathBuf, name: String, to: String, naming: impl Fn(String) + Send + 'static) {
     on_thread("pinned shortcut", move || {
-        let clean: String = name.chars().map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c }).collect();
-        for _ in 0..100 {
-            let link = dir.join(bevel_core::desktop::new_name(&clean, ".lnk", |n| dir.join(n).symlink_metadata().is_ok()));
-            naming(link.to_string_lossy().into_owned());
-            match save_link_new(&link, &LinkTo::Path(to.clone())) {
-                Ok(()) => {
-                    log("a program was pinned (its shortcut made)");
-                    break;
-                }
-                Err(NewFile::Taken) => continue,
-                Err(NewFile::Failed(e)) => {
-                    log(&format!("a program's shortcut could not be made ({e})"));
-                    break;
-                }
-            }
+        match named_shortcut(&dir, &name, &to, &naming) {
+            Ok(_) => log("a program was pinned (its shortcut made)"),
+            Err(e) => log(&format!("a program's shortcut could not be made ({e})")),
         }
         changed();
     });
+}
+
+/// `create_named_shortcut` on this thread: the new shortcut's path.
+fn named_shortcut(dir: &Path, name: &str, to: &str, naming: &dyn Fn(String)) -> Result<PathBuf, String> {
+    let clean: String = name.chars().map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c }).collect();
+    let bytes = match Path::new(to).extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
+        true => Some(std::fs::read(to).map_err(|e| format!("the shortcut to copy could not be read (error {})", e.raw_os_error().unwrap_or(0)))?),
+        false => None,
+    };
+    for _ in 0..100 {
+        let link = dir.join(bevel_core::desktop::new_name(&clean, ".lnk", |n| dir.join(n).symlink_metadata().is_ok()));
+        naming(link.to_string_lossy().into_owned());
+        let made = match &bytes {
+            Some(bytes) => write_new(&link, bytes),
+            None => save_link_new(&link, &LinkTo::Path(to.to_string())),
+        };
+        match made {
+            Ok(()) => return Ok(link),
+            Err(NewFile::Taken) => continue,
+            Err(NewFile::Failed(e)) => return Err(e),
+        }
+    }
+    Err(String::from("no free name"))
 }
 
 /// Paste Shortcut: a shortcut in `dir` to each file on the clipboard.
@@ -1606,6 +1639,44 @@ mod tests {
                 assert_eq!(bytes, std::fs::read(&old_link).unwrap(), "a shortcut's shortcut is a copy of it");
             }
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The Start menu's Delete and pinning (GitHub issue 95), on made-up files: another file in the
+    /// item's place is never deleted, the item itself is; a shortcut is pinned as a copy of it under
+    /// its own name, a taken name left alone.
+    #[test]
+    fn a_start_menu_item_is_deleted_only_while_it_is_the_same_and_pinned_as_a_copy() {
+        let dir = crate::undo::tests::scratch("start item");
+        let item = dir.join("Bevel95 test program.lnk");
+        std::fs::write(&item, b"first").unwrap();
+        let path = item.to_string_lossy().into_owned();
+        let was = crate::undo::identity_of(&path);
+        assert!(was.is_some(), "the scratch folder's volume keeps identities");
+        let same = |p: &str| crate::undo::identity_of(p) == was;
+        // Another file took its place while the question waited (the first kept, so that its number
+        // is not given out again).
+        std::fs::rename(&item, dir.join("Bevel95 test moved away.lnk")).unwrap();
+        std::fs::write(&item, b"another").unwrap();
+        assert!(!delete_if(&path, same, |_| panic!("the other file is never handed on")));
+        assert_eq!(std::fs::read(&item).unwrap(), b"another");
+        // The item itself.
+        std::fs::remove_file(&item).unwrap();
+        std::fs::rename(dir.join("Bevel95 test moved away.lnk"), &item).unwrap();
+        assert!(delete_if(&path, same, |p| std::fs::remove_file(p).unwrap()));
+        assert!(!delete_if(&path, same, |_| panic!("gone: nothing is handed on")));
+
+        std::fs::write(&item, b"L arguments and picture").unwrap();
+        let pins = dir.join("Bevel95 test pins");
+        std::fs::create_dir_all(&pins).unwrap();
+        let named = std::cell::RefCell::new(Vec::new());
+        let first = named_shortcut(&pins, "A: name", &path, &|p| named.borrow_mut().push(p)).unwrap();
+        assert_eq!(first, pins.join("A_ name.lnk"));
+        assert_eq!(std::fs::read(&first).unwrap(), std::fs::read(&item).unwrap());
+        assert_eq!(*named.borrow(), [first.to_string_lossy().into_owned()], "announced before it was written");
+        std::fs::write(&first, b"changed").unwrap();
+        assert_eq!(named_shortcut(&pins, "A: name", &path, &|_| {}).unwrap(), pins.join("A_ name (2).lnk"));
+        assert_eq!(std::fs::read(&first).unwrap(), b"changed");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -277,3 +277,25 @@ Open Volume &Mixer = Öppna &volymmixern
 &Minimize All Windows = &Minimera alla fönster
 &Undo Minimize All = &Ångra minimera alla
 &Undo Tile = &Ångra ordna fönster
+
+# The right-click menu on a Start menu item
+&Explore = Utf&orska
+Exp&and = Fäll &ut
+Coll&apse = &Fäll ihop
+O&pen All Users = Öppna för &alla användare
+O&pen all users = Öppna för &alla användare
+E&xplore All Users = Utforska för a&lla användare
+E&xplore all users = Utforska för a&lla användare
+Run as &administrator = Kör som &administratör
+Open f&ile location = Öppna f&ilsökvägen
+Pin to Tas&kbar = Fäst i Akti&vitetsfältet
+Unpin from Tas&kbar = Ta bort från Akti&vitetsfältet
+P&in to Start menu = Fäst på &Start-menyn
+Unp&in from Start menu = Ta bort från &Start-menyn
+Add to &Quick Launch = Lägg till i S&nabbstart
+Cu&t = Kli&pp ut
+&Copy = &Kopiera
+Create &Shortcut = Skapa &genväg
+Rena&me = &Byt namn
+Rename = Byt namn
+&New name: = &Nytt namn:

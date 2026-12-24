@@ -649,6 +649,30 @@ pub fn often_counted(text: &str, name: &str, target: &str) -> String {
     lines.iter().map(|(n, name, target)| format!("{n}\t{name}\t{target}\n")).collect()
 }
 
+/// `target` below the folder `dir`, or `dir` itself: what follows it.
+fn below<'a>(target: &'a str, dir: &str) -> Option<&'a str> {
+    let head = target.get(..dir.len()).filter(|h| h.eq_ignore_ascii_case(dir))?;
+    let rest = &target[head.len()..];
+    (rest.is_empty() || rest.starts_with('\\')).then_some(rest)
+}
+
+/// The file's text after the shortcut or folder `from` was renamed to `to` from the Start menu: its
+/// lines start the file at its new place. `name`: a shortcut's new name (a folder's shortcuts keep
+/// theirs).
+pub fn often_renamed(text: &str, from: &str, to: &str, name: Option<&str>) -> String {
+    let line = |(n, old, target): (u32, String, String)| match below(&target, from) {
+        Some(rest) => format!("{n}\t{}\t{to}{rest}\n", name.unwrap_or(&old)),
+        None => format!("{n}\t{old}\t{target}\n"),
+    };
+    often_lines(text).into_iter().map(line).collect()
+}
+
+/// The file's text after the shortcut or folder `gone` was deleted from the Start menu: nothing of it
+/// is listed any more.
+pub fn often_without(text: &str, gone: &str) -> String {
+    often_lines(text).into_iter().filter(|(_, _, t)| below(t, gone).is_none()).map(|(n, name, t)| format!("{n}\t{name}\t{t}\n")).collect()
+}
+
 /// Whether `target` is a program for the often-used list (a shortcut, a program file, an app of
 /// Windows' own list): never a document or a folder that Quick Search also lists (the review of
 /// brief 112, finding 7).
@@ -677,6 +701,23 @@ pub fn often_top(text: &str, n: usize) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A shortcut or folder renamed or deleted from the Start menu (GitHub issue 95): its lines follow
+    /// it or go; a neighbour whose name only begins the same stays.
+    #[test]
+    fn the_often_used_list_follows_a_rename_and_a_delete() {
+        let text = "5\tPaint\tC:\\s\\Kit\\Paint.lnk\n2\tNotes\tC:\\s\\Kit two\\Notes.lnk\n1\tPlay\tC:\\s\\Kit\\More\\Play.lnk\n";
+        assert_eq!(
+            often_renamed(text, "c:\\s\\kit\\paint.lnk", "C:\\s\\Kit\\Draw.lnk", Some("Draw")),
+            "5\tDraw\tC:\\s\\Kit\\Draw.lnk\n2\tNotes\tC:\\s\\Kit two\\Notes.lnk\n1\tPlay\tC:\\s\\Kit\\More\\Play.lnk\n"
+        );
+        assert_eq!(
+            often_renamed(text, "C:\\s\\Kit", "C:\\s\\Box", None),
+            "5\tPaint\tC:\\s\\Box\\Paint.lnk\n2\tNotes\tC:\\s\\Kit two\\Notes.lnk\n1\tPlay\tC:\\s\\Box\\More\\Play.lnk\n"
+        );
+        assert_eq!(often_without(text, "C:\\s\\Kit"), "2\tNotes\tC:\\s\\Kit two\\Notes.lnk\n");
+        assert_eq!(often_without(text, "C:\\s\\Kit\\Paint"), text, "a file's name without its ending is another");
+    }
 
     /// The often-used list: counted, the most first, at most the six asked for; a broken line is
     /// left out; a program counted again keeps one line.

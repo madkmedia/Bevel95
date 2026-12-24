@@ -605,6 +605,21 @@ pub fn programs_added(places: &[String], menu_shows: Shown) {
     follow::<true>(places, menu_shows);
 }
 
+/// A program or folder was renamed or deleted from the Start menu (GitHub issue 95): an open window's
+/// list (if read) is read again, keeping its ticks and its choice.
+pub fn programs_reread() {
+    fn follow<const OWN: bool>() {
+        kit::update::<SheetHost<OWN>>(|h| {
+            let p = &mut h.form.props;
+            if p.programs.loaded {
+                p.refresh_programs(start_menu::program_rows(p.era));
+            }
+        });
+    }
+    follow::<false>();
+    follow::<true>();
+}
+
 /// The desktop's own menu switched Bevel95's desktop off: an open Bevel95 Settings window
 /// shows that (so its OK or Apply does not switch it back on).
 pub fn desktop_changed(on: bool) {

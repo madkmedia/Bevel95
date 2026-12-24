@@ -191,6 +191,78 @@ pub fn places_of(files: &[PathBuf]) -> Vec<String> {
     places
 }
 
+/// The place in the menu of the folder read from `dir` alone (`Folder::dirs`), as programs.txt names
+/// it.
+pub fn folder_place(dir: &str) -> Option<String> {
+    fn walk(folder: &Folder, above: &str, dir: &str) -> Option<String> {
+        folder.folders.iter().find_map(|inner| {
+            let place = if above.is_empty() { inner.name.clone() } else { format!("{above}\\{}", inner.name) };
+            if inner.dirs.len() == 1 && inner.dirs[0].eq_ignore_ascii_case(dir) { Some(place) } else { walk(inner, &place, dir) }
+        })
+    }
+    walk(&all_programs(), "", dir)
+}
+
+/// programs.txt after the program or folder at the place `from` got the name `name` (renamed from the
+/// Start menu, GitHub issue 95): what was ticked stays ticked under the new name. Nothing without a
+/// list. Returns the new place of a program that is ticked in the list.
+pub fn rename_ticks(from: &str, name: &str, folder: bool) -> Option<String> {
+    let to = match from.rsplit_once('\\') {
+        Some((above, _)) => format!("{above}\\{name}"),
+        None => name.to_string(),
+    };
+    change_ticks(|text| bevel_core::programs::ticked_text_renamed(text, from, &to, folder));
+    (!folder && ticked_programs().is_some_and(|t| t.contains(&to))).then_some(to)
+}
+
+/// programs.txt with the program at `place` ticked as well (a shortcut made from the Start menu shows
+/// in it). Nothing without a list: every program counts as ticked then.
+pub fn tick_too(place: &str) {
+    change_ticks(|text| bevel_core::programs::ticked_text_with(text, place));
+}
+
+fn change_ticks(f: impl FnOnce(&str) -> String) {
+    use bevel_winkit::state_file;
+    let path = ticked_file();
+    let Some(old) = state_file::read(&path).text() else { return };
+    let new = f(&old);
+    if new != old
+        && let Err(e) = state_file::save(&path, &new)
+        && !state_file::is_read_only(&e)
+    {
+        crate::log::log(&format!("could not save the ticked programs to {}: {e}", crate::log::path_kind(&path)));
+    }
+}
+
+/// The folder on the disk that an entry of the Start menu's right column stands for (My Documents, My
+/// Pictures, My Music; 7's and Vista's the same), as Windows names it; `None` for any other entry.
+pub fn column_folder(item: bevel_core::xp_start::Item) -> Option<String> {
+    use bevel_core::xp_start::{Item, Right};
+    use windows_sys::Win32::UI::Shell::{FOLDERID_Music, FOLDERID_Pictures};
+    let dir = match item {
+        Item::Right(Right::MyDocuments) => documents_folder(),
+        Item::Right(Right::MyPictures) => known_folder(&FOLDERID_Pictures),
+        Item::Right(Right::MyMusic) => known_folder(&FOLDERID_Music),
+        _ => None,
+    };
+    dir.map(|d| d.display().to_string())
+}
+
+/// The two Programs folders of the Start Menu: the person's, the all-users one.
+pub fn programs_folders() -> (Option<PathBuf>, Option<PathBuf>) {
+    (known_folder(&FOLDERID_Programs), known_folder(&FOLDERID_CommonPrograms))
+}
+
+/// Whether Windows itself counts on the folder `dir` being where it is: the Startup folders (what is
+/// in them starts with Windows) and the Administrative Tools folders.
+pub fn windows_counts_on(dir: &str) -> bool {
+    use windows_sys::Win32::UI::Shell::{FOLDERID_AdminTools, FOLDERID_CommonAdminTools, FOLDERID_CommonStartup, FOLDERID_Startup};
+    [&FOLDERID_Startup, &FOLDERID_CommonStartup, &FOLDERID_AdminTools, &FOLDERID_CommonAdminTools]
+        .into_iter()
+        .filter_map(known_folder)
+        .any(|p| p.display().to_string().eq_ignore_ascii_case(dir))
+}
+
 /// The list of Bevel95 Settings' Programs page: every program found on this PC, ticked as
 /// programs.txt says (all of them while there is no such file), each with its picture.
 pub fn program_rows(era: Era) -> Vec<Row> {
@@ -645,7 +717,8 @@ fn read_into(root: &mut Folder, dir: &Path, path: &mut Vec<String>) {
             };
             path.push(shown);
             let names: Vec<&str> = path.iter().map(String::as_str).collect();
-            root.folder_mut(&names); // so an empty folder still shows
+            // (so an empty folder still shows; where it is, for its right-click menu)
+            root.folder_mut(&names).dirs.push(entry_path.display().to_string());
             read_into(root, &entry_path, path);
             path.pop();
         } else if has_extension(&entry_path, &PROGRAM_EXTENSIONS) {

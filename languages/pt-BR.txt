@@ -277,3 +277,25 @@ Open Volume &Mixer = Abrir o &Mixer de Volume
 &Minimize All Windows = Mi&nimizar todas as janelas
 &Undo Minimize All = &Desfazer minimizar tudo
 &Undo Tile = &Desfazer lado a lado
+
+# The right-click menu on a Start menu item
+&Explore = Ex&plorar
+Exp&and = E&xpandir
+Coll&apse = Recol&her
+O&pen All Users = Abrir para t&odos os usuários
+O&pen all users = Abrir para t&odos os usuários
+E&xplore All Users = Explorar para todos os &usuários
+E&xplore all users = Explorar para todos os &usuários
+Run as &administrator = Executar como a&dministrador
+Open f&ile location = Abrir &local do arquivo
+Pin to Tas&kbar = Fixar na &barra de tarefas
+Unpin from Tas&kbar = Desafixar da &barra de tarefas
+P&in to Start menu = Fixar no menu &Iniciar
+Unp&in from Start menu = Desafixar do menu &Iniciar
+Add to &Quick Launch = Adicionar à I&nicialização Rápida
+Cu&t = Recor&tar
+&Copy = &Copiar
+Create &Shortcut = Criar atal&ho
+Rena&me = Reno&mear
+Rename = Renomear
+&New name: = &Novo nome:

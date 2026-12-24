@@ -2294,16 +2294,7 @@ fn run_desktop_command_now(code: usize, by_keyboard: bool, ticket: u32) {
         }
         Some(Open) => targets.into_iter().for_each(|t| desktop::open_item(t.id)),
         Some(Explore) => crate::file_ops::explore(&targets),
-        Some(ItemProperties) => {
-            // The one way in (`file_props::route`): files and folders open the look's own window in
-            // the folder windows' program; Shift, the XP and 7 styles and everything else Windows'.
-            let classic = with_app(|app| app.bar_style == bevel_core::theme::BarStyle::Classic).unwrap_or(false);
-            bevel_winkit::file_props::route(&targets, classic, |mine| {
-                if !bevel_winkit::file_props::ask_folders_program(&mine, by_keyboard) {
-                    crate::file_ops::properties(&mine);
-                }
-            });
-        }
+        Some(ItemProperties) => item_properties(&targets, by_keyboard),
         Some(Cut | Copy) => {
             let cut = command == Some(Cut);
             if let Some(seq) = crate::file_ops::put_on_clipboard(bar, &targets, cut) {
@@ -2359,6 +2350,18 @@ fn run_desktop_command_now(code: usize, by_keyboard: bool, ticket: u32) {
         // Only a drive in a folder window has it (the desktop shows no drives).
         Some(DesktopCommand::UnlockDrive) | None => {}
     }
+}
+
+/// Properties of a desktop icon's or a Start menu item's files. The one way in (`file_props::route`):
+/// files and folders open the look's own window in the folder windows' program; Shift, the XP and 7
+/// styles and everything else Windows'.
+pub fn item_properties(targets: &[crate::file_ops::Target], by_keyboard: bool) {
+    let classic = with_app(|app| app.bar_style == bevel_core::theme::BarStyle::Classic).unwrap_or(false);
+    bevel_winkit::file_props::route(targets, classic, |mine| {
+        if !bevel_winkit::file_props::ask_folders_program(&mine, by_keyboard) {
+            crate::file_ops::properties(&mine);
+        }
+    });
 }
 
 /// Re-reads the taskbar windows and rebuilds the buttons; repaints if anything changed.
@@ -6721,6 +6724,7 @@ fn set_size(bar: HWND, scale: Scale) {
     if with_app(|app| app.size_asking.forget()).unwrap_or(false) {
         bevel_winkit::confirm::close_asked();
     }
+    crate::start_item::close_rename();
     // The size of the bar style in use, in its own line (the owner, 2026-11-25).
     let style = with_app(|app| {
         app.scale_setting = Some(scale);
@@ -6872,6 +6876,7 @@ fn set_era_saving(bar: HWND, era: Era, style: theme::BarStyle, save: bool) {
     // action with it: nothing is done); menus are already closed.
     dialogs::close();
     bevel_winkit::confirm::close_asked();
+    crate::start_item::close_rename();
     let widest = widest_time(&regular);
     // The setting, not whether the band shows (under XP it never shows: the review of brief 112,
     // finding 1, an open Settings window was told "off" and saved it).
@@ -6987,6 +6992,7 @@ fn set_colors(bar: HWND, depth: Depth) {
     // Quick Launch's (nothing of it is done); menus are already closed.
     dialogs::close();
     bevel_winkit::confirm::close_asked();
+    crate::start_item::close_rename();
     with_app(|app| {
         app.colors = depth;
         app.theme = next;
@@ -7199,6 +7205,7 @@ fn on_destroy(bar: HWND) {
     // A question of Quick Launch's goes too, doing nothing (with a file job still running the
     // process outlives this window, and the question would stay as a window that does not answer).
     bevel_winkit::confirm::close_asked();
+    crate::start_item::close_rename();
     crate::peek::end_now();
     desktop::hide();
     quick_launch::stop();
