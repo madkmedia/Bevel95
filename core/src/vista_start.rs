@@ -6,6 +6,9 @@
 //!
 //! Measured on the Vista Reference PC's captures at 800x600 (`private/reference/refs/vm/vista`,
 //! `vista-sm-*`): the menu 406 wide, 569 high, standing on the bar from the screen's left edge.
+//! On a larger screen (1152x864, 264 free rows above it, 2027-01-02) it is the same: as tall, the
+//! user's picture wholly inside it (GitHub issue 126: standing half out of the menu was Aero's, as it
+//! is Windows 7's under Aero; this look is Vista Basic).
 //! Its window is shaped by its pictures' alpha (a pixel below 10 of 255 is see-through, the
 //! StartPanel parts' ALPHATHRESHOLD) and painted over black:
 //!
@@ -663,6 +666,19 @@ mod tests {
         assert_eq!((l.shut_down.x, l.lock.x, l.shut_down_arrow.x), (266, 319, 372));
         assert_eq!(l.place, Rect::new(0, 1, 406, 569));
         assert_eq!(l.line_row, 500);
+    }
+
+    /// However much room there is above it, Vista Basic's menu keeps its height and the user's
+    /// picture inside it (measured at 800x600 and at 1152x864; GitHub issue 126).
+    #[test]
+    fn a_larger_screen_changes_nothing() {
+        for room in [570, 834, 1400] {
+            let (h, _, _, tile) = fit(9, &right(), room);
+            assert_eq!((h, tile), (H, true), "{room}");
+            let l = layout(&SevenMenu { vista: true, height: h, right: right(), user: "User".into(), ..SevenMenu::default() }, room);
+            assert_eq!((l.tile, l.geo.top), (TILE, 0));
+            assert_eq!(l.place, Rect::new(0, room - H, W, H));
+        }
     }
 
     /// A short room: the programs go first, then the tile, then the right column's lines; the
