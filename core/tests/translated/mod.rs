@@ -123,6 +123,7 @@ fn pictures(lang: Language) -> Vec<(String, Framebuffer)> {
         Language::Sv => "Åsa",
         Language::He => "יעל",
         Language::Fr => "Éloïse",
+        Language::De => "Jörg",
         _ => unreachable!(),
     };
     let (ms, ms_bold) = stored(&WIN95);
@@ -297,6 +298,16 @@ fn write_translated_goldens() {
 
 #[test]
 fn french_start_keeps_the_margins_and_opens_at_the_requested_size() {
+    start_keeps_the_margins_and_opens_at_the_requested_size(Language::Fr, "démarrer", "Éloïse");
+}
+
+/// German Windows said "Start" (XP "start"): the button is the English one.
+#[test]
+fn german_start_keeps_the_margins_and_opens_at_the_requested_size() {
+    start_keeps_the_margins_and_opens_at_the_requested_size(Language::De, "start", "Jörg");
+}
+
+fn start_keeps_the_margins_and_opens_at_the_requested_size(lang: Language, start_word: &str, user: &str) {
     use bevel_core::language::with_language;
     use bevel_core::theme::WINVISTA;
 
@@ -309,35 +320,35 @@ fn french_start_keeps_the_margins_and_opens_at_the_requested_size() {
         let fonts = Fonts { regular: &regular, bold: &bold };
         let place = || paint::bar_layout(theme, &fonts, scale.old_fit(screen.w), &Bar::default()).start;
         let english = with_language(Language::En, place);
-        bevel_core::text::extra::with_metrics(Language::Fr, || {
-            let french = place();
+        bevel_core::text::extra::with_metrics(lang, || {
+            let translated = place();
             if matches!(theme.bar_style, BarStyle::Classic | BarStyle::Xp) {
                 let (title, key) = if theme.bar_style == BarStyle::Xp { (&xp_title, "start") } else { (&bold, "Start") };
                 let word = tr(key);
-                assert_eq!(word.to_lowercase(), "démarrer");
+                assert_eq!(word.to_lowercase(), start_word);
                 let extra = title.measure(word) - title.measure(key);
-                assert!(extra > 0);
-                assert_eq!(french, Rect { w: english.w + extra, ..english });
+                assert_eq!(extra > 0, word != key);
+                assert_eq!(translated, Rect { w: english.w + extra, ..english });
                 for q in [4, 6, 8] {
                     let size = Scale::from_quarters(q);
-                    let hit = size.rect(french);
+                    let hit = size.rect(translated);
                     let drawn = button(theme, &fonts, size);
                     assert_eq!((drawn.width, drawn.height), (hit.w, hit.h));
                     println!("{} at {}% button width {}", theme.slug, q * 25, hit.w);
                 }
             } else {
-                assert_eq!(french, english);
+                assert_eq!(translated, english);
             }
 
             // A full first column forces the XP, Vista and 7 menus to fit the actual space above the bar.
-            let mut at = scale.rect(french);
+            let mut at = scale.rect(translated);
             at.y += screen.h - scale.len(theme.bar.height);
             let room = scale.old_fit(at.y);
             let (style, menu) = match theme.bar_style {
-                BarStyle::Classic => (MenuStyle::Start, start::menu(theme.era, StartOptions::default(), "Éloïse", |_| None)),
-                BarStyle::Xp => (MenuStyle::XpStart, xp_start::menu_in("Éloïse", &programs[..2], &programs[2..8], room)),
-                BarStyle::Seven => (MenuStyle::SevenStart, seven_start::menu("Éloïse", &programs, room, seven::Dpi::P100)),
-                BarStyle::Vista => (MenuStyle::SevenStart, seven_start::vista_menu("Éloïse", &programs, room, false)),
+                BarStyle::Classic => (MenuStyle::Start, start::menu(theme.era, StartOptions::default(), user, |_| None)),
+                BarStyle::Xp => (MenuStyle::XpStart, xp_start::menu_in(user, &programs[..2], &programs[2..8], room)),
+                BarStyle::Seven => (MenuStyle::SevenStart, seven_start::menu(user, &programs, room, seven::Dpi::P100)),
+                BarStyle::Vista => (MenuStyle::SevenStart, seven_start::vista_menu(user, &programs, room, false)),
                 BarStyle::Win31 => unreachable!(),
             };
             let long = start::long_rule(theme.era, start::LongKind::Other, false);

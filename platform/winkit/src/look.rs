@@ -66,6 +66,7 @@ fn first_display_language(names: &[u16]) -> Language {
         Some(code) if code.eq_ignore_ascii_case("sv") => Language::Sv,
         Some(code) if code.eq_ignore_ascii_case("he") => Language::He,
         Some(code) if code.eq_ignore_ascii_case("fr") => Language::Fr,
+        Some(code) if code.eq_ignore_ascii_case("de") => Language::De,
         _ if tag.eq_ignore_ascii_case("pt-BR") => Language::PtBr,
         Some(code) if code.eq_ignore_ascii_case("pt") => Language::PtPt,
         _ => Language::En,
@@ -269,6 +270,13 @@ mod tests {
             ("fr-SN", Language::Fr),
             ("fr", Language::Fr),
             ("fra", Language::En),
+            ("de-DE", Language::De),
+            ("DE-at", Language::De),
+            ("de-CH", Language::De),
+            ("de-LI", Language::De),
+            ("de-LU", Language::De),
+            ("de", Language::De),
+            ("deu", Language::En),
         ] {
             let list: Vec<u16> = format!("{tag}\0pt-BR\0\0").encode_utf16().collect();
             assert_eq!(first_display_language(&list), expected);

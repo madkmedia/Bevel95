@@ -307,7 +307,11 @@ mod tests {
                     assert!(scale.len(m.font().measure(&m.text)) <= scale.len(room));
                     assert!(scale.len(MessageBox::fonts().system.measure(&m.title)) <= scale.len(m.size().0 - 31));
                     for (i, b) in m.buttons.iter().enumerate() {
-                        assert!(scale.len(m.font().measure_label(b) + 12) <= scale.rect(m.button_rect(i)).w);
+                        // Between whole sizes a button may come out a pixel narrower than its width
+                        // times the size (both its edges are rounded): German's "Abbrechen".
+                        let rounded = i32::from(q % 4 != 0);
+                        let room = scale.rect(m.button_rect(i)).w + rounded;
+                        assert!(scale.len(m.font().measure_label(b) + 12) <= room, "{lang:?} {b} at {scale}");
                     }
                 }
             });

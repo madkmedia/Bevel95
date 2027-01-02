@@ -220,7 +220,9 @@ fn speed(bps: u64) -> String {
         b => (b.to_string(), tr("bps")),
     };
     let number = match current() {
-        Language::Ru | Language::Pl | Language::Es | Language::PtBr | Language::PtPt | Language::Sv | Language::Fr => number.replace('.', ","),
+        Language::Ru | Language::Pl | Language::Es | Language::PtBr | Language::PtPt | Language::Sv | Language::Fr | Language::De => {
+            number.replace('.', ",")
+        }
         _ => number,
     };
     format!("{number} {unit}")
@@ -231,7 +233,7 @@ fn grouped(n: u64) -> String {
     let digits = n.to_string();
     let separator = match current() {
         Language::Ru | Language::Pl | Language::PtPt | Language::Sv | Language::Fr => ' ',
-        Language::Es | Language::PtBr => '.',
+        Language::Es | Language::PtBr | Language::De => '.',
         _ => ',',
     };
     let mut out = String::new();
@@ -381,6 +383,14 @@ mod tests {
         crate::language::with_language(Language::Fr, || {
             assert_eq!(speed(866_700_000), format!("866,7 {}", tr("Mbps")));
             assert_eq!(grouped(1_234_567), "1 234 567");
+        });
+    }
+
+    #[test]
+    fn german_network_counts_use_a_decimal_comma_and_points() {
+        crate::language::with_language(Language::De, || {
+            assert_eq!(speed(866_700_000), "866,7 MBit/s");
+            assert_eq!(grouped(1_234_567), "1.234.567");
         });
     }
 

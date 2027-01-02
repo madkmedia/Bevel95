@@ -66,6 +66,7 @@ fn characters(lang: Language) -> BTreeSet<char> {
         Language::Es | Language::PtBr | Language::PtPt => "áéíóúñü¿¡ãõâêôçàÁÉÍÓÚÑÜÃÕÂÊÔÇÀ",
         Language::Sv => "ÅÄÖåäö",
         Language::Fr => "éèêëàâçîïôùûüœÉÈÊËÀÂÇÎÏÔÙÛÜŒ’«»",
+        Language::De => "ÄÖÜäöüß",
         _ => "",
     };
     language::phrases(lang)

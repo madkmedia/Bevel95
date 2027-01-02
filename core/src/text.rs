@@ -1504,12 +1504,13 @@ mod stored_tests {
     const WESTERN: &str = "áéíóúñü¿¡ãõâêôçàÁÉÍÓÚÑÜÃÕÂÊÔÇÀ";
     /// Swedish's own letters (é is already in WESTERN).
     const SWEDISH: &str = "åäöÅÄÖ";
+    const GERMAN: &str = "äöüßÄÖÜ";
 
     /// Each classic face (3.1's System among them), XP's smoothed letters and the full
     /// ClearType sheets have these letters already. Keep their own drawing even when a
     /// source is installed.
     #[test]
-    fn spanish_portuguese_and_swedish_use_the_stored_letters() {
+    fn spanish_portuguese_swedish_and_german_use_the_stored_letters() {
         use crate::scale::Scale;
 
         struct NoFetch;
@@ -1520,7 +1521,12 @@ mod stored_tests {
         }
 
         fn check(font: &Font, scales: &[Scale]) {
-            for ch in WESTERN.chars().chain(SWEDISH.chars()) {
+            // (the raster faces show one solid block for each letter they lack, as for Š)
+            if matches!(font.name.as_str(), "MS Sans Serif" | "System" | "Fixedsys") {
+                let block = font.glyph('Š').ink.clone();
+                assert!(GERMAN.chars().all(|ch| font.glyph(ch).ink != block), "{} {} px", font.name, font.em_pixels());
+            }
+            for ch in WESTERN.chars().chain(SWEDISH.chars()).chain(GERMAN.chars()) {
                 let g = font.glyph(ch);
                 assert_eq!(g.ch, ch, "{} at {} px", font.name, font.em_pixels());
                 assert!(g.advance > 0 && g.ink.iter().any(|&b| b), "{ch} in {}", font.name);
@@ -1552,12 +1558,16 @@ mod stored_tests {
     /// Segoe UI Bold and Italic store only printable ASCII. The same face on
     /// Windows provides the rest. Check the recorded metrics at every native size.
     #[test]
-    fn spanish_portuguese_and_swedish_keep_their_accents_in_segoe_bold_and_italic() {
+    fn spanish_portuguese_swedish_and_german_keep_their_accents_in_segoe_bold_and_italic() {
         use crate::language::Language;
 
-        for (lang, letters) in
-            [(Language::Es, WESTERN), (Language::PtBr, WESTERN), (Language::PtPt, WESTERN), (Language::Sv, SWEDISH)]
-        {
+        for (lang, letters) in [
+            (Language::Es, WESTERN),
+            (Language::PtBr, WESTERN),
+            (Language::PtPt, WESTERN),
+            (Language::Sv, SWEDISH),
+            (Language::De, GERMAN),
+        ] {
             extra::with_metrics(lang, || {
                 for px in [12, 15, 18, 21, 24] {
                     for font in [segoe_bold(px), segoe(px, true)] {

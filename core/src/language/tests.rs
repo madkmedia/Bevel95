@@ -37,7 +37,13 @@ fn display_languages_are_resolved_independently_of_the_keyboard() {
         (0x100c, Fr),
         (0x140c, Fr),
         (0x180c, Fr),
-        (0x0407, En),
+        (0x0007, De),
+        (0x0407, De),
+        (0x0807, De),
+        (0x0c07, De),
+        (0x1007, De),
+        (0x1407, De),
+        (0x0410, En),
         (0, En),
     ] {
         let windows = Language::from_windows(id);
@@ -65,6 +71,65 @@ fn french_covers_the_shell_and_preserves_the_look_and_names() {
         assert!(tr("&Log Off {user}...").replace("{user}", "Zoé & Léa").contains("Zoé & Léa"));
         assert_eq!(tr("Language not listed"), "Language not listed");
     });
+}
+
+#[test]
+fn german_covers_the_shell_and_says_what_german_windows_said() {
+    let words = &Language::De.words().entries;
+    let expected = &Language::Fr.words().entries;
+    let missing: Vec<_> = expected.keys().filter(|key| !words.contains_key(*key)).collect();
+    assert!(missing.is_empty(), "{missing:?}");
+    assert_eq!(words.len(), expected.len());
+    assert_eq!(Language::De.name(), "Deutsch");
+    with_language(Language::De, || {
+        use crate::start::{StartEntry, label};
+        use crate::theme::Era;
+        assert_eq!((tr("Start"), tr("start")), ("Start", "start"));
+        for era in [Era::Win95, Era::Win98, Era::Win2000] {
+            assert_eq!(label(StartEntry::Find, era, ""), "&Suchen");
+            assert_eq!(label(StartEntry::ShutDown, era, ""), "&Beenden...");
+        }
+        assert_eq!(label(StartEntry::LogOff, Era::Win98, "Jörg"), "Jörg ab&melden...");
+        assert_eq!((tr("Solitaire"), tr("Notepad"), tr("My Documents")), ("Solitär", "Editor", "Eigene Dateien"));
+        assert_eq!(tr("Language not listed"), "Language not listed");
+    });
+}
+
+/// The menus whose entries no other test holds together: Windows 95's and 98's Shut Down with their
+/// buttons, XP's Start menu with Run, and Vista's two pages of Taskbar and Start Menu Properties.
+#[test]
+fn german_access_keys_are_unique_where_they_stand_together() {
+    let groups: [&[&str]; 11] = [
+        &["&Programs", "F&avorites", "&Documents", "&Settings", "&Find", "&Help", "&Run...", "&Log Off {user}...", "Sh&ut Down..."],
+        &["&Control Panel", "&Printers", "&Taskbar && Start Menu...", "&Folder Options...", "&Network and Dial-up Connections"],
+        &["For &Files or Folders...", "On the &Internet...", "&Quick Search..."],
+        &[
+            "My &Documents", "My &Recent Documents", "My &Pictures", "My &Music", "My &Computer", "Control P&anel",
+            "Printers and &Faxes", "&Help and Support", "&Search", "&Run...", "All &Programs", "&Log Off", "T&urn Off Computer",
+        ],
+        &[
+            "&Shut down the computer?", "&Restart the computer?", "Restart the computer in &MS-DOS mode?",
+            "&Close all programs and log on as a different user?", "&Yes", "&No", "&Help",
+        ],
+        &["S&tand by", "&Shut down", "&Restart", "Restart in &MS-DOS mode", "&Help"],
+        &["&Stand By", "T&urn Off", "&Restart"],
+        &["&Switch User", "&Log Off"],
+        &["Switch &User", "&Log Off", "L&ock", "&Restart", "&Sleep", "&Hibernate", "Shut &Down"],
+        &[
+            "&Lock the taskbar", "A&uto-hide the taskbar", "Keep the &taskbar on top of other windows",
+            "&Group similar taskbar buttons", "Show &Quick Launch", "&Show window previews (thumbnails)", "&Apply",
+        ],
+        &["&Hide inactive icons", "&Customize...", "Cloc&k", "&Volume", "&Network", "&Power", "&Apply"],
+    ];
+    let words = &Language::De.words().entries;
+    for group in groups {
+        let mut seen = BTreeSet::new();
+        for key in group {
+            let word = words[key];
+            let letter = crate::text::access_letter(word).unwrap();
+            assert!(seen.insert(letter), "{letter} twice at {word}");
+        }
+    }
 }
 
 #[test]

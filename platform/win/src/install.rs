@@ -4905,7 +4905,7 @@ mod tests {
             assert_eq!(added[i], pascal(language.name()), "{language:?}");
             assert!(iss.contains(&format!("    {i}: Result := '{}';", language.code())), "{language:?}'s code");
         }
-        for (id, lang) in [(0x1d, Language::Sv), (0x0d, Language::He), (0x0c, Language::Fr)] {
+        for (id, lang) in [(0x1d, Language::Sv), (0x0d, Language::He), (0x0c, Language::Fr), (0x07, Language::De)] {
             let label = bevel_core::language::with_language(lang, || bevel_core::language::tr("&Language:"));
             assert!(iss.contains(&format!("    ${id:02X}: Result := {};", pascal(label))));
         }
@@ -4915,6 +4915,7 @@ mod tests {
         assert_eq!(language_answer(&args("--finish-install first --language es")), Language::Es);
         assert_eq!(language_answer(&args("--finish-install first --language he")), Language::He);
         assert_eq!(language_answer(&args("--finish-install first --language fr")), Language::Fr);
+        assert_eq!(language_answer(&args("--finish-install first --language de")), Language::De);
         assert_eq!(language_answer(&args("--finish-install first --silent --language pt-BR")), Language::PtBr);
         assert_eq!(language_answer(&args("--finish-install first")), Language::Auto);
         assert_eq!(language_answer(&args("--finish-install first --language xx")), Language::Auto);
