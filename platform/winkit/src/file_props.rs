@@ -367,7 +367,10 @@ fn picture_of(id: &str, folder: bool, era: Era, depth: Depth) -> Option<bevel_co
         Choice::OwnOrLook => crate::shell::own_picture(id, None)
             .and_then(|p| p.large.clone())
             .or_else(|| file_kinds::picture(era, depth, file_kinds::Kind::Ending, id, false)),
-        Choice::Today => crate::shell::large_file_icon(id),
+        // (a shortcut to a network connection as its icon shows it: issue 128)
+        Choice::Today => crate::shortcut::connection_kind(id)
+            .and_then(|kind| file_kinds::picture(era, depth, kind, id, false))
+            .or_else(|| crate::shell::large_file_icon(id)),
     }
 }
 

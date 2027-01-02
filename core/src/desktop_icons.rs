@@ -2923,10 +2923,7 @@ impl Desktop {
     fn picture(&self, theme: &Theme, i: usize, selected: bool) -> Option<Icon> {
         let item = &self.items[i];
         let highlight = theme.colors.menu_highlight;
-        if self.xp_window
-            && !item.shortcut
-            && let Some(icon) = self.xp_picture(i, ICON)
-        {
+        if let Some(icon) = self.xp_own(i, ICON) {
             return Some(if selected { tiles::tinted(&icon, highlight) } else { icon });
         }
         let art = |a: Art| desktop_art::picture(self.era, a, selected, highlight);
@@ -2971,10 +2968,7 @@ impl Desktop {
     /// XP's icon of item `i` made `n` square for a larger size (`luna::draw_xp_icon`), selected and
     /// faded as its 1x picture is; `None` where the 1x picture is not XP's own (it stays enlarged).
     pub(crate) fn xp_big(&self, theme: &Theme, i: usize, n: i32, selected: bool, faded: bool, ground: u32) -> Option<Icon> {
-        if !self.xp_window || self.items[i].shortcut {
-            return None;
-        }
-        let icon = self.xp_picture(i, n)?;
+        let icon = self.xp_own(i, n)?;
         let icon = match (selected, self.mode.small()) {
             (false, _) => icon,
             // XP's small views tint as its desktop; its Icons and Tiles leave the see-through edges.
@@ -2982,6 +2976,18 @@ impl Desktop {
             (true, false) => tiles::tinted(&icon, theme.colors.menu_highlight),
         };
         Some(if faded { cut_picture(self.era, &icon, ground) } else { icon })
+    }
+
+    /// `xp_picture` where XP's folder window shows it: not on a shortcut (its picture is today's),
+    /// but for one to a network connection, which shows XP's own with XP's arrow.
+    pub(crate) fn xp_own(&self, i: usize, n: i32) -> Option<Icon> {
+        let item = &self.items[i];
+        let connection = matches!(item.picture, Picture::Kind(k) if k.is_connection());
+        if !self.xp_window || (item.shortcut && !connection) {
+            return None;
+        }
+        let icon = self.xp_picture(i, n)?;
+        Some(if item.shortcut { crate::xp_icons::with_arrow(icon) } else { icon })
     }
 
     /// XP's own icon of item `i` at `n` square in XP's folder window (`xp_icons`), where XP's is
@@ -3005,6 +3011,8 @@ impl Desktop {
             Picture::Art(Art::ControlPanel) => XpIcon::ControlPanel,
             Picture::Art(Art::Drive(k)) => xp_icons::drive(*k),
             Picture::Art(Art::Printers) => XpIcon::Printers,
+            Picture::Kind(crate::file_kinds::Kind::LocalArea) => XpIcon::ConnectionLan,
+            Picture::Kind(crate::file_kinds::Kind::DialUp) => XpIcon::ConnectionDialUp,
             // A kind XP's look does not know: XP's picture for an unknown file; a program's ending:
             // XP's program picture (never nothing, 2026-12-09).
             Picture::Kind(k) => xp_icons::for_file(&item.id, *k == crate::file_kinds::Kind::Program).or_else(|| {

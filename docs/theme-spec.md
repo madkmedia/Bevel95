@@ -2030,6 +2030,12 @@ All on the Reference PCs at 800x600 True Color, Small Fonts; every value checked
 - A program without an icon of its own: shell32.dll's group 3 in all three; the unknown page:
   group 1; the shortcut arrow over a picture's lower left corner (group 30; its own 16×16 image in
   the small views).
+- A shortcut to a network connection (2027-01-02, from the files; which state a shortcut showed is not measured:
+  the connected one is taken, PROVISIONAL): 95 and 98 knew only Dial-Up Networking's connections, one picture
+  (rnaui.dll 101, the same pixels in both), shown for every connection; 2000 netshell.dll 122 for a local area
+  connection, 112 for a dial-up one, 16×16 its pictures of the two media (104, 103); XP netshell.dll's two
+  computers (1918) with the medium laid over them (1903 local area, 1902 dial-up; at 16 the medium alone).
+  Windows 7's window: today's picture (none of its own cut).
 - Maximized windows of the survey: 2000's True Color one put its first column at x 17 (Bevel95 and
   its 256-color capture: 23); 95's Small Icons, arranged after Large Icons, put its columns 89 apart
   (the widest label + 28), where 112 is measured above for 95 before any arranging (see "Folder
@@ -3435,6 +3441,7 @@ I-beam and cross too; 7's others have alpha. The pictures side by side: `core/te
 | Tree (All Programs in place) | rows 19 apart from row 11, its window as tall as its whole rows (25 rows at 569); picture 16x16 at x 13 + 19 a step, name 5 after it, its cell 2 below the row, black; scroll bar 17 wide at the pane's right edge (Windows 7's pictures) |
 | Search box | SearchBox part 1 state 4 (9x23, margins 3, 5, 5, 5) at x 7, 6 below the band's top, 254 x 24; magnifier 17x17 at the box's x + 233, y + 3; hint "Start Search" Segoe UI italic in 575757 at x + 9, y + 8 (its ink box) |
 | Buttons | explorer.exe 7051/7052/7053 (53x24 a button: normal, pressed, under the pointer; straight alpha): power at x 266, lock at x 319, 6 below the band's top; the arrow button part 19 (23x30, 3 states, margins 3) at x 372, 23 x 24, its glyph part 19's 7x9 centred |
+| On a larger screen | (2027-01-02, 1152 x 864, 264 rows free above it) the same: 569 rows, the user tile wholly inside, 0 of 28,116 pixels of the right column's top 198 rows different. Windows 7's tile stands above its menu under Aero and inside it under Basic (both measured); Vista's Aero could not be seen (that PC has no driver for it) |
 | User tile | its frame and picture 62x62 at x 303, row 5 || Orb above the bar | StartBottom::Button 872 (60x46 a state) laid at x 0, 8 rows above the bar's top: its 8 rows above the bar shown over what is behind with their own alpha (a window of its own, as Vista's), above the Start menu's foot |
 
 ## Windows 3.1 (measured 2026-12-10 on the 3.1 Reference PC, VGA 640x480, 16 colors; `core::win31`, `core/tests/win31_pc.rs`)

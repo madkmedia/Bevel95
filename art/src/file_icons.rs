@@ -104,6 +104,9 @@ const TRUE_95: &[Place] = &[
     ("wordpad-155/16", 27912, 16, 16),
     ("mshtml-32540/32", 28065, 32, 32),
     ("mshtml-32540/16", 28611, 16, 16),
+    // A network connection (2027-01-02): Dial-Up Networking's picture of one (rnaui.dll 101).
+    ("rnaui-101/32", 28767, 32, 32),
+    ("rnaui-101/16", 29313, 16, 16),
 ];
 
 #[rustfmt::skip]
@@ -552,6 +555,12 @@ const TRUE_2000: &[Place] = &[
     ("shell32-2/16", 127111, 16, 16),
     ("mspaint-2/32", 127405, 32, 32),
     ("mspaint-2/16", 129072, 16, 16),
+    // A connected local area (122) and dial-up (112) connection of Network and Dial-up Connections
+    // (2027-01-02); small: netshell.dll's 16x16 pictures of the two media (104, 103).
+    ("netshell-122/32", 129566, 32, 32),
+    ("netshell-122/16", 130640, 16, 16),
+    ("netshell-112/32", 130934, 32, 32),
+    ("netshell-112/16", 132014, 16, 16),
 ];
 
 #[rustfmt::skip]
@@ -732,6 +741,10 @@ const SIXTEEN_2000: &[Place] = &[
     ("shell32-2/16", 127258, 16, 16),
     ("mspaint-2/32", 128517, 32, 32),
     ("mspaint-2/16", 129401, 16, 16),
+    ("netshell-122/32", 130103, 32, 32),
+    ("netshell-122/16", 130787, 16, 16),
+    ("netshell-112/32", 131474, 32, 32),
+    ("netshell-112/16", 132164, 16, 16),
 ];
 
 #[rustfmt::skip]

@@ -260,6 +260,14 @@ pub(crate) const ENTRIES: &[Entry] = &[
     xp("xp4/icon/drive-network-16", include_bytes!("../assets/xp4/icons/drive-network-16.rgba")),
     xp("xp4/icon/drive-network-32", include_bytes!("../assets/xp4/icons/drive-network-32.rgba")),
     xp("xp4/icon/drive-network-48", include_bytes!("../assets/xp4/icons/drive-network-48.rgba")),
+    // A network connection (2027-01-02): the two computers (netshell.dll 1918) with the picture of
+    // the medium over them, as XP puts them together: local area (1903), dial-up (1902).
+    xp("xp4/icon/connection-lan-16", include_bytes!("../assets/xp4/icons/connection-lan-16.rgba")),
+    xp("xp4/icon/connection-lan-32", include_bytes!("../assets/xp4/icons/connection-lan-32.rgba")),
+    xp("xp4/icon/connection-lan-48", include_bytes!("../assets/xp4/icons/connection-lan-48.rgba")),
+    xp("xp4/icon/connection-dial-up-16", include_bytes!("../assets/xp4/icons/connection-dial-up-16.rgba")),
+    xp("xp4/icon/connection-dial-up-32", include_bytes!("../assets/xp4/icons/connection-dial-up-32.rgba")),
+    xp("xp4/icon/connection-dial-up-48", include_bytes!("../assets/xp4/icons/connection-dial-up-48.rgba")),
     xp("xp4/icon/drive-525-16", include_bytes!("../assets/xp4/icons/drive-525-16.rgba")),
     xp("xp4/icon/drive-525-32", include_bytes!("../assets/xp4/icons/drive-525-32.rgba")),
     xp("xp4/icon/drive-525-48", include_bytes!("../assets/xp4/icons/drive-525-48.rgba")),

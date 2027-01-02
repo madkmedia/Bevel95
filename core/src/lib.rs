@@ -23,6 +23,7 @@ pub mod colors16;
 pub mod colors256;
 mod colors16_art;
 pub mod config;
+pub mod connection_link;
 pub mod copy_check;
 pub mod datetime;
 pub mod delete_confirm;

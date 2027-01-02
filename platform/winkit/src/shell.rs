@@ -560,8 +560,12 @@ pub fn read_item(s: &Seen, era: Era) -> Item {
             Some(own) => Picture::Own(Some(own)),
             None => Picture::Kind(file_kinds::Kind::Ending),
         },
-        // A shortcut to a program of the icon pack (`bevel_core::icon_pack`).
-        Some(Choice::Today) => Picture::Own(large_file_icon(&path).map(|own| crate::shortcut::pack_marked(own, &path))),
+        // A shortcut to a network connection: the look's own picture of one (issue 128). A shortcut
+        // to a program of the icon pack (`bevel_core::icon_pack`).
+        Some(Choice::Today) => match crate::shortcut::connection_kind(&path) {
+            Some(kind) => Picture::Kind(kind),
+            None => Picture::Own(large_file_icon(&path).map(|own| crate::shortcut::pack_marked(own, &path))),
+        },
     };
     let type_name = decision.and_then(|d| d.type_name).map_or(today_type, str::to_string);
     Item { id: path, name, picture, shortcut, folder: s.folder, type_name, size: s.size, modified: s.modified }

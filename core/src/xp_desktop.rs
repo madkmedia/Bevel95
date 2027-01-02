@@ -291,6 +291,9 @@ const INTERNET: [Pic; 2] = [crate::art::pic("xp4/icon/internet-32", Look::WinXp)
 const BIN_EMPTY: [Pic; 2] = [crate::art::pic("xp4/icon/recycle-bin-empty-32", Look::WinXp), crate::art::pic("xp4/icon/recycle-bin-empty-48", Look::WinXp)];
 const BIN_FULL: [Pic; 2] = [crate::art::pic("xp4/icon/recycle-bin-full-32", Look::WinXp), crate::art::pic("xp4/icon/recycle-bin-full-48", Look::WinXp)];
 const FOLDER: [Pic; 2] = [crate::art::pic("xp4/icon/folder-32", Look::WinXp), crate::art::pic("xp4/icon/folder-48", Look::WinXp)];
+const LAN: [Pic; 2] = [crate::art::pic("xp4/icon/connection-lan-32", Look::WinXp), crate::art::pic("xp4/icon/connection-lan-48", Look::WinXp)];
+const DIAL_UP: [Pic; 2] =
+    [crate::art::pic("xp4/icon/connection-dial-up-32", Look::WinXp), crate::art::pic("xp4/icon/connection-dial-up-48", Look::WinXp)];
 
 /// Straight RGBA bytes as an `Icon` (`n` square).
 fn rgba(bytes: &[u8], n: i32) -> Icon {
@@ -313,6 +316,8 @@ pub fn picture(d: &Desktop, i: usize, large: bool) -> Option<Icon> {
         Shown::System(System::RecycleBin) => own(if d.recycle_full { BIN_FULL } else { BIN_EMPTY }),
         Shown::System(System::WindowsExplorer | System::OutlookExpress) => None,
         Shown::Folder => own(FOLDER),
+        Shown::Kind(crate::file_kinds::Kind::LocalArea) => own(LAN),
+        Shown::Kind(crate::file_kinds::Kind::DialUp) => own(DIAL_UP),
         _ if large => None,
         // A file whose picture cannot be had: the plain one for an unknown file, never nothing.
         Shown::Own(icon) => icon.clone().or_else(|| crate::file_kinds::plain(Era::Win2000, crate::theme::Depth::TrueColor, false)),
@@ -328,6 +333,9 @@ pub fn picture(d: &Desktop, i: usize, large: bool) -> Option<Icon> {
                 *p = *a;
             }
         }
+    } else if item.shortcut {
+        // XP's own 48 on a shortcut (a network connection's): the same arrow, as large as it.
+        over_straight(&mut icon, &crate::xp4::resample(&crate::desktop_art::shortcut_arrow(Era::Win2000), n, n));
     }
     Some(icon)
 }
@@ -764,6 +772,41 @@ mod tests {
         for (k, &p) in xp.pixels.iter().enumerate().filter(|(_, p)| **p >> 24 >= 0x80) {
             let got = pic.get(r.x + k as i32 % 32 - x0, r.y + k as i32 / 32 - y0);
             assert_eq!(got & 0xFF_FFFF, p & 0xFF_FFFF, "pixel {k}");
+        }
+    }
+
+    /// A shortcut to a network connection (GitHub issue 128) shows XP's own picture of it with an
+    /// arrow, at size 1 and from its 48 above; a live picture is never asked of Windows for it.
+    #[test]
+    fn a_connections_shortcut_has_xps_own_picture() {
+        use crate::file_kinds::Kind;
+        let mut d = Desktop::new_xp(Rect::new(0, 0, 800, 570));
+        let item = |n: &str, kind| crate::desktop_icons::Item {
+            id: format!("C:\\Desk\\{n}.lnk"),
+            name: n.into(),
+            picture: Shown::Kind(kind),
+            shortcut: true,
+            folder: false,
+            type_name: "Shortcut".into(),
+            size: 1,
+            modified: 1,
+        };
+        d.set_files(vec![item("Made up one", Kind::LocalArea), item("Made up two", Kind::DialUp)]);
+        let at = |n: &str| d.index_of(&format!("C:\\Desk\\{n}.lnk")).unwrap();
+        for (i, set) in [(at("Made up one"), LAN), (at("Made up two"), DIAL_UP)] {
+            assert!(!is_live(&d, i));
+            for (large, own) in [(false, rgba(&set[0], 32)), (true, rgba(&set[1], 48))] {
+                let shown = picture(&d, i, large).unwrap();
+                assert_eq!(shown.width, own.width);
+                // The arrow in the lower left corner, the rest XP's.
+                let n = own.width;
+                for (k, (s, o)) in shown.pixels.iter().zip(&own.pixels).enumerate() {
+                    let (x, y) = (k as i32 % n, k as i32 / n);
+                    assert!(s == o || (x < n / 2 && y >= n / 2), "{x},{y}");
+                }
+                assert_ne!(shown.pixels, own.pixels);
+            }
+            assert_eq!(final_picture(&d, i, Scale::whole(2), true).unwrap().width, 64);
         }
     }
 

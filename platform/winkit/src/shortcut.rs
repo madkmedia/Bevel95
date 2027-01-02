@@ -162,6 +162,58 @@ pub fn link_app(link: &str) -> Option<String> {
     }
 }
 
+/// The look's picture for the shortcut `path` when it is one to a network connection
+/// (`bevel_core::connection_link`, GitHub issue 128); `None` for every other file. Only the shortcut
+/// file is read, and for such a one the registry's list of this PC's network adapters (their
+/// numbers, no name). Nothing of either goes into the log. Never on a window's thread.
+pub fn connection_kind(path: &str) -> Option<bevel_core::file_kinds::Kind> {
+    connection_kind_with(path, network_adapters)
+}
+
+fn connection_kind_with(path: &str, adapters: impl FnOnce() -> Vec<bevel_core::connection_link::Guid>) -> Option<bevel_core::file_kinds::Kind> {
+    use bevel_core::connection_link as link;
+    use std::io::Read;
+    if bevel_core::file_kinds::ending_of_id(path).as_deref() != Some("lnk") {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).ok()?.take(link::MOST_BYTES).read_to_end(&mut bytes).ok()?;
+    link::connection(&bytes).map(|item| link::kind(item, &adapters()))
+}
+
+/// The GUIDs of this PC's network adapters, each the number of its local area connection too: the
+/// keys under Windows' class of network adapters that have a Connection key. Empty when it cannot
+/// be read.
+fn network_adapters() -> Vec<bevel_core::connection_link::Guid> {
+    use windows_sys::Win32::System::Registry::{HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW};
+    const NETWORK: &str = "SYSTEM\\CurrentControlSet\\Control\\Network\\{4D36E972-E325-11CE-BFC1-08002BE10318}";
+    let mut out = Vec::new();
+    let mut open: HKEY = null_mut();
+    // SAFETY: null-terminated names and out-handles, each closed once; each name into a buffer of
+    // its length in characters. Read only.
+    unsafe {
+        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, wide(NETWORK).as_ptr(), 0, KEY_READ, &mut open) != 0 {
+            return out;
+        }
+        for i in 0.. {
+            let mut name = [0u16; 256];
+            let mut len = name.len() as u32;
+            if RegEnumKeyExW(open, i, name.as_mut_ptr(), &mut len, null_mut(), null_mut(), null_mut(), null_mut()) != 0 {
+                break;
+            }
+            let name = String::from_utf16_lossy(&name[..len as usize]);
+            let Some(guid) = bevel_core::connection_link::guid(&name) else { continue };
+            let mut connection: HKEY = null_mut();
+            if RegOpenKeyExW(open, wide(&format!("{name}\\Connection")).as_ptr(), 0, KEY_READ, &mut connection) == 0 {
+                RegCloseKey(connection);
+                out.push(guid);
+            }
+        }
+        RegCloseKey(open);
+    }
+    out
+}
+
 /// The program file a picture read for `path` belongs to, for the icon pack
 /// (`bevel_core::icon_pack`): a program file itself (".exe"); a shortcut's target program as the
 /// shortcut names it (a shortcut that cannot be read, is advertised or points at a folder: none);
@@ -352,6 +404,66 @@ mod tests {
             release(pf);
             release(sl);
         }
+    }
+
+    /// GitHub issue 128: a shortcut Windows itself writes to a made-up item in its Network
+    /// Connections folder is one to a connection, of the kind the (made-up) adapters say; one to the
+    /// folder itself, to a file and a text file named .lnk are not. No connection of this PC is asked.
+    #[test]
+    fn a_made_up_connections_shortcut_is_known() {
+        use bevel_core::file_kinds::Kind;
+        use windows_sys::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+        use windows_sys::Win32::UI::Shell::Common::SHITEMID;
+        use windows_sys::Win32::UI::Shell::{ILAppendID, ILFree, SHParseDisplayName, ShellLink};
+        crate::com::init();
+        let dir = scratch("connection");
+        let made_up = bevel_core::connection_link::guid("{11223344-5566-7788-99AA-BBCCDDEEFF00}").unwrap();
+        let link = dir.join("Made up connection.lnk");
+        // SAFETY: the documented calls and tables; the made-up item is a whole SHITEMID (its length
+        // with the two bytes, then its bytes); ILAppendID frees the list it is given.
+        unsafe {
+            let mut pidl = null_mut();
+            let folder = wide("shell:ConnectionsFolder");
+            assert!(SHParseDisplayName(folder.as_ptr(), null_mut(), &mut pidl, 0, null_mut()) >= 0, "the folder");
+            let mut item = vec![0u8; 2];
+            item.extend([0xFF, 0x4E, 1, 0]);
+            item.extend(made_up);
+            let n = item.len() as u16;
+            item[..2].copy_from_slice(&n.to_le_bytes());
+            let whole = ILAppendID(pidl, item.as_ptr().cast::<SHITEMID>(), 1);
+            assert!(!whole.is_null());
+            let mut sl: *mut c_void = null_mut();
+            assert!(CoCreateInstance(&ShellLink, null_mut(), CLSCTX_INPROC_SERVER, &IID_SHELL_LINK, &mut sl) >= 0);
+            assert!(method::<SetIdList>(sl, SET_ID_LIST)(sl, whole) >= 0);
+            ILFree(whole);
+            let mut pf: *mut c_void = null_mut();
+            assert!(method::<QueryInterface>(sl, 0)(sl, &IID_PERSIST_FILE, &mut pf) >= 0);
+            let name = wide(&link.to_string_lossy());
+            assert!(method::<Save>(pf, SAVE)(pf, name.as_ptr(), 1) >= 0, "saved");
+            release(pf);
+            release(sl);
+        }
+        let kind = |p: &Path, adapters: &[bevel_core::connection_link::Guid]| connection_kind_with(&p.to_string_lossy(), || adapters.to_vec());
+        assert_eq!(kind(&link, &[made_up]), Some(Kind::LocalArea));
+        assert_eq!(kind(&link, &[[7; 16]]), Some(Kind::DialUp));
+        write_link(&dir.join("Folder itself.lnk"), "shell:ConnectionsFolder", true, "");
+        assert_eq!(kind(&dir.join("Folder itself.lnk"), &[made_up]), None);
+        std::fs::write(dir.join("notes.txt"), "x").unwrap();
+        write_link(&dir.join("File.lnk"), &dir.join("notes.txt").to_string_lossy(), false, "");
+        assert_eq!(kind(&dir.join("File.lnk"), &[made_up]), None);
+        std::fs::write(dir.join("Words.lnk"), "only some words").unwrap();
+        assert_eq!(kind(&dir.join("Words.lnk"), &[made_up]), None);
+        std::fs::copy(&link, dir.join("Made up.txt")).unwrap();
+        assert_eq!(kind(&dir.join("Made up.txt"), &[made_up]), None, "not a shortcut by its name");
+        // The desktop's way: the whole item, its picture the look's.
+        let (seen, _) = crate::shell::list_folder(&dir).unwrap();
+        let seen = seen.iter().find(|s| s.path == link).unwrap();
+        for era in bevel_core::theme::Era::ALL {
+            let item = crate::shell::read_item(seen, era);
+            assert!(matches!(&item.picture, bevel_core::desktop_icons::Picture::Kind(k) if k.is_connection()), "{era:?}: {:?}", item.picture);
+            assert!(item.shortcut);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// GitHub issue 18: the reader sees a scratch folder's, a drive's and a file's shortcut, one

@@ -38,6 +38,9 @@ pub enum XpIcon {
     Drive525,
     /// Printers and Faxes (shell32 138).
     Printers,
+    /// A local area and a dial-up connection (netshell 1918 under 1903 or 1902).
+    ConnectionLan,
+    ConnectionDialUp,
     /// XP's shortcut arrow (shell32 30; 16 and 32 only, 4-bit).
     ShortcutArrow,
     /// XP's own picture for a kind of file: an index into `xp_kinds::KINDS`.
@@ -105,6 +108,10 @@ const REMOVABLE: &[(i32, crate::art::Pic)] =
 const NET_DRIVE: &[(i32, crate::art::Pic)] = sizes![16 => "xp4/icon/drive-network-16", 32 => "xp4/icon/drive-network-32", 48 => "xp4/icon/drive-network-48"];
 const FLOPPY_525: &[(i32, crate::art::Pic)] = sizes![16 => "xp4/icon/drive-525-16", 32 => "xp4/icon/drive-525-32", 48 => "xp4/icon/drive-525-48"];
 const PRINTERS: &[(i32, crate::art::Pic)] = sizes![16 => "xp4/icon/printers-16", 32 => "xp4/icon/printers-32", 48 => "xp4/icon/printers-48"];
+const LAN: &[(i32, crate::art::Pic)] =
+    sizes![16 => "xp4/icon/connection-lan-16", 32 => "xp4/icon/connection-lan-32", 48 => "xp4/icon/connection-lan-48"];
+const DIAL_UP: &[(i32, crate::art::Pic)] =
+    sizes![16 => "xp4/icon/connection-dial-up-16", 32 => "xp4/icon/connection-dial-up-32", 48 => "xp4/icon/connection-dial-up-48"];
 const ARROW: &[(i32, crate::art::Pic)] = sizes![16 => "xp4/icon/shortcut-arrow-16", 32 => "xp4/icon/shortcut-arrow-32"];
 const CALCULATOR: &[(i32, crate::art::Pic)] = sizes![16 => "xp4/icon/calculator-16", 32 => "xp4/icon/calculator-32", 48 => "xp4/icon/calculator-48"];
 const MINESWEEPER: &[(i32, crate::art::Pic)] =
@@ -157,6 +164,8 @@ pub fn icon(what: XpIcon, n: i32) -> Icon {
         XpIcon::DriveNetwork => NET_DRIVE,
         XpIcon::Drive525 => FLOPPY_525,
         XpIcon::Printers => PRINTERS,
+        XpIcon::ConnectionLan => LAN,
+        XpIcon::ConnectionDialUp => DIAL_UP,
         XpIcon::ShortcutArrow => ARROW,
         XpIcon::Kind(k) => crate::xp_kinds::KINDS.get(usize::from(k)).map_or(UNKNOWN, |e| e.1),
         XpIcon::Calculator => CALCULATOR,
@@ -171,6 +180,17 @@ pub fn icon(what: XpIcon, n: i32) -> Icon {
     let (size, bytes) = all.iter().copied().find(|&(s, _)| s >= n).unwrap_or(all[all.len() - 1]);
     let native = crate::luna::icon_of(bytes, size);
     if size == n { native } else { crate::xp4::resample(&native, n, n) }
+}
+
+/// `icon` with XP's shortcut arrow over it (at any size of `icon`).
+pub fn with_arrow(mut icon: Icon) -> Icon {
+    let arrow = self::icon(XpIcon::ShortcutArrow, icon.width);
+    for (p, a) in icon.pixels.iter_mut().zip(&arrow.pixels) {
+        if a >> 24 != 0 {
+            *p = *a;
+        }
+    }
+    icon
 }
 
 /// Which XP icon `small` is, pixel for pixel at its own size (`None`: not one of XP's own).

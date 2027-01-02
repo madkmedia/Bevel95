@@ -46,6 +46,17 @@ pub enum Kind {
     Ending,
     /// The look's picture of a program (shell32's program picture: the same group in all three).
     Program,
+    /// A shortcut to a network connection (`crate::connection_link`): the look's own picture of a
+    /// local area connection and of a dial-up one. 95 and 98 knew only Dial-Up Networking's: both.
+    LocalArea,
+    DialUp,
+}
+
+impl Kind {
+    /// A network connection: XP's own picture also on a shortcut, with XP's arrow.
+    pub fn is_connection(self) -> bool {
+        matches!(self, Kind::LocalArea | Kind::DialUp)
+    }
 }
 
 /// Where an item's picture comes from.
@@ -185,6 +196,11 @@ pub const PROGRAM: &str = "shell32-3";
 pub fn picture(era: Era, depth: Depth, kind: Kind, id: &str, small: bool) -> Option<Icon> {
     let name = match kind {
         Kind::Program => PROGRAM,
+        // (98's own 101 is this 103, pixel for pixel: the sheet has it for the .dun files)
+        Kind::LocalArea | Kind::DialUp if era == Era::Win95 => "rnaui-101",
+        Kind::LocalArea | Kind::DialUp if era == Era::Win98 => "rnaui-103",
+        Kind::LocalArea => "netshell-122",
+        Kind::DialUp => "netshell-112",
         Kind::Ending => match known(era, &ending(file_name_of(id))?)?.1 {
             Shown::Fixed(name) | Shown::OwnOrFixed(name) => name,
             _ => return None,
@@ -281,6 +297,27 @@ mod tests {
         // 2000's fonts show the file's own picture (its font handler).
         assert_eq!(known(Era::Win95, "ttf").map(|k| k.1), Some(Shown::Fixed("shell32-156")));
         assert_eq!(known(Era::Win2000, "ttf").map(|k| k.1), Some(Shown::Own));
+    }
+
+    /// GitHub issue 128: each look its own picture of a connection, at every depth and both sizes.
+    #[test]
+    fn a_network_connection_has_each_looks_own_picture() {
+        for depth in [Depth::TrueColor, Depth::TwoFiftySix, Depth::Sixteen] {
+            for small in [false, true] {
+                let get = |era, kind| picture(era, depth, kind, "C:\\x\\Made up.lnk", small).unwrap();
+                for era in ERAS {
+                    for kind in [Kind::LocalArea, Kind::DialUp] {
+                        let p = get(era, kind);
+                        assert_eq!(p.width, if small { 16 } else { 32 });
+                        assert!(p.pixels.iter().any(|c| c >> 24 == 0) && p.pixels.iter().any(|c| c >> 24 == 255));
+                    }
+                }
+                // 95 and 98 had one picture for the one kind they knew; 2000 one for each.
+                assert_eq!(get(Era::Win95, Kind::LocalArea), get(Era::Win95, Kind::DialUp));
+                assert_eq!(get(Era::Win98, Kind::LocalArea), get(Era::Win98, Kind::DialUp));
+                assert_ne!(get(Era::Win2000, Kind::LocalArea), get(Era::Win2000, Kind::DialUp));
+            }
+        }
     }
 
     #[test]

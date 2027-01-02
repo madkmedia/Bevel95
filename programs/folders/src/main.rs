@@ -1082,8 +1082,11 @@ fn start_reader(id: usize, shows: Shows, era: Era, stop: Arc<AtomicBool>, hub: H
                 for key in batch {
                     let path = key.0.to_string_lossy().into_owned();
                     let kind = shell::kind_index(&key.0, &mut kinds);
-                    if let Some(own) = shell::own_picture(&path, kind) {
-                        let picture = Picture::Shell(own);
+                    // A shortcut to a network connection: the look's own picture (issue 128), but in
+                    // Windows 7's window, for which there is none: today's stays there.
+                    let connection = if SEVEN_STYLE.load(Ordering::SeqCst) { None } else { bevel_winkit::shortcut::connection_kind(&path) };
+                    let own = connection.map(Picture::Kind).or_else(|| shell::own_picture(&path, kind).map(Picture::Shell));
+                    if let Some(picture) = own {
                         if let Some(item) = known.get_mut(&key) {
                             item.picture = picture.clone();
                         }
@@ -4505,7 +4508,8 @@ impl Hosted for FolderHost {
                     // XP's style or not first: the place is then shown in the new style's words
                     // and pictures (the review of 2026-11-30, finding 7).
                     let seven = look.theme.bar_style == bevel_core::theme::BarStyle::Seven;
-                    let dress_changed = h.form.is_xp() != xp || h.form.is_seven() != seven;
+                    let seven_changed = h.form.is_seven() != seven;
+                    let dress_changed = h.form.is_xp() != xp || seven_changed;
                     seven_window::forget(hwnd);
                     seven_pictures::forget(hwnd);
                     seven_window::dress(&mut h.form, h.shows.place());
@@ -4519,8 +4523,9 @@ impl Hosted for FolderHost {
                         // button's picture and the address follow at once.
                         show_what_is_known(h, era);
                         icon = Some(h.form.icon.clone());
-                        // The desktop's own icons have Windows 7's names there: read again.
-                        if h.shows == Shows::Desktop {
+                        // The desktop's own icons have Windows 7's names there, and a shortcut to a
+                        // network connection today's picture (issue 128): read again.
+                        if h.shows == Shows::Desktop || seven_changed {
                             stop_reader(&h.stop);
                             h.stop = Arc::new(AtomicBool::new(false));
                             start_reader(h.id, h.shows.clone(), era, h.stop.clone(), HUB.with(Cell::get), StartedBy::LookChange);

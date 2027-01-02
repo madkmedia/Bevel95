@@ -748,10 +748,7 @@ impl Desktop {
         use crate::folder::pane::{self, NodeKind};
         use crate::desktop_art::Art;
         let item = &self.items[i];
-        if self.xp_window
-            && !item.shortcut
-            && let Some(icon) = self.xp_picture(i, SMALL_PICTURE)
-        {
+        if let Some(icon) = self.xp_own(i, SMALL_PICTURE) {
             // XP: tinted as its large ones (half the selection colour).
             return Some(if selected { crate::desktop_art::selected(&icon, theme.colors.menu_highlight) } else { icon });
         }
